@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.1 - 2026-12-15
+
+### Fixed
+
+- Reusable workflows (`flutter.yml`, `rust.yml`, `swift.yml`, `ts.yml`) now pin internal `monotide-haus/ci/actions/…`
+  calls to `74809dc825ac89ab1d5c107149fbd5145d7b0b8f` (13 references) following repository history rewrite.
+
 ## v1.3.0 - 2026-12-11
 
 ### Added
