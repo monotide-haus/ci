@@ -35,6 +35,21 @@ on:
         required: false
         type: number
         default: 1
+      fetch-filter:
+        description: >-
+          Optional partial-clone filter passed to actions/checkout (e.g. `blob:none` to keep git diff/log history with
+          fetch-depth 0 while skipping historic file blobs). Empty disables partial clone.
+        required: false
+        type: string
+        default: ""
+      changed-paths:
+        description: >-
+          Optional newline-separated extended regex patterns matched against PR changed file paths (repo-root relative).
+          When non-empty on pull_request events and no changed file matches, bun install and bun run check are skipped.
+          Always runs on push/workflow_dispatch or when the base SHA cannot be diffed (fail-closed).
+        required: false
+        type: string
+        default: ""
       after-check:
         description: >-
           Newline-separated commands run in the working directory after `bun run check`, in one step (`bash -euo pipefail`).
@@ -74,45 +89,84 @@ jobs:
           sparse-checkout: ${{ inputs.sparse-checkout }}
           sparse-checkout-cone-mode: false
           fetch-depth: ${{ inputs.fetch-depth }}
+          filter: ${{ inputs.fetch-filter }}
 
+      - name: Check whether PR touches changed-paths
+        id: scope
+        working-directory: ${{ github.workspace }}
+        env:
+          CHANGED_PATHS: ${{ inputs.changed-paths }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGED_PATHS" ] || [ "$EVENT_NAME" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null || true
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "changed-paths: base commit unavailable; running fail-closed"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE_SHA...HEAD" || true)
+          if [ -z "$changed" ]; then
+            echo "changed-paths: empty diff; running fail-closed"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          while IFS= read -r pat; do
+            [ -z "$pat" ] && continue
+            if grep -Eq "$pat" <<< "$changed"; then
+              echo "changed-paths: matched pattern '$pat'"
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done <<< "$CHANGED_PATHS"
+          echo "changed-paths: no changed files matched; skipping ts check"
+          echo "run=false" >> "$GITHUB_OUTPUT"
       - name: Skip a tree a pull request already tested
         id: skip
+        if: steps.scope.outputs.run == 'true'
         uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           scope: ts-${{ inputs.working-directory }}
 
       - name: Set up mise
-        if: inputs.mise && steps.skip.outputs.tested != 'true'
+        if: steps.scope.outputs.run == 'true' && inputs.mise && steps.skip.outputs.tested != 'true'
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           working_directory: ${{ inputs.working-directory }}
           cache: ${{ inputs.cache == 'github' }}
 
       - name: Set up bun
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
         uses: monotide-haus/ci/actions/setup-bun@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           cache: ${{ inputs.cache }}
           working-directory: ${{ inputs.working-directory }}
 
       - name: bun install
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bun install --frozen-lockfile
 
       - name: bun run check
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
         run: bun run check
 
       - name: After check
-        if: steps.skip.outputs.tested != 'true' && inputs.after-check != ''
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true' && inputs.after-check != ''
         env:
           AFTER_CHECK: ${{ inputs.after-check }}
         run: bash -euo pipefail -c "$AFTER_CHECK"
 
       - name: Record the tested tree
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
         uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           mode: record
