@@ -39,7 +39,15 @@ for f in "${workflows[@]}"; do
     if [ "$(yq '.on.workflow_call.inputs.cache.required' "$f")" != true ]; then
       bad "$f" "input cache must be required"
     fi
-    if [ "$(yq '.jobs[]["runs-on"]' "$f")" != '${{ fromJSON(inputs.runs-on) }}' ]; then
+    runs_on_ok=true
+    runs_on_count=0
+    while IFS= read -r ro; do
+      runs_on_count=$((runs_on_count + 1))
+      if [ "$ro" != '${{ fromJSON(inputs.runs-on) }}' ]; then
+        runs_on_ok=false
+      fi
+    done < <(yq '.jobs[]["runs-on"]' "$f")
+    if [ "$runs_on_count" -eq 0 ] || [ "$runs_on_ok" != true ]; then
       bad "$f" "jobs must run on \${{ fromJSON(inputs.runs-on) }}"
     fi
   fi

@@ -36,6 +36,29 @@ on:
         required: false
         type: boolean
         default: false
+      affected-crates:
+        description: >-
+          On pull_request events, compute affected workspace crates and their reverse dependencies from git diff and
+          cargo metadata, and scope clippy, nextest and doctests to those crates. Always runs the full workspace on
+          non-PR events, shared workspace/workflow files, or any unmapped file outside crate directories.
+        required: false
+        type: boolean
+        default: false
+      affected-extra-paths:
+        description: >-
+          Optional newline-separated `<glob>=<crate>` rules (workspace-relative POSIX paths) mapping non-crate files
+          such as conformance fixtures or docs to a workspace crate when `affected-crates` is true. Unmapped files
+          outside crate directories fall back to the full workspace.
+        required: false
+        type: string
+        default: ""
+      nextest-partitions:
+        description: >-
+          Number of nextest hash shards (`--partition hash:i/N`). Default 1 keeps a single rust job; values > 1 run
+          fmt, clippy, deny and doctests once in the rust job and fan nextest out across N parallel matrix shards.
+        required: false
+        type: number
+        default: 1
 
 permissions:
   contents: read
@@ -46,6 +69,30 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  plan:
+    name: rust plan
+    if: inputs.nextest-partitions > 1
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    outputs:
+      partitions: ${{ steps.plan.outputs.partitions }}
+    steps:
+      - name: Build nextest partition list
+        id: plan
+        env:
+          PARTITIONS: ${{ inputs.nextest-partitions }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PARTITIONS" =~ ^[0-9]+$ ]] || [ "$PARTITIONS" -lt 1 ]; then
+            echo "::error::nextest-partitions must be an integer >= 1, got '$PARTITIONS'" >&2
+            exit 1
+          fi
+          json=1
+          for ((i = 2; i <= PARTITIONS; i++)); do
+            json="$json,$i"
+          done
+          echo "partitions=[$json]" >> "$GITHUB_OUTPUT"
+
   rust:
     name: rust
     runs-on: ${{ fromJSON(inputs.runs-on) }}
@@ -54,6 +101,17 @@ jobs:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
+      - name: Validate nextest-partitions
+        working-directory: ${{ github.workspace }}
+        env:
+          PARTITIONS: ${{ inputs.nextest-partitions }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PARTITIONS" =~ ^[0-9]+$ ]] || [ "$PARTITIONS" -lt 1 ]; then
+            echo "::error::nextest-partitions must be an integer >= 1, got '$PARTITIONS'" >&2
+            exit 1
+          fi
+
       - name: Forget the sparse patterns a reused workspace kept
         working-directory: ${{ github.workspace }}
         run: rm -f .git/info/sparse-checkout
@@ -62,12 +120,13 @@ jobs:
         with:
           sparse-checkout: ${{ inputs.sparse-checkout }}
           sparse-checkout-cone-mode: false
+          fetch-depth: ${{ inputs.affected-crates && github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Skip a tree a pull request already tested
         id: skip
         uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
-          scope: rust-${{ inputs.working-directory }}
+          scope: rust-${{ inputs.working-directory }}${{ inputs.nextest-partitions > 1 && format('-p{0}', inputs.nextest-partitions) || '' }}
 
       - name: Install the mise tools
         if: inputs.mise && steps.skip.outputs.tested != 'true'
@@ -82,8 +141,257 @@ jobs:
         with:
           working-directory: ${{ inputs.working-directory }}
 
-      - name: Rust cache
+      - name: Determine affected crates
+        id: affected
         if: steps.skip.outputs.tested != 'true'
+        env:
+          AFFECTED_CRATES: ${{ inputs.affected-crates }}
+          AFFECTED_EXTRA_PATHS: ${{ inputs.affected-extra-paths }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$AFFECTED_CRATES" != true ] || [ "$EVENT_NAME" != pull_request ]; then
+            echo "affected-crates: workspace (affected-crates=$AFFECTED_CRATES, event=$EVENT_NAME)"
+            {
+              echo "mode=workspace"
+              echo "packages="
+              echo "doc-packages="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "::warning::python3 not found; falling back to full workspace" >&2
+            {
+              echo "mode=workspace"
+              echo "packages="
+              echo "doc-packages="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          def write_output(mode, packages=None, doc_packages=None, reason=""):
+              pkgs = " ".join(packages or [])
+              docs = " ".join(doc_packages or [])
+              suffix = f" ({reason})" if reason else ""
+              print(f"affected-crates: {mode}{suffix}" + (f": {pkgs}" if pkgs else ""))
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write(f"mode={mode}\n")
+                  out.write(f"packages={pkgs}\n")
+                  out.write(f"doc-packages={docs}\n")
+              sys.exit(0)
+
+          def run_cmd(cmd, check=True):
+              return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
+
+          def get_changed_files():
+              if run_cmd(["git", "rev-parse", "--verify", "-q", "HEAD^2"], check=False).returncode == 0:
+                  res = run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], check=False)
+                  if res.returncode == 0:
+                      return [line for line in res.stdout.splitlines() if line]
+              base_sha = os.environ.get("BASE_SHA", "").strip()
+              if not base_sha:
+                  return None
+              mb = run_cmd(["git", "merge-base", base_sha, "HEAD"], check=False)
+              if mb.returncode == 0 and mb.stdout.strip():
+                  base = mb.stdout.strip()
+              else:
+                  run_cmd(["git", "fetch", "--no-tags", "--depth=1", "origin", base_sha], check=False)
+                  mb = run_cmd(["git", "merge-base", base_sha, "HEAD"], check=False)
+                  if mb.returncode == 0 and mb.stdout.strip():
+                      base = mb.stdout.strip()
+                  elif run_cmd(["git", "rev-parse", "--verify", "-q", f"{base_sha}^{{commit}}"], check=False).returncode == 0:
+                      base = base_sha
+                  else:
+                      return None
+              res = run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, "HEAD"], check=False)
+              if res.returncode != 0:
+                  return None
+              return [line for line in res.stdout.splitlines() if line]
+
+          repo_res = run_cmd(["git", "rev-parse", "--show-toplevel"], check=False)
+          if repo_res.returncode != 0:
+              write_output("workspace", reason="git root unavailable")
+          repo_root = os.path.realpath(repo_res.stdout.strip())
+
+          changed_files = get_changed_files()
+          if changed_files is None:
+              write_output("workspace", reason="git diff base unavailable")
+
+          meta_res = run_cmd(["cargo", "metadata", "--no-deps", "--format-version", "1"], check=False)
+          if meta_res.returncode != 0:
+              write_output("workspace", reason="cargo metadata failed")
+          meta = json.loads(meta_res.stdout)
+
+          ws_root = os.path.realpath(meta["workspace_root"])
+          member_ids = set(meta.get("workspace_members", []))
+          ws_pkgs = [p for p in meta.get("packages", []) if p["id"] in member_ids]
+          if not ws_pkgs:
+              write_output("workspace", reason="no workspace members")
+
+          name_counts = {}
+          for p in ws_pkgs:
+              name_counts[p["name"]] = name_counts.get(p["name"], 0) + 1
+
+          id_to_spec = {}
+          id_to_doctest = {}
+          dir_to_id = {}
+          for p in ws_pkgs:
+              pid = p["id"]
+              pdir = os.path.realpath(os.path.dirname(p["manifest_path"]))
+              spec = f"{p['name']}@{p['version']}" if name_counts[p["name"]] > 1 else p["name"]
+              id_to_spec[pid] = spec
+              id_to_doctest[pid] = any(t.get("doctest", False) for t in p.get("targets", []))
+              dir_to_id[pdir] = pid
+
+          rev_normal = {p["id"]: set() for p in ws_pkgs}
+          rev_dev = {p["id"]: set() for p in ws_pkgs}
+          for p in ws_pkgs:
+              pid = p["id"]
+              pdir = os.path.realpath(os.path.dirname(p["manifest_path"]))
+              for dep in p.get("dependencies", []):
+                  dpath = dep.get("path")
+                  if not dpath:
+                      continue
+                  dep_dir = os.path.realpath(dpath if os.path.isabs(dpath) else os.path.join(pdir, dpath))
+                  dep_id = dir_to_id.get(dep_dir)
+                  if not dep_id or dep_id == pid:
+                      continue
+                  if dep.get("kind") == "dev":
+                      rev_dev[dep_id].add(pid)
+                  else:
+                      rev_normal[dep_id].add(pid)
+
+          global_ws_files = {
+              "Cargo.toml",
+              "Cargo.lock",
+              "rust-toolchain.toml",
+              "rust-toolchain",
+              "deny.toml",
+              "mise.toml",
+              ".mise.toml",
+              ".tool-versions",
+              "clippy.toml",
+              ".clippy.toml",
+              "rustfmt.toml",
+              ".rustfmt.toml",
+              "build.rs",
+          }
+          global_ws_prefixes = (".cargo/", ".config/")
+          ignored_meta_names = {
+              "CODEOWNERS",
+              ".gitignore",
+              ".gitattributes",
+              ".editorconfig",
+              "renovate.json",
+              "LICENSE",
+          }
+          pkg_dirs_sorted = sorted(dir_to_id.items(), key=lambda kv: len(kv[0]), reverse=True)
+          name_to_ids = {}
+          for p in ws_pkgs:
+              name_to_ids.setdefault(p["name"], []).append(p["id"])
+
+          def glob_to_regex(pattern):
+              parts = []
+              i = 0
+              n = len(pattern)
+              while i < n:
+                  c = pattern[i]
+                  if c == "*":
+                      if i + 1 < n and pattern[i + 1] == "*":
+                          if i + 2 < n and pattern[i + 2] == "/":
+                              parts.append("(?:.*/)?")
+                              i += 3
+                          else:
+                              parts.append(".*")
+                              i += 2
+                      else:
+                          parts.append("[^/]*")
+                          i += 1
+                  elif c == "?":
+                      parts.append("[^/]")
+                      i += 1
+                  else:
+                      parts.append(re.escape(c))
+                      i += 1
+              return re.compile("^" + "".join(parts) + "$")
+
+          extra_rules = []
+          for raw_line in os.environ.get("AFFECTED_EXTRA_PATHS", "").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if "=" not in line:
+                  write_output("workspace", reason=f"invalid affected-extra-paths rule {line}")
+              pat, crate_name = line.split("=", 1)
+              pat = pat.strip().lstrip("./")
+              crate_name = crate_name.strip()
+              target_ids = name_to_ids.get(crate_name)
+              if not pat or not target_ids:
+                  write_output("workspace", reason=f"unknown crate in affected-extra-paths rule {line}")
+              extra_rules.append((glob_to_regex(pat), target_ids))
+
+          direct_changed = set()
+          for rel_repo in changed_files:
+              rel_posix = rel_repo.replace("\\", "/")
+              if rel_posix.startswith(".github/workflows/") or rel_posix.startswith(".github/actions/"):
+                  write_output("workspace", reason=f"shared workflow file {rel_posix}")
+              abs_file = os.path.normpath(os.path.join(repo_root, rel_repo))
+              rel_ws = os.path.relpath(abs_file, ws_root).replace("\\", "/")
+              if rel_ws == ".." or rel_ws.startswith("../"):
+                  continue
+              if rel_ws in global_ws_files or rel_ws.startswith(global_ws_prefixes):
+                  write_output("workspace", reason=f"shared workspace file {rel_ws}")
+              matched_pkg = None
+              for pdir, pid in pkg_dirs_sorted:
+                  if abs_file == pdir or abs_file.startswith(pdir + os.sep):
+                      matched_pkg = pid
+                      break
+              if matched_pkg is not None:
+                  direct_changed.add(matched_pkg)
+                  continue
+              matched_extra = False
+              for rx, target_ids in extra_rules:
+                  if rx.match(rel_ws):
+                      direct_changed.update(target_ids)
+                      matched_extra = True
+              if matched_extra:
+                  continue
+              base = os.path.basename(rel_ws)
+              if base in ignored_meta_names or base.startswith(("LICENSE.", "LICENSE-")):
+                  continue
+              write_output("workspace", reason=f"unmapped workspace file {rel_ws}")
+          if not direct_changed:
+              write_output("none", reason=f"0/{len(ws_pkgs)} crates affected")
+
+          affected_lib = set(direct_changed)
+          queue = list(direct_changed)
+          while queue:
+              cur = queue.pop()
+              for dep_of in rev_normal[cur]:
+                  if dep_of not in affected_lib:
+                      affected_lib.add(dep_of)
+                      queue.append(dep_of)
+
+          affected = set(affected_lib)
+          for pid in affected_lib:
+              affected.update(rev_dev[pid])
+
+          if len(affected) >= len(ws_pkgs):
+              write_output("workspace", reason=f"all {len(ws_pkgs)} crates affected")
+
+          packages = sorted(id_to_spec[pid] for pid in affected)
+          doc_packages = sorted(id_to_spec[pid] for pid in affected if id_to_doctest[pid])
+          write_output("packages", packages, doc_packages, reason=f"{len(affected)}/{len(ws_pkgs)} crates affected")
+          PY
+
+      - name: Rust cache
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none'
         uses: monotide-haus/ci/actions/rust-cache@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           cache: ${{ inputs.cache }}
@@ -92,11 +400,17 @@ jobs:
       - name: Find the cargo tools the runner lacks
         id: tools
         if: steps.skip.outputs.tested != 'true'
+        env:
+          NEED_NEXTEST: ${{ inputs.nextest-partitions == 1 && steps.affected.outputs.mode != 'none' }}
         run: |
           set -euo pipefail
           missing=
-          if ! command -v cargo-nextest >/dev/null 2>&1; then missing="$missing,cargo-nextest"; fi
-          if ! command -v cargo-deny >/dev/null 2>&1; then missing="$missing,cargo-deny"; fi
+          if [ "$NEED_NEXTEST" = true ] && ! command -v cargo-nextest >/dev/null 2>&1; then
+            missing="$missing,cargo-nextest"
+          fi
+          if ! command -v cargo-deny >/dev/null 2>&1; then
+            missing="$missing,cargo-deny"
+          fi
           echo "list=${missing#,}" >> "$GITHUB_OUTPUT"
 
       - name: Install cargo-nextest and cargo-deny
@@ -110,42 +424,77 @@ jobs:
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none'
         env:
           FEATURES: ${{ inputs.features }}
+          AFFECTED_MODE: ${{ steps.affected.outputs.mode }}
+          AFFECTED_PACKAGES: ${{ steps.affected.outputs.packages }}
         run: |
           set -euo pipefail
+          scope=(--workspace)
+          if [ "$AFFECTED_MODE" = packages ]; then
+            scope=()
+            read -r -a pkgs <<<"$AFFECTED_PACKAGES"
+            for pkg in "${pkgs[@]}"; do
+              scope+=(-p "$pkg")
+            done
+          fi
           args=()
           if [ -n "$FEATURES" ]; then args=(--features "$FEATURES"); fi
-          cargo clippy --workspace --all-targets --locked "${args[@]}" -- -D warnings
+          cargo clippy "${scope[@]}" --all-targets --locked "${args[@]}" -- -D warnings
 
       - name: cargo deny
         if: steps.skip.outputs.tested != 'true'
         run: cargo deny --locked check
 
       - name: cargo nextest
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.skip.outputs.tested != 'true' && inputs.nextest-partitions == 1 && steps.affected.outputs.mode != 'none'
         env:
           FEATURES: ${{ inputs.features }}
+          AFFECTED_MODE: ${{ steps.affected.outputs.mode }}
+          AFFECTED_PACKAGES: ${{ steps.affected.outputs.packages }}
         run: |
           set -euo pipefail
+          scope=(--workspace)
+          extra=()
+          if [ "$AFFECTED_MODE" = packages ]; then
+            scope=()
+            read -r -a pkgs <<<"$AFFECTED_PACKAGES"
+            for pkg in "${pkgs[@]}"; do
+              scope+=(-p "$pkg")
+            done
+            extra=(--no-tests=pass)
+          fi
           args=()
           if [ -n "$FEATURES" ]; then args=(--features "$FEATURES"); fi
-          cargo nextest run --workspace --locked --no-fail-fast "${args[@]}"
+          cargo nextest run "${scope[@]}" --locked --no-fail-fast "${extra[@]}" "${args[@]}"
 
       # nextest does not run doctests.
       - name: cargo test --doc
-        if: steps.skip.outputs.tested != 'true'
+        if: >-
+          steps.skip.outputs.tested != 'true'
+          && (steps.affected.outputs.mode == 'workspace'
+              || (steps.affected.outputs.mode == 'packages' && steps.affected.outputs.doc-packages != ''))
         env:
           FEATURES: ${{ inputs.features }}
+          AFFECTED_MODE: ${{ steps.affected.outputs.mode }}
+          DOC_PACKAGES: ${{ steps.affected.outputs.doc-packages }}
         run: |
           set -euo pipefail
+          scope=(--workspace)
+          if [ "$AFFECTED_MODE" = packages ]; then
+            scope=()
+            read -r -a pkgs <<<"$DOC_PACKAGES"
+            for pkg in "${pkgs[@]}"; do
+              scope+=(-p "$pkg")
+            done
+          fi
           args=()
           if [ -n "$FEATURES" ]; then args=(--features "$FEATURES"); fi
-          cargo test --workspace --doc --locked "${args[@]}"
+          cargo test "${scope[@]}" --doc --locked "${args[@]}"
 
       - name: Cache statistics
-        if: ${{ always() && steps.skip.outputs.tested != 'true' }}
+        if: ${{ always() && steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none' }}
         uses: monotide-haus/ci/actions/rust-cache@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           cache: ${{ inputs.cache }}
@@ -153,8 +502,352 @@ jobs:
           stats: "true"
 
       - name: Record the tested tree
-        if: steps.skip.outputs.tested != 'true'
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode == 'workspace'
         uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           mode: record
-          scope: rust-${{ inputs.working-directory }}
+          scope: rust-${{ inputs.working-directory }}${{ inputs.nextest-partitions > 1 && format('-p{0}', inputs.nextest-partitions) || '' }}
+
+  nextest:
+    name: nextest ${{ matrix.partition }}/${{ inputs.nextest-partitions }}
+    needs: [plan]
+    if: inputs.nextest-partitions > 1
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.plan.outputs.partitions || '[1]') }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Forget the sparse patterns a reused workspace kept
+        working-directory: ${{ github.workspace }}
+        run: rm -f .git/info/sparse-checkout
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: ${{ inputs.sparse-checkout }}
+          sparse-checkout-cone-mode: false
+          fetch-depth: ${{ inputs.affected-crates && github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Skip a tree a pull request already tested
+        id: skip
+        uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
+        with:
+          scope: rust-${{ inputs.working-directory }}-p${{ inputs.nextest-partitions }}
+
+      - name: Install the mise tools
+        if: inputs.mise && steps.skip.outputs.tested != 'true'
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          working_directory: ${{ inputs.working-directory }}
+          cache: ${{ inputs.cache == 'github' }}
+
+      - name: Set up Rust
+        if: steps.skip.outputs.tested != 'true'
+        uses: monotide-haus/ci/actions/setup-rust@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
+        with:
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Determine affected crates
+        id: affected
+        if: steps.skip.outputs.tested != 'true'
+        env:
+          AFFECTED_CRATES: ${{ inputs.affected-crates }}
+          AFFECTED_EXTRA_PATHS: ${{ inputs.affected-extra-paths }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$AFFECTED_CRATES" != true ] || [ "$EVENT_NAME" != pull_request ]; then
+            echo "affected-crates: workspace (affected-crates=$AFFECTED_CRATES, event=$EVENT_NAME)"
+            {
+              echo "mode=workspace"
+              echo "packages="
+              echo "doc-packages="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "::warning::python3 not found; falling back to full workspace" >&2
+            {
+              echo "mode=workspace"
+              echo "packages="
+              echo "doc-packages="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          def write_output(mode, packages=None, doc_packages=None, reason=""):
+              pkgs = " ".join(packages or [])
+              docs = " ".join(doc_packages or [])
+              suffix = f" ({reason})" if reason else ""
+              print(f"affected-crates: {mode}{suffix}" + (f": {pkgs}" if pkgs else ""))
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write(f"mode={mode}\n")
+                  out.write(f"packages={pkgs}\n")
+                  out.write(f"doc-packages={docs}\n")
+              sys.exit(0)
+
+          def run_cmd(cmd, check=True):
+              return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
+
+          def get_changed_files():
+              if run_cmd(["git", "rev-parse", "--verify", "-q", "HEAD^2"], check=False).returncode == 0:
+                  res = run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], check=False)
+                  if res.returncode == 0:
+                      return [line for line in res.stdout.splitlines() if line]
+              base_sha = os.environ.get("BASE_SHA", "").strip()
+              if not base_sha:
+                  return None
+              mb = run_cmd(["git", "merge-base", base_sha, "HEAD"], check=False)
+              if mb.returncode == 0 and mb.stdout.strip():
+                  base = mb.stdout.strip()
+              else:
+                  run_cmd(["git", "fetch", "--no-tags", "--depth=1", "origin", base_sha], check=False)
+                  mb = run_cmd(["git", "merge-base", base_sha, "HEAD"], check=False)
+                  if mb.returncode == 0 and mb.stdout.strip():
+                      base = mb.stdout.strip()
+                  elif run_cmd(["git", "rev-parse", "--verify", "-q", f"{base_sha}^{{commit}}"], check=False).returncode == 0:
+                      base = base_sha
+                  else:
+                      return None
+              res = run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, "HEAD"], check=False)
+              if res.returncode != 0:
+                  return None
+              return [line for line in res.stdout.splitlines() if line]
+
+          repo_res = run_cmd(["git", "rev-parse", "--show-toplevel"], check=False)
+          if repo_res.returncode != 0:
+              write_output("workspace", reason="git root unavailable")
+          repo_root = os.path.realpath(repo_res.stdout.strip())
+
+          changed_files = get_changed_files()
+          if changed_files is None:
+              write_output("workspace", reason="git diff base unavailable")
+
+          meta_res = run_cmd(["cargo", "metadata", "--no-deps", "--format-version", "1"], check=False)
+          if meta_res.returncode != 0:
+              write_output("workspace", reason="cargo metadata failed")
+          meta = json.loads(meta_res.stdout)
+
+          ws_root = os.path.realpath(meta["workspace_root"])
+          member_ids = set(meta.get("workspace_members", []))
+          ws_pkgs = [p for p in meta.get("packages", []) if p["id"] in member_ids]
+          if not ws_pkgs:
+              write_output("workspace", reason="no workspace members")
+
+          name_counts = {}
+          for p in ws_pkgs:
+              name_counts[p["name"]] = name_counts.get(p["name"], 0) + 1
+
+          id_to_spec = {}
+          id_to_doctest = {}
+          dir_to_id = {}
+          for p in ws_pkgs:
+              pid = p["id"]
+              pdir = os.path.realpath(os.path.dirname(p["manifest_path"]))
+              spec = f"{p['name']}@{p['version']}" if name_counts[p["name"]] > 1 else p["name"]
+              id_to_spec[pid] = spec
+              id_to_doctest[pid] = any(t.get("doctest", False) for t in p.get("targets", []))
+              dir_to_id[pdir] = pid
+
+          rev_normal = {p["id"]: set() for p in ws_pkgs}
+          rev_dev = {p["id"]: set() for p in ws_pkgs}
+          for p in ws_pkgs:
+              pid = p["id"]
+              pdir = os.path.realpath(os.path.dirname(p["manifest_path"]))
+              for dep in p.get("dependencies", []):
+                  dpath = dep.get("path")
+                  if not dpath:
+                      continue
+                  dep_dir = os.path.realpath(dpath if os.path.isabs(dpath) else os.path.join(pdir, dpath))
+                  dep_id = dir_to_id.get(dep_dir)
+                  if not dep_id or dep_id == pid:
+                      continue
+                  if dep.get("kind") == "dev":
+                      rev_dev[dep_id].add(pid)
+                  else:
+                      rev_normal[dep_id].add(pid)
+
+          global_ws_files = {
+              "Cargo.toml",
+              "Cargo.lock",
+              "rust-toolchain.toml",
+              "rust-toolchain",
+              "deny.toml",
+              "mise.toml",
+              ".mise.toml",
+              ".tool-versions",
+              "clippy.toml",
+              ".clippy.toml",
+              "rustfmt.toml",
+              ".rustfmt.toml",
+              "build.rs",
+          }
+          global_ws_prefixes = (".cargo/", ".config/")
+          ignored_meta_names = {
+              "CODEOWNERS",
+              ".gitignore",
+              ".gitattributes",
+              ".editorconfig",
+              "renovate.json",
+              "LICENSE",
+          }
+          pkg_dirs_sorted = sorted(dir_to_id.items(), key=lambda kv: len(kv[0]), reverse=True)
+          name_to_ids = {}
+          for p in ws_pkgs:
+              name_to_ids.setdefault(p["name"], []).append(p["id"])
+
+          def glob_to_regex(pattern):
+              parts = []
+              i = 0
+              n = len(pattern)
+              while i < n:
+                  c = pattern[i]
+                  if c == "*":
+                      if i + 1 < n and pattern[i + 1] == "*":
+                          if i + 2 < n and pattern[i + 2] == "/":
+                              parts.append("(?:.*/)?")
+                              i += 3
+                          else:
+                              parts.append(".*")
+                              i += 2
+                      else:
+                          parts.append("[^/]*")
+                          i += 1
+                  elif c == "?":
+                      parts.append("[^/]")
+                      i += 1
+                  else:
+                      parts.append(re.escape(c))
+                      i += 1
+              return re.compile("^" + "".join(parts) + "$")
+
+          extra_rules = []
+          for raw_line in os.environ.get("AFFECTED_EXTRA_PATHS", "").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if "=" not in line:
+                  write_output("workspace", reason=f"invalid affected-extra-paths rule {line}")
+              pat, crate_name = line.split("=", 1)
+              pat = pat.strip().lstrip("./")
+              crate_name = crate_name.strip()
+              target_ids = name_to_ids.get(crate_name)
+              if not pat or not target_ids:
+                  write_output("workspace", reason=f"unknown crate in affected-extra-paths rule {line}")
+              extra_rules.append((glob_to_regex(pat), target_ids))
+
+          direct_changed = set()
+          for rel_repo in changed_files:
+              rel_posix = rel_repo.replace("\\", "/")
+              if rel_posix.startswith(".github/workflows/") or rel_posix.startswith(".github/actions/"):
+                  write_output("workspace", reason=f"shared workflow file {rel_posix}")
+              abs_file = os.path.normpath(os.path.join(repo_root, rel_repo))
+              rel_ws = os.path.relpath(abs_file, ws_root).replace("\\", "/")
+              if rel_ws == ".." or rel_ws.startswith("../"):
+                  continue
+              if rel_ws in global_ws_files or rel_ws.startswith(global_ws_prefixes):
+                  write_output("workspace", reason=f"shared workspace file {rel_ws}")
+              matched_pkg = None
+              for pdir, pid in pkg_dirs_sorted:
+                  if abs_file == pdir or abs_file.startswith(pdir + os.sep):
+                      matched_pkg = pid
+                      break
+              if matched_pkg is not None:
+                  direct_changed.add(matched_pkg)
+                  continue
+              matched_extra = False
+              for rx, target_ids in extra_rules:
+                  if rx.match(rel_ws):
+                      direct_changed.update(target_ids)
+                      matched_extra = True
+              if matched_extra:
+                  continue
+              base = os.path.basename(rel_ws)
+              if base in ignored_meta_names or base.startswith(("LICENSE.", "LICENSE-")):
+                  continue
+              write_output("workspace", reason=f"unmapped workspace file {rel_ws}")
+          if not direct_changed:
+              write_output("none", reason=f"0/{len(ws_pkgs)} crates affected")
+
+          affected_lib = set(direct_changed)
+          queue = list(direct_changed)
+          while queue:
+              cur = queue.pop()
+              for dep_of in rev_normal[cur]:
+                  if dep_of not in affected_lib:
+                      affected_lib.add(dep_of)
+                      queue.append(dep_of)
+
+          affected = set(affected_lib)
+          for pid in affected_lib:
+              affected.update(rev_dev[pid])
+
+          if len(affected) >= len(ws_pkgs):
+              write_output("workspace", reason=f"all {len(ws_pkgs)} crates affected")
+
+          packages = sorted(id_to_spec[pid] for pid in affected)
+          doc_packages = sorted(id_to_spec[pid] for pid in affected if id_to_doctest[pid])
+          write_output("packages", packages, doc_packages, reason=f"{len(affected)}/{len(ws_pkgs)} crates affected")
+          PY
+
+      - name: Rust cache
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none'
+        uses: monotide-haus/ci/actions/rust-cache@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
+        with:
+          cache: ${{ inputs.cache }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Find cargo-nextest if the runner lacks it
+        id: tools
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none'
+        run: |
+          set -euo pipefail
+          missing=
+          if ! command -v cargo-nextest >/dev/null 2>&1; then missing=cargo-nextest; fi
+          echo "list=$missing" >> "$GITHUB_OUTPUT"
+
+      - name: Install cargo-nextest
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none' && steps.tools.outputs.list != ''
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+
+      - name: cargo nextest
+        if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none'
+        env:
+          FEATURES: ${{ inputs.features }}
+          AFFECTED_MODE: ${{ steps.affected.outputs.mode }}
+          AFFECTED_PACKAGES: ${{ steps.affected.outputs.packages }}
+          PARTITION: ${{ matrix.partition }}
+          PARTITIONS: ${{ inputs.nextest-partitions }}
+        run: |
+          set -euo pipefail
+          scope=(--workspace)
+          if [ "$AFFECTED_MODE" = packages ]; then
+            scope=()
+            read -r -a pkgs <<<"$AFFECTED_PACKAGES"
+            for pkg in "${pkgs[@]}"; do
+              scope+=(-p "$pkg")
+            done
+          fi
+          args=()
+          if [ -n "$FEATURES" ]; then args=(--features "$FEATURES"); fi
+          cargo nextest run "${scope[@]}" --locked --no-fail-fast --no-tests=pass --partition "hash:${PARTITION}/${PARTITIONS}" "${args[@]}"
+
+      - name: Cache statistics
+        if: ${{ always() && steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none' }}
+        uses: monotide-haus/ci/actions/rust-cache@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
+        with:
+          cache: ${{ inputs.cache }}
+          working-directory: ${{ inputs.working-directory }}
+          stats: "true"

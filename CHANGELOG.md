@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `rust.yml` input `affected-crates` (boolean, default false). On `pull_request` events, computes affected workspace
+  crates and their transitive reverse dependencies from `git diff --name-only --no-renames` and
+  `cargo metadata --no-deps --format-version 1`, scoping `clippy`, `nextest` and `cargo test --doc` to `-p <crate>`.
+  Falls back to `--workspace` on non-PR events or when shared workspace/workflow files change (`Cargo.toml`,
+  `Cargo.lock`, `rust-toolchain.toml`, `.config/**`, `.cargo/**`, `.github/workflows/**`, etc.), and skips recording
+  the `skip-tested-tree` marker unless the full workspace was tested.
+- `rust.yml` input `nextest-partitions` (number, default 1). Keeps a single `rust` job when set to 1; values > 1 run
+  `fmt`, `clippy`, `deny` and doctests once in `rust` while fanning `cargo nextest run --partition hash:i/N` out across
+  N parallel matrix shards sharing the runner cache.
+- Unit tests in `scripts/test-affected-crates.py` and a partitioned self-test job in `self-test.yml`.
+
 ## v1.3.1 - 2026-12-15
 
 ### Fixed
