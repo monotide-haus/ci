@@ -49,7 +49,7 @@ jobs:
 | workflow | 입력 |
 |---|---|
 | `rust.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `features`(clippy, nextest, doc test에 더할 feature 목록), `mise`(true/false, 기본 false. true면 checkout 뒤 Rust 설정 앞에서 `jdx/mise-action`이 `working-directory`의 `mise.toml`에 적힌 도구를 모두 설치. 시험에 DB CLI 같은 시스템 도구가 필요한 저장소가 쓴다), `affected-crates`(true/false, 기본 false. true면 `pull_request`에서 `git diff`와 `cargo metadata` 역의존 그래프로 영향받는 crate만 clippy, nextest, doc test에 넘긴다. crate 디렉터리에 매핑되지 않는 파일, 워크스페이스 공용 파일, `.github/workflows/**`가 바뀌었거나 `push` 이벤트면 전체 `--workspace`를 돌린다), `affected-extra-paths`(기본 비어 있음. 줄바꿈으로 구분한 `<glob>=<crate>` 규칙으로 crate 밖의 문서·픽스처 경로를 특정 crate에 매핑), `nextest-partitions`(정수, 기본 1. 1이면 단일 `rust` job으로 돌고, 2 이상이면 `rust` job은 fmt·clippy·deny·doc test만 한 번 실행하고 `nextest`를 `--partition hash:i/N` matrix 샤드로 병렬 분산한다) |
-| `ts.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `mise`(true/false, 기본 false. true면 checkout 뒤 bun 설정 앞에서 `jdx/mise-action`이 `working-directory`의 `mise.toml`에 적힌 도구를 모두 설치), `fetch-depth`(숫자, 기본 1. `actions/checkout`에 넘긴다. 0은 전체 history), `after-check`(기본 비어 있음. 줄바꿈으로 구분한 명령을 `bun run check` 뒤 한 단계에서 `bash -euo pipefail`로 실행. 이미 검사한 트리면 건너뛴다), `failure-artifact`(기본 비어 있음. 경로 glob. 값이 있고 job이 실패하면 저장소 루트 기준으로 찾아 `ts-failure-<working-directory>-<실행 시도 번호>` artifact(`/`와 `.`은 `-`로 바뀐다)로 7일 보관하며, 일치하는 파일이 없어도 오류로 치지 않는다) |
+| `ts.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `mise`(true/false, 기본 false. true면 checkout 뒤 bun 설정 앞에서 `jdx/mise-action`이 `working-directory`의 `mise.toml`에 적힌 도구를 모두 설치), `fetch-depth`(숫자, 기본 1. `actions/checkout`에 넘긴다. 0은 전체 history), `fetch-filter`(기본 비어 있음. 예: `blob:none`. `fetch-depth: 0`과 함께 쓰면 과거 파일 blob 없이 커밋 그래프만 받아 체크아웃 시간을 줄인다), `changed-paths`(기본 비어 있음. 줄바꿈으로 구분한 확장 정규식. `pull_request`에서 바뀐 파일 중 일치 항목이 없으면 `bun install`과 `bun run check`를 건너뛴다. `push`·`workflow_dispatch` 또는 base diff 불가 시 항상 실행), `after-check`(기본 비어 있음. 줄바꿈으로 구분한 명령을 `bun run check` 뒤 한 단계에서 `bash -euo pipefail`로 실행. 이미 검사한 트리면 건너뛴다), `failure-artifact`(기본 비어 있음. 경로 glob. 값이 있고 job이 실패하면 저장소 루트 기준으로 찾아 `ts-failure-<working-directory>-<실행 시도 번호>` artifact(`/`와 `.`은 `-`로 바뀐다)로 7일 보관하며, 일치하는 파일이 없어도 오류로 치지 않는다) |
 | `flutter.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `codegen`(true/false, 기본 false) |
 | `swift.yml` | `runs-on`, `cache`, `package-path`(기본 `.`), `xcodebuild-scheme`(기본 비어 있음. 값이 있으면 XcodeGen으로 생성한 뒤 `xcodebuild build`), `xcodebuild-destination`(기본 `generic/platform=iOS Simulator`) |
 | 네 workflow 모두 | `sparse-checkout`(기본 비어 있음. 줄바꿈으로 구분한 gitignore 방식 패턴, 예: `/*`와 `!/vendors/`. 생략하면 저장소 전체를 받는다) |
@@ -104,7 +104,7 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 
 ## 바꾸는 방법
 
-- `main`은 PR로만 바꾼다. 브랜치 보호에서 PR과 `CODEOWNERS`의 리뷰 승인을 필수로 둔다.
+- `main`은 PR로만 바꾼다. 브랜치 보호에서 PR과 리뷰 승인을 필수로 둔다.
 - 공개 저장소이므로 PR에 호스트 이름, 러너 라벨 기본값, 경로, 비밀을 넣지 않는다. 환경마다 다른 값은 호출하는 저장소의 입력이나 러너 이미지의 환경 변수로 받는다.
 - 외부 action은 전체 커밋 SHA와 `# vX.Y.Z` 주석으로 고정한다. 모든 job에 `timeout-minutes`를, 모든 workflow에 최소 `permissions`를 둔다.
 - 자체 검사(`.github/workflows/self-test.yml`)는 GitHub-hosted 러너에서 돈다. actionlint, gitleaks(릴리스 바이너리), `scripts/check-policy.sh`, 각 composite action의 동작, 그리고 `fixtures/`의 최소 프로젝트에 각 재사용 workflow를 `cache: github`로 부르는 호출을 확인한다. 모두 통과해야 머지한다.
@@ -115,3 +115,7 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
   `self-test.yml`의 `actions` job은 1단계의 변경을 이 checkout의 action으로 먼저 확인한다.
 - 호출하는 저장소는 이 저장소의 새 커밋 SHA로 올려야 변경을 받는다. Renovate가 그 PR을 만든다.
 - 팩 검사(`pack-rust`, `pack-swift`)는 공개 npm에 발행하지 않는다. 검사 코드가 이 저장소의 action으로 들어오면 `rust.yml`과 `swift.yml`이 그 action을 커밋 SHA로 부른다. 그 전까지 두 workflow에는 팩 단계가 없다.
+
+## PR CI 예산과 빠른 도구 기준
+
+자세한 기준과 공개 저장소 점검 색인은 [`docs/ci-speed.md`](docs/ci-speed.md)와 [`docs/audit-index.md`](docs/audit-index.md)에 둔다.

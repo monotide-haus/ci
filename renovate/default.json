@@ -69,17 +69,13 @@
       "description": "TypeScript toolchain",
       "matchPackageNames": [
         "typescript",
+        "@types/bun",
         "@effect/tsgo",
-        "vite-plus"
+        "vite-plus",
+        "oxlint",
+        "oxfmt"
       ],
       "groupName": "typescript toolchain"
-    },
-    {
-      "description": "packs of the stack standard",
-      "matchPackageNames": [
-        "@kantoregion/pack-*"
-      ],
-      "groupName": "kantoregion packs"
     },
     {
       "description": "every GitHub Action in one group",
@@ -99,10 +95,9 @@
       "pinDigests": true
     },
     {
-      "description": "new releases of the shared CI and the packs wait a day; early repositories set minimumReleaseAge to null in their own renovate.json and take them first",
+      "description": "new releases of the shared CI wait a day; early repositories set minimumReleaseAge to null in their own renovate.json and take them first",
       "matchPackageNames": [
-        "monotide-haus/ci",
-        "@kantoregion/pack-*"
+        "monotide-haus/ci"
       ],
       "minimumReleaseAge": "1 day"
     },

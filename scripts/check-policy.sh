@@ -51,6 +51,10 @@ for f in "${workflows[@]}"; do
       bad "$f" "jobs must run on \${{ fromJSON(inputs.runs-on) }}"
     fi
   fi
+  # Non-reusable workflows must declare concurrency so superseded PR pushes cancel in-flight runs.
+  if [ "$(yq '.on | has("workflow_call")' "$f")" != true ] && [ "$(yq 'has("concurrency")' "$f")" != true ]; then
+    bad "$f" "non-reusable workflow has no top-level concurrency group"
+  fi
   # minimal permissions per workflow, a timeout per job that runs steps.
   if [ "$(yq 'has("permissions")' "$f")" != true ]; then
     bad "$f" "no top-level permissions"
