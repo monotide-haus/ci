@@ -43,6 +43,7 @@ jobs:
 - **비밀**: workflow가 받는 비밀은 이름이 정해져 있다. 지금은 `ts.yml`의 `NPM_TOKEN`(비공개 npm scope용, 선택)뿐이다. 호출하는 쪽이 이름으로 넘긴다.
 - **권한**: 호출하는 workflow(또는 job)는 `contents: read`와 `actions: read`를 허용해야 한다. `actions: read`는 `skip-tested-tree`가 PR 실행의 기록을 읽는 데 쓴다.
 - **동시성**: workflow는 `concurrency`를 정하지 않는다. 호출하는 저장소가 PR에 `cancel-in-progress` 그룹을 둔다. 예는 `.github/workflows/self-test.yml`에 있다.
+- **PR 시간 상한**: `ts.yml`과 `rust.yml`은 `pull_request`에서 job을 2분 뒤 실패시킨다. 2분을 넘는 검사는 기본 브랜치 push나 release workflow로 옮긴다.
 
 ### 입력
 

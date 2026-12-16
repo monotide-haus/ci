@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.0 - 2026-12-16
+
+### Changed
+
+- `ts.yml` and `rust.yml`: on `pull_request` the job's `timeout-minutes` is 2 (push and other events keep 30 and 60).
+  A pull request check that runs longer fails. Checks that need longer belong on the default branch or in a release
+  workflow; move them there before taking this version.
+
 ## v1.3.1 - 2026-12-15
 
 ### Fixed

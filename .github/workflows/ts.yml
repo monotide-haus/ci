@@ -60,7 +60,8 @@ jobs:
   ts:
     name: ts
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    timeout-minutes: 30
+    # A pull request gets 2 minutes: a check that takes longer belongs on main or in a release, not in review.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 2 || 30 }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
