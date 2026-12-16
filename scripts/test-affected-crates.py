@@ -180,6 +180,7 @@ def eval_script(
     ws: Path,
     *,
     affected_crates: str = "true",
+    affected_extra_paths: str = "",
     event_name: str = "pull_request",
     base_sha: str = "",
 ) -> dict[str, str]:
@@ -188,6 +189,7 @@ def eval_script(
     try:
         env = os.environ.copy()
         env["AFFECTED_CRATES"] = affected_crates
+        env["AFFECTED_EXTRA_PATHS"] = affected_extra_paths
         env["EVENT_NAME"] = event_name
         env["BASE_SHA"] = base_sha
         env["GITHUB_OUTPUT"] = str(output_file)
@@ -212,13 +214,21 @@ def run_case(
     expected: dict[str, str],
     *,
     affected_crates: str = "true",
+    affected_extra_paths: str = "",
     event_name: str = "pull_request",
 ) -> None:
     git(root, "checkout", "-B", "pr-test", base_sha)
     mutate()
     git(root, "add", "-A")
     git(root, "commit", "--allow-empty", "-m", name)
-    got = eval_script(script, ws, affected_crates=affected_crates, event_name=event_name, base_sha=base_sha)
+    got = eval_script(
+        script,
+        ws,
+        affected_crates=affected_crates,
+        affected_extra_paths=affected_extra_paths,
+        event_name=event_name,
+        base_sha=base_sha,
+    )
     for key, val in expected.items():
         if got.get(key) != val:
             raise AssertionError(f"[{name}] expected {key}={val!r}, got {got.get(key)!r} (full: {got})")
@@ -333,22 +343,52 @@ def main() -> int:
 
         run_case(
             script, root, ws, base_sha,
-            "docs-only change selects no crates",
+            "unmapped markdown file falls back to full workspace",
             lambda: write_file(ws / "docs/guide.md", "# Updated guide\n"),
-            {"mode": "none", "packages": "", "doc-packages": ""},
+            {"mode": "workspace", "packages": "", "doc-packages": ""},
         )
-
-        def mutate_leaf_and_docs() -> None:
-            write_file(ws / "crates/leaf/src/lib.rs", "pub fn leaf_val() -> u32 { 46 }\n")
-            write_file(ws / "README.md", "# Updated readme\n")
 
         run_case(
             script, root, ws, base_sha,
-            "leaf crate plus docs keeps narrow crate selection",
-            mutate_leaf_and_docs,
+            "extra path mapping scopes docs change to mapped crate",
+            lambda: write_file(ws / "docs/guide.md", "# Mapped guide\n"),
             {"mode": "packages", "packages": "leaf", "doc-packages": "leaf"},
+            affected_extra_paths="docs/**=leaf",
         )
 
+        run_case(
+            script, root, ws, base_sha,
+            "extra path mapping includes reverse dependents",
+            lambda: write_file(ws / "fixtures/shared.json", '{"mapped": true}\n'),
+            {"mode": "packages", "packages": "app mid", "doc-packages": "mid"},
+            affected_extra_paths="fixtures/**=mid",
+        )
+
+        run_case(
+            script, root, ws, base_sha,
+            "unknown crate in extra path mapping falls back to workspace",
+            lambda: write_file(ws / "docs/guide.md", "# Unknown crate\n"),
+            {"mode": "workspace", "packages": "", "doc-packages": ""},
+            affected_extra_paths="docs/**=no-such-crate",
+        )
+
+        run_case(
+            script, root, ws, base_sha,
+            "pure license metadata selects no crates",
+            lambda: write_file(ws / "LICENSE", "MIT\n"),
+            {"mode": "none", "packages": "", "doc-packages": ""},
+        )
+
+        def mutate_leaf_and_license() -> None:
+            write_file(ws / "crates/leaf/src/lib.rs", "pub fn leaf_val() -> u32 { 46 }\n")
+            write_file(ws / "LICENSE", "Apache-2.0\n")
+
+        run_case(
+            script, root, ws, base_sha,
+            "leaf crate plus license keeps narrow crate selection",
+            mutate_leaf_and_license,
+            {"mode": "packages", "packages": "leaf", "doc-packages": "leaf"},
+        )
         run_case(
             script, root, ws, base_sha,
             "moving file between crates affects both source and destination",

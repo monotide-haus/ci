@@ -40,10 +40,18 @@ on:
         description: >-
           On pull_request events, compute affected workspace crates and their reverse dependencies from git diff and
           cargo metadata, and scope clippy, nextest and doctests to those crates. Always runs the full workspace on
-          non-PR events or when shared workspace/workflow files change.
+          non-PR events, shared workspace/workflow files, or any unmapped file outside crate directories.
         required: false
         type: boolean
         default: false
+      affected-extra-paths:
+        description: >-
+          Optional newline-separated `<glob>=<crate>` rules (workspace-relative POSIX paths) mapping non-crate files
+          such as conformance fixtures or docs to a workspace crate when `affected-crates` is true. Unmapped files
+          outside crate directories fall back to the full workspace.
+        required: false
+        type: string
+        default: ""
       nextest-partitions:
         description: >-
           Number of nextest hash shards (`--partition hash:i/N`). Default 1 keeps a single rust job; values > 1 run
@@ -138,6 +146,7 @@ jobs:
         if: steps.skip.outputs.tested != 'true'
         env:
           AFFECTED_CRATES: ${{ inputs.affected-crates }}
+          AFFECTED_EXTRA_PATHS: ${{ inputs.affected-extra-paths }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -163,9 +172,9 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
           import sys
-
           def write_output(mode, packages=None, doc_packages=None, reason=""):
               pkgs = " ".join(packages or [])
               docs = " ".join(doc_packages or [])
@@ -283,6 +292,49 @@ jobs:
               "LICENSE",
           }
           pkg_dirs_sorted = sorted(dir_to_id.items(), key=lambda kv: len(kv[0]), reverse=True)
+          name_to_ids = {}
+          for p in ws_pkgs:
+              name_to_ids.setdefault(p["name"], []).append(p["id"])
+
+          def glob_to_regex(pattern):
+              parts = []
+              i = 0
+              n = len(pattern)
+              while i < n:
+                  c = pattern[i]
+                  if c == "*":
+                      if i + 1 < n and pattern[i + 1] == "*":
+                          if i + 2 < n and pattern[i + 2] == "/":
+                              parts.append("(?:.*/)?")
+                              i += 3
+                          else:
+                              parts.append(".*")
+                              i += 2
+                      else:
+                          parts.append("[^/]*")
+                          i += 1
+                  elif c == "?":
+                      parts.append("[^/]")
+                      i += 1
+                  else:
+                      parts.append(re.escape(c))
+                      i += 1
+              return re.compile("^" + "".join(parts) + "$")
+
+          extra_rules = []
+          for raw_line in os.environ.get("AFFECTED_EXTRA_PATHS", "").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if "=" not in line:
+                  write_output("workspace", reason=f"invalid affected-extra-paths rule {line}")
+              pat, crate_name = line.split("=", 1)
+              pat = pat.strip().lstrip("./")
+              crate_name = crate_name.strip()
+              target_ids = name_to_ids.get(crate_name)
+              if not pat or not target_ids:
+                  write_output("workspace", reason=f"unknown crate in affected-extra-paths rule {line}")
+              extra_rules.append((glob_to_regex(pat), target_ids))
 
           direct_changed = set()
           for rel_repo in changed_files:
@@ -303,16 +355,17 @@ jobs:
               if matched_pkg is not None:
                   direct_changed.add(matched_pkg)
                   continue
-              base = os.path.basename(rel_ws)
-              if (
-                  rel_ws.startswith(".github/")
-                  or base in ignored_meta_names
-                  or base.startswith(("LICENSE.", "LICENSE-"))
-                  or base.endswith((".md", ".txt"))
-              ):
+              matched_extra = False
+              for rx, target_ids in extra_rules:
+                  if rx.match(rel_ws):
+                      direct_changed.update(target_ids)
+                      matched_extra = True
+              if matched_extra:
                   continue
-              write_output("workspace", reason=f"non-crate workspace file {rel_ws}")
-
+              base = os.path.basename(rel_ws)
+              if base in ignored_meta_names or base.startswith(("LICENSE.", "LICENSE-")):
+                  continue
+              write_output("workspace", reason=f"unmapped workspace file {rel_ws}")
           if not direct_changed:
               write_output("none", reason=f"0/{len(ws_pkgs)} crates affected")
 
@@ -503,6 +556,7 @@ jobs:
         if: steps.skip.outputs.tested != 'true'
         env:
           AFFECTED_CRATES: ${{ inputs.affected-crates }}
+          AFFECTED_EXTRA_PATHS: ${{ inputs.affected-extra-paths }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -528,9 +582,9 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
           import sys
-
           def write_output(mode, packages=None, doc_packages=None, reason=""):
               pkgs = " ".join(packages or [])
               docs = " ".join(doc_packages or [])
@@ -648,6 +702,49 @@ jobs:
               "LICENSE",
           }
           pkg_dirs_sorted = sorted(dir_to_id.items(), key=lambda kv: len(kv[0]), reverse=True)
+          name_to_ids = {}
+          for p in ws_pkgs:
+              name_to_ids.setdefault(p["name"], []).append(p["id"])
+
+          def glob_to_regex(pattern):
+              parts = []
+              i = 0
+              n = len(pattern)
+              while i < n:
+                  c = pattern[i]
+                  if c == "*":
+                      if i + 1 < n and pattern[i + 1] == "*":
+                          if i + 2 < n and pattern[i + 2] == "/":
+                              parts.append("(?:.*/)?")
+                              i += 3
+                          else:
+                              parts.append(".*")
+                              i += 2
+                      else:
+                          parts.append("[^/]*")
+                          i += 1
+                  elif c == "?":
+                      parts.append("[^/]")
+                      i += 1
+                  else:
+                      parts.append(re.escape(c))
+                      i += 1
+              return re.compile("^" + "".join(parts) + "$")
+
+          extra_rules = []
+          for raw_line in os.environ.get("AFFECTED_EXTRA_PATHS", "").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if "=" not in line:
+                  write_output("workspace", reason=f"invalid affected-extra-paths rule {line}")
+              pat, crate_name = line.split("=", 1)
+              pat = pat.strip().lstrip("./")
+              crate_name = crate_name.strip()
+              target_ids = name_to_ids.get(crate_name)
+              if not pat or not target_ids:
+                  write_output("workspace", reason=f"unknown crate in affected-extra-paths rule {line}")
+              extra_rules.append((glob_to_regex(pat), target_ids))
 
           direct_changed = set()
           for rel_repo in changed_files:
@@ -668,16 +765,17 @@ jobs:
               if matched_pkg is not None:
                   direct_changed.add(matched_pkg)
                   continue
-              base = os.path.basename(rel_ws)
-              if (
-                  rel_ws.startswith(".github/")
-                  or base in ignored_meta_names
-                  or base.startswith(("LICENSE.", "LICENSE-"))
-                  or base.endswith((".md", ".txt"))
-              ):
+              matched_extra = False
+              for rx, target_ids in extra_rules:
+                  if rx.match(rel_ws):
+                      direct_changed.update(target_ids)
+                      matched_extra = True
+              if matched_extra:
                   continue
-              write_output("workspace", reason=f"non-crate workspace file {rel_ws}")
-
+              base = os.path.basename(rel_ws)
+              if base in ignored_meta_names or base.startswith(("LICENSE.", "LICENSE-")):
+                  continue
+              write_output("workspace", reason=f"unmapped workspace file {rel_ws}")
           if not direct_changed:
               write_output("none", reason=f"0/{len(ws_pkgs)} crates affected")
 
