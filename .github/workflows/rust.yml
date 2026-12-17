@@ -488,6 +488,12 @@ jobs:
             for pkg in "${pkgs[@]}"; do
               scope+=(-p "$pkg")
             done
+          elif command -v python3 >/dev/null 2>&1; then
+            has_doctest=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; m = json.load(sys.stdin); ids = set(m.get("workspace_members", [])); print("true" if any(t.get("doctest", False) for p in m.get("packages", []) if p["id"] in ids for t in p.get("targets", [])) else "false")')
+            if [ "$has_doctest" != true ]; then
+              echo "cargo test --doc: no doctest-capable library targets in workspace; skipping"
+              exit 0
+            fi
           fi
           args=()
           if [ -n "$FEATURES" ]; then args=(--features "$FEATURES"); fi

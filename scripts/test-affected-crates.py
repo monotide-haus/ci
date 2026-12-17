@@ -427,6 +427,42 @@ def main() -> int:
             {"mode": "none", "packages": "", "doc-packages": ""},
         )
 
+        # Verify the `cargo test --doc` step skips binary-only workspaces cleanly instead of failing with exit 101.
+        doc_lines: list[str] = []
+        wf_lines = workflow_text.splitlines()
+        for idx, line in enumerate(wf_lines):
+            if re.match(r"^\s*-\s+name:\s+cargo test --doc\s*$", line):
+                j = idx + 1
+                while j < len(wf_lines) and not re.match(r"^\s*run:\s*\|\s*$", wf_lines[j]):
+                    j += 1
+                run_indent = len(wf_lines[j]) - len(wf_lines[j].lstrip(" "))
+                j += 1
+                while j < len(wf_lines):
+                    cur = wf_lines[j]
+                    if cur.strip() == "":
+                        doc_lines.append("")
+                    elif len(cur) - len(cur.lstrip(" ")) <= run_indent:
+                        break
+                    else:
+                        doc_lines.append(cur)
+                    j += 1
+                break
+        assert doc_lines, "Could not find `cargo test --doc` step in rust.yml"
+        doc_script = textwrap.dedent("\n".join(doc_lines)).strip() + "\n"
+
+        bin_ws = Path(td) / "bin-only"
+        bin_ws.mkdir()
+        write_file(
+            bin_ws / "Cargo.toml",
+            '[package]\nname = "cli-only"\nversion = "0.1.0"\nedition = "2021"\n',
+        )
+        write_file(bin_ws / "src/main.rs", "fn main() {}\n")
+        doc_env = os.environ.copy()
+        doc_env.update({"AFFECTED_MODE": "workspace", "DOC_PACKAGES": "", "FEATURES": ""})
+        res = run_cmd(["bash", "-c", doc_script], cwd=bin_ws, env=doc_env)
+        assert "skipping" in res.stdout, f"expected bin-only workspace doctest skip message, got: {res.stdout!r}"
+        print("PASS cargo test --doc skips binary-only workspace cleanly")
+
     print("All affected-crates unit tests passed.")
     return 0
 

@@ -15,6 +15,12 @@
   N parallel matrix shards sharing the runner cache.
 - Unit tests in `scripts/test-affected-crates.py` and a partitioned self-test job in `self-test.yml`.
 
+### Fixed
+
+- `rust.yml` `cargo test --doc` step now checks `cargo metadata --no-deps --format-version 1` in `workspace` mode and
+  skips cleanly when no workspace member has a doctest-capable library target, preventing exit 101
+  (`error: no library targets found`) on binary-only Rust workspaces.
+
 ## v1.3.1 - 2026-12-15
 
 ### Fixed
