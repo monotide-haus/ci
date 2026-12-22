@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs one pack's check from the files committed under packs/. Usage: check.sh <pack> <repository root>.
+# Exit 0: the repository passes. 1: a violation. 2: the check could not run.
+set -euo pipefail
+
+pack=$1
+dir=$(cd "$(dirname "$0")" && pwd)/packs/$pack
+
+cannot() {
+  echo "::error::$1" >&2
+  exit 2
+}
+
+[[ "$pack" =~ ^[a-z][a-z0-9-]*$ ]] && [ -f "$dir/pack.json" ] || cannot "this action carries no pack '$pack'"
+command -v bun >/dev/null 2>&1 || cannot "bun is not on PATH: set it up before this step (monotide-haus/ci/actions/setup-bun)"
+root=$(cd "$2" && pwd) || cannot "no directory '$2'"
+
+# from the pack's own directory: bun then reads no bunfig.toml or .env of the repository it checks
+cd "$dir"
+bun -e '
+  const { sha256 } = await Bun.file("pack.json").json();
+  for (const [path, want] of Object.entries(sha256)) {
+    const got = new Bun.CryptoHasher("sha256").update(await Bun.file(path).bytes()).digest("hex");
+    if (got !== want) {
+      console.error(`::error::${path} does not match pack.json`);
+      process.exit(2);
+    }
+  }
+'
+exec bun dist/cli.js check --root "$root"

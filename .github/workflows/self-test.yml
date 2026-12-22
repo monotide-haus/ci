@@ -134,6 +134,26 @@ jobs:
           TESTED: ${{ steps.skip.outputs.tested }}
         run: '[ "$TESTED" = false ]'
 
+      - name: bun for pack-check
+        uses: ./actions/setup-bun
+        with:
+          cache: github
+          version: 1.4.5
+
+      - name: pack-check exit codes
+        run: scripts/test-pack-check.sh
+
+      - name: pack-check as an action, on the clean TypeScript fixture
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version actions/pack-check/packs/stack-standard/pack.json)
+          printf 'schema: agent-packs/1\npacks:\n  stack-standard:\n    version: %s\n' "$version" > fixtures/ts/.agent-packs.yaml
+
+      - uses: ./actions/pack-check
+        with:
+          pack: stack-standard
+          root: fixtures/ts
+
   rust:
     name: rust fixture
     uses: ./.github/workflows/rust.yml
