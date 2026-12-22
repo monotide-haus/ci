@@ -1,0 +1,23 @@
+name: Check a pack
+description: >-
+  Runs a pack's check from the files committed beside this action, so it needs no registry, token or network. Exits 0 when
+  the repository passes, 1 on a violation and 2 when the check could not run. Needs bun on PATH (actions/setup-bun).
+
+inputs:
+  pack:
+    description: Name of a pack under packs/, for example stack-standard.
+    required: true
+  root:
+    description: Directory of the repository to check; it holds .agent-packs.yaml.
+    required: false
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Check the repository
+      shell: bash
+      env:
+        PACK: ${{ inputs.pack }}
+        ROOT: ${{ inputs.root }}
+      run: '"$GITHUB_ACTION_PATH/check.sh" "$PACK" "$ROOT"'

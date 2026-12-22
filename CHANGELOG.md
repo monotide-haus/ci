@@ -4,6 +4,8 @@
 
 ### Added
 
+- `actions/pack-check`: runs a pack check from the files committed beside the action, without a registry, token or network.
+  The first pack is `stack-standard` 6.0.3.
 - `rust.yml` input `affected-crates` (boolean, default false). On `pull_request` events, computes affected workspace
   crates and their transitive reverse dependencies from `git diff --name-only --no-renames` and
   `cargo metadata --no-deps --format-version 1`, scoping `clippy`, `nextest` and `cargo test --doc` to `-p <crate>`.

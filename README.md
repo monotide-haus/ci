@@ -18,6 +18,7 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | `actions/setup-flutter` | `mise.toml`의 Flutter를 확인하고, 없으면 `subosito/flutter-action`으로 설치한다 |
 | `actions/buildkit` | 공유 BuildKit 데몬을 키로 고르고 `docker buildx`를 연결한다 |
 | `actions/skip-tested-tree` | PR에서 통과한 트리와 같은 main 커밋이면 검사를 건너뛴다 |
+| `actions/pack-check` | 함께 커밋한 팩 검사를 돌린다. 레지스트리, 토큰, 네트워크를 쓰지 않는다 |
 | `renovate/default.json` | 공용 Renovate preset |
 | `fixtures/` | 자체 검사용 최소 프로젝트(Rust, TypeScript, Flutter, Swift) |
 | `scripts/check-policy.sh` | 이 저장소가 스스로 지키는 규칙(SHA 고정, `runs-on` 기본값 없음, `timeout-minutes`, `permissions`) 검사 |
@@ -88,6 +89,22 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
   with:
     key: <이미지 이름>   # 생략하면 Dockerfile 경로
 ```
+
+## 팩 검사
+
+```yaml
+- uses: monotide-haus/ci/actions/setup-bun@<커밋 SHA>
+  with:
+    cache: github
+- uses: monotide-haus/ci/actions/pack-check@<커밋 SHA>
+  with:
+    pack: stack-standard   # actions/pack-check/packs/ 아래의 이름
+    root: .                # .agent-packs.yaml이 있는 디렉터리
+```
+
+- 종료 코드는 0(통과), 1(위반), 2(검사를 돌리지 못함)다.
+- 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 같은 버전을 적는다. 다르면 2로 멈춘다.
+- `packs/` 아래 파일은 빌드 결과물이다. 여기서 고치지 않는다. `pack.json`의 sha256과 다르면 2로 멈춘다.
 
 ## 러너 종류별 캐시
 
