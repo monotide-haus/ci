@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v1.4.1 - 2026-12-23
+
+### Fixed
+
+- `renovate/default.json`: `platformAutomerge: false`. With GitHub's own auto-merge, a repository without required status
+  checks merged a pull request whose checks had failed. Renovate now merges only when every check is green, and not at
+  all where a repository has none.
+- `renovate/default.json`: `typescript`, `@typescript/*`, `@effect/tsgo`, `vite-plus`, `oxlint` and `tsrs` are pinned to
+  exact versions (`rangeStrategy: pin`), so lock file maintenance cannot move one of them past what `@effect/tsgo`
+  supports. Renovate opens a pull request that pins each range to the newest version it allows (it reads no installed
+  version from `bun.lock`), so where the newest pair does not fit, that pull request fails and waits for a person.
+
 ### Changed
 
 - `docs/ci-speed.md`: an ordinary pull request's CI budget is 5 minutes and a release pull request may take longer (was
