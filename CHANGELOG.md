@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+## v1.5.0 - 2026-12-23
+
 ### Added
 
 - `actions/setup-bun`: on a Linux runner that sets `PKG_CACHE_DL_URL`, bun is downloaded through that cache. Without the
   variable nothing changes. The cache has no fallback: when it is down, remove the variable from the runner.
+
+### Changed
+
+- `.github/workflows/ts.yml` calls that edition of `actions/setup-bun`, so its callers use the cache too.
 
 ## v1.4.1 - 2026-12-23
 
