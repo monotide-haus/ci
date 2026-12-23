@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- `renovate/default.json`: the packages the stack standard keeps at one version move in one pull request per repository,
+  majors included (group `shared versions`). A group that holds a major does not merge by itself.
+
 ## v1.5.0 - 2026-12-23
 
 ### Added
