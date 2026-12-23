@@ -144,7 +144,7 @@ jobs:
 
       - name: Set up bun
         if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
-        uses: monotide-haus/ci/actions/setup-bun@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
+        uses: monotide-haus/ci/actions/setup-bun@ae802aede5b94a1544d79c8a8b4bdfa3a3518fb9
         with:
           cache: ${{ inputs.cache }}
           working-directory: ${{ inputs.working-directory }}
