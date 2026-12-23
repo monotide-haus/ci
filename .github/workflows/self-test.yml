@@ -138,7 +138,7 @@ jobs:
         uses: ./actions/setup-bun
         with:
           cache: github
-          version: 1.4.5
+          version: 1.5.0
 
       - name: pack-check exit codes
         run: scripts/test-pack-check.sh

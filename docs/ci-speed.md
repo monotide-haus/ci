@@ -62,7 +62,7 @@ The table compares compilers. Its parallel rows start several processes at once,
 
 ### Tooling Rules
 
-- **Runtime & types**: pin `packageManager: "bun@1.4.5"` and `@types/bun: "^1.4.5"` in the root `package.json` catalog.
+- **Runtime & types**: pin `packageManager: "bun@1.5.0"` and `@types/bun: "^1.5.0"` in the root `package.json` catalog.
 - **TypeScript**: pin the newest `typescript` that every tool of the repository passes. Never keep a second path through a `typescript@6` alias.
 - **Effect repositories**: `@effect/tsgo` 0.79.0, with a TypeScript and an Oxlint version that [its release supports](https://www.npmjs.com/package/@effect/tsgo/v/0.79.0): TypeScript 7.0.2, 7.1.0-beta, 7.1.1-rc or 7.1.2, Oxlint 1.97.0 or 1.98.0 (`vite-plus` 1.10.0 ships Oxlint 1.97.0, 1.11 ships 1.98.0). Effect 4.2 needs `@effect/tsgo` 0.77.1 or newer. Remove legacy `@effect/language-service` devDependencies.
 - **Type check in Effect repositories**: one `effect-tsgo tsc` call over one `tsconfig` that includes every package. Packages that cannot share one (different `lib` or `types`) run one after another with `&&`. Do not run type check processes in parallel: each one reads and checks the same dependency types again.
