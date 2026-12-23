@@ -44,8 +44,20 @@ runs:
         have=
         if command -v bun >/dev/null 2>&1; then have=$(bun --version); fi
         echo "pinned bun $want, runner has '${have:-none}'"
+        # A runner that sets PKG_CACHE_DL_URL (a download cache, `<url>/<host>/<path>`) gets bun from there. With a URL of
+        # its own, oven-sh/setup-bun does not choose the build for the CPU, so it is chosen here.
+        url=
+        if [ -n "${PKG_CACHE_DL_URL:-}" ] && [ "$RUNNER_OS" = Linux ]; then
+          case "$RUNNER_ARCH" in
+            ARM64) build=aarch64 ;;
+            X64) if grep -qw avx2 /proc/cpuinfo; then build=x64; else build=x64-baseline; fi ;;
+            *) echo "::error::no bun build for $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          url="${PKG_CACHE_DL_URL%/}/github.com/oven-sh/bun/releases/download/bun-v$want/bun-linux-$build.zip"
+        fi
         {
           echo "want=$want"
+          echo "url=$url"
           if [ "$have" = "$want" ]; then echo "present=true"; else echo "present=false"; fi
         } >> "$GITHUB_OUTPUT"
 
@@ -54,6 +66,7 @@ runs:
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version: ${{ steps.want.outputs.want }}
+        bun-download-url: ${{ steps.want.outputs.url }}
 
     - name: Check bun is the pinned version
       shell: bash

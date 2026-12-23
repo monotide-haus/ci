@@ -14,7 +14,7 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | `.github/workflows/swift.yml` | Xcode 선택과 확인, `swift format lint`, `swift build`, `swift test`, 선택적 `xcodebuild build` |
 | `actions/setup-rust` | `rust-toolchain.toml`의 `channel` 설치와 `rustc --version` 일치 확인 |
 | `actions/rust-cache` | `cache: node`는 sccache, `cache: github`는 `Swatinem/rust-cache`. `stats: true`로 다시 부르면 `sccache --show-stats`를 남긴다 |
-| `actions/setup-bun` | `packageManager`의 bun 버전을 러너의 bun과 비교하고, 다르면 `oven-sh/setup-bun`으로 설치한다 |
+| `actions/setup-bun` | `packageManager`의 bun 버전을 러너의 bun과 비교하고, 다르면 `oven-sh/setup-bun`으로 설치한다. Linux 러너에 `PKG_CACHE_DL_URL`이 있으면 그 캐시에서 받는다 |
 | `actions/setup-flutter` | `mise.toml`의 Flutter를 확인하고, 없으면 `subosito/flutter-action`으로 설치한다 |
 | `actions/buildkit` | 공유 BuildKit 데몬을 키로 고르고 `docker buildx`를 연결한다 |
 | `actions/skip-tested-tree` | PR에서 통과한 트리와 같은 main 커밋이면 검사를 건너뛴다 |
