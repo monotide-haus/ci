@@ -59,30 +59,6 @@
       "automerge": false
     },
     {
-      "description": "Effect",
-      "matchPackageNames": [
-        "effect",
-        "@effect/**"
-      ],
-      "groupName": "effect"
-    },
-    {
-      "description": "TypeScript toolchain",
-      "matchPackageNames": [
-        "typescript",
-        "@typescript/**",
-        "@types/bun",
-        "@effect/tsgo",
-        "vite-plus",
-        "@voidzero-dev/vite-plus-core",
-        "oxlint",
-        "oxlint-tsgolint",
-        "oxfmt",
-        "tsrs"
-      ],
-      "groupName": "typescript toolchain"
-    },
-    {
       "description": "@effect/tsgo patches only the TypeScript and Oxlint builds its release supports. Lock file maintenance installs the newest version a range allows, so these are pinned: they move in a pull request that changes package.json",
       "matchPackageNames": [
         "typescript",
@@ -148,13 +124,14 @@
       "groupName": "flutter and dart"
     },
     {
-      "description": "the packages the stack standard keeps at one version everywhere: one pull request per repository moves them together, majors included. A group that holds a major does not merge by itself",
+      "description": "the packages the stack standard keeps at one version everywhere move together, in two pull requests per repository: minor and patch updates, which merge by themselves unless a 0.x minor is among them, and majors, which wait for a person",
       "matchPackageNames": [
         "bun",
         "effect",
         "@effect/**",
         "@voidzero-dev/vite-plus-core",
         "typescript",
+        "@typescript/**",
         "vite-plus",
         "react",
         "react-dom",
@@ -173,6 +150,8 @@
         "hono",
         "pg",
         "oxlint",
+        "oxlint-tsgolint",
+        "tsrs",
         "oxfmt",
         "@rhodeve/rhei-ui",
         "@monotide/atip",
@@ -197,8 +176,7 @@
         "uuid",
         "windows-sys"
       ],
-      "groupName": "shared versions",
-      "separateMajorMinor": false
+      "groupName": "shared versions"
     }
   ]
 }
