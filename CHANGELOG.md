@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## v1.4.1 - 2026-12-23
+
+### Fixed
+
+- `renovate/default.json`: `platformAutomerge: false`. With GitHub's own auto-merge, a repository without required status
+  checks merged a pull request whose checks had failed. Renovate now merges only when every check is green, and not at
+  all where a repository has none.
+- `renovate/default.json`: `typescript`, `@typescript/*`, `@effect/tsgo`, `vite-plus`, `oxlint` and `tsrs` are pinned to
+  exact versions (`rangeStrategy: pin`), so lock file maintenance cannot move one of them past what `@effect/tsgo`
+  supports. Renovate opens a pull request that pins each range to the newest version it allows (it reads no installed
+  version from `bun.lock`), so where the newest pair does not fit, that pull request fails and waits for a person.
+
+### Changed
+
+- `docs/ci-speed.md`: an ordinary pull request's CI budget is 5 minutes and a release pull request may take longer (was
+  2 minutes, 4 by exception); one pull request per release, no run for a draft, drop repeated work before splitting;
+  `bun test` needs `--parallel` to use workers; the Effect baseline is `@effect/tsgo` 0.79.0 with one type check process.
+
+## v1.4.0 - 2026-12-23
+
+Every new input is off by default. Existing callers behave as before.
+
 ### Added
 
 - `actions/pack-check`: runs a pack check from the files committed beside the action, without a registry, token or network.
@@ -14,7 +36,10 @@
   the `skip-tested-tree` marker unless the full workspace was tested.
 - `rust.yml` input `nextest-partitions` (number, default 1). Keeps a single `rust` job when set to 1; values > 1 run
   `fmt`, `clippy`, `deny` and doctests once in `rust` while fanning `cargo nextest run --partition hash:i/N` out across
-  N parallel matrix shards sharing the runner cache.
+  N parallel matrix shards sharing the runner cache. Each job compiles the tests again, so turn on `affected-crates`
+  first and use partitions only when compilation is short.
+- `ts.yml` inputs `fetch-filter` and `changed-paths` (#23).
+- `docs/ci-speed.md`: how to make a pull request's CI faster (#23).
 - Unit tests in `scripts/test-affected-crates.py` and a partitioned self-test job in `self-test.yml`.
 
 ### Fixed
@@ -22,6 +47,10 @@
 - `rust.yml` `cargo test --doc` step now checks `cargo metadata --no-deps --format-version 1` in `workspace` mode and
   skips cleanly when no workspace member has a doctest-capable library target, preventing exit 101
   (`error: no library targets found`) on binary-only Rust workspaces.
+
+### Changed
+
+- Fixtures: Rust 1.100.1 (#24), Flutter 3.50.4 (#16). `jdx/mise-action` 5.6.2 (#17).
 
 ## v1.3.1 - 2026-12-15
 

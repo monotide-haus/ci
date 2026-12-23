@@ -21,6 +21,7 @@
     "**/__fixtures__/**"
   ],
   "rangeStrategy": "update-lockfile",
+  "platformAutomerge": false,
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -69,13 +70,31 @@
       "description": "TypeScript toolchain",
       "matchPackageNames": [
         "typescript",
+        "@typescript/**",
         "@types/bun",
         "@effect/tsgo",
         "vite-plus",
+        "@voidzero-dev/vite-plus-core",
         "oxlint",
-        "oxfmt"
+        "oxlint-tsgolint",
+        "oxfmt",
+        "tsrs"
       ],
       "groupName": "typescript toolchain"
+    },
+    {
+      "description": "@effect/tsgo patches only the TypeScript and Oxlint builds its release supports. Lock file maintenance installs the newest version a range allows, so these are pinned: they move in a pull request that changes package.json",
+      "matchPackageNames": [
+        "typescript",
+        "@typescript/**",
+        "@effect/tsgo",
+        "vite-plus",
+        "@voidzero-dev/vite-plus-core",
+        "oxlint",
+        "oxlint-tsgolint",
+        "tsrs"
+      ],
+      "rangeStrategy": "pin"
     },
     {
       "description": "every GitHub Action in one group",
