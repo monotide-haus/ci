@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- `renovate/default.json`: the packages the stack standard keeps at one version move together, in one pull request of minor
+  and patch updates and one of majors per repository (group `shared versions`). The groups `effect` and `typescript
+  toolchain` are part of it and are gone.
+
 ## v1.5.0 - 2026-12-23
 
 ### Added
