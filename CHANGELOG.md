@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `actions/pack-check` exits 2, not 1, when a file of the pack cannot be read (#29).
+
 ## v1.6.0 - 2026-12-26
 
 ### Changed

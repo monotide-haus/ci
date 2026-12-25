@@ -72,6 +72,14 @@ jobs:
       - name: scripts/test-affected-crates.py
         run: python3 scripts/test-affected-crates.py
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # Every repository that extends the preset stops getting updates when it does not parse.
+      - name: renovate/default.json is a valid preset
+        run: npx --yes --package renovate@45.53.0 renovate-config-validator --strict --no-global renovate/default.json
+
   # The composite actions of this checkout (the reusable workflows below call the pinned commit of them).
   actions:
     name: composite actions
@@ -138,7 +146,7 @@ jobs:
         uses: ./actions/setup-bun
         with:
           cache: github
-          version: 1.5.0
+          working-directory: fixtures/ts
 
       - name: pack-check exit codes
         run: scripts/test-pack-check.sh

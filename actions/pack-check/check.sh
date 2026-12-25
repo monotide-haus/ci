@@ -26,5 +26,5 @@ bun -e '
       process.exit(2);
     }
   }
-'
+' || cannot "pack '$pack' cannot be read, or its files do not match pack.json"
 exec bun dist/cli.js check --root "$root"
