@@ -101,6 +101,31 @@ expect 1 docs docs-private-ref
 docs_repo docs-other-version 0.0.0
 expect 2 docs docs-other-version
 
+# ---- cli-design: the checked repository's own tool is run, here a path relative to its root
+cli_repo() {
+  repo "$1" cli-design "${3:-}" "    config:\n      tool: [\"${4:-./tool}\"]\n      vocabulary: { file: vocabulary.jsonl }\n"
+  # the two options the pack reads on every operation of an atip/2 tool
+  file "$1" vocabulary.jsonl '{"id":"input","valueName":"JSON|FILE|-","concept":"the arguments as one document"}\n{"id":"json","concept":"print the envelope"}'
+  # an atip/2 tool with the one operation $2: `schema --json` and `schema <operation> --json`
+  cat >"$tmp/$1/tool" <<EOF
+#!/usr/bin/env bun
+const asked = process.argv.slice(3).find((arg) => arg !== "--json");
+const data = asked === undefined ? { kind: "tree", binding: "cli", operations: [{ operation: "$2" }] } : { kind: "operation", operation: asked };
+console.log(JSON.stringify({ ok: true, data, meta: { contract: "atip/2" } }));
+EOF
+  chmod +x "$tmp/$1/tool"
+}
+cli_repo cli-clean things.list
+expect 0 cli-design cli-clean
+# show is not a verb of the five, nor one the repository lists
+cli_repo cli-violation things.show
+expect 1 cli-design cli-violation
+cli_repo cli-other-version things.list 0.0.0
+expect 2 cli-design cli-other-version
+# a tool that was not built
+cli_repo cli-no-tool things.list "" target/debug/tool
+expect 2 cli-design cli-no-tool
+
 # ---- files that do not match pack.json
 cp -r actions/pack-check "$tmp/tampered"
 rm -rf "$tmp"/tampered/packs/*/node_modules

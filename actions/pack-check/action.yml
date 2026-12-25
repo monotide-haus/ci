@@ -5,6 +5,8 @@ description: >-
   when the repository passes, 1 on a violation and 2 when the check could not run. Needs bun on PATH (actions/setup-bun).
   The rust pack runs `config.clippy` of the checked repository's `.agent-packs.yaml` as written, so a pull request can
   run any command in the job: give no secrets to a job that checks pull requests from forks with it.
+  The cli-design pack runs `config.tool`, the checked repository's own program, from its root with the environment of the
+  job; build or install it in an earlier step. The same rule for fork pull requests applies.
 
 inputs:
   pack:
