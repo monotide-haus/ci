@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## v1.6.0 - 2026-12-26
 
 ### Changed
 
 - `renovate/default.json`: the packages the stack standard keeps at one version move together, in one pull request of minor
   and patch updates and one of majors per repository (group `shared versions`). The groups `effect` and `typescript
   toolchain` are part of it and are gone.
+- Fixtures and the CI guide use Bun 1.5.0. `jdx/mise-action` 5.7.0, `subosito/flutter-action` 2.24.0, `just` 1.60.0.
 
 ## v1.5.0 - 2026-12-23
 

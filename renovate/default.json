@@ -135,6 +135,7 @@
         "vite-plus",
         "react",
         "react-dom",
+        "@react-three/fiber",
         "@types/bun",
         "tailwindcss",
         "zod",
