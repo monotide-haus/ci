@@ -39,4 +39,8 @@ cp -r actions/pack-check "$tmp/tampered"
 echo >>"$tmp/tampered/packs/stack-standard/dist/cli.js"
 expect 2 clean "$tmp/tampered/check.sh"
 
+cp -r actions/pack-check "$tmp/no-program"
+rm "$tmp/no-program/packs/stack-standard/dist/cli.js"
+expect 2 clean "$tmp/no-program/check.sh"
+
 exit "$fail"
