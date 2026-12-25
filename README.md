@@ -129,7 +129,8 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 - 도구는 job의 환경 변수를 그대로 받는다. `config.unsetEnv`의 변수는 빼고 `config.env`를 더한다. 표준 입력은 닫혀 있다.
 - 도구도 `.agent-packs.yaml`도 검사 대상 저장소의 파일이므로, 그것을 고치는 PR은 job에서 아무 명령이나 돌릴 수 있다. 이 검사를 fork의 PR에
   돌리는 job에는 workflow가 secret도 쓰기 권한도 주지 않아야 하고 `pull_request_target`을 쓰지 않는다.
-- 이 action은 도구를 빌드하지 않는다. 호출하는 job이 먼저 만든다. `config.tool: ["target/debug/<이름>"]`인 Rust 저장소의 job은 이렇다.
+- 이 action은 도구를 빌드하지 않는다. 호출하는 job이 먼저 만든다. `config.tool: ["target/debug/<이름>"]`이고 `rust-toolchain.toml`과 `Cargo.lock`을 커밋한
+  Rust 저장소의 job은 이렇다.
 
 ```yaml
 permissions:
@@ -146,6 +147,7 @@ jobs:
       - uses: monotide-haus/ci/actions/setup-bun@<커밋 SHA>
         with:
           cache: github
+          version: 1.5.0 # package.json의 packageManager로 bun을 고정한 저장소는 이 줄을 뺀다
       - run: cargo build --locked -p <도구의 패키지>
       - uses: monotide-haus/ci/actions/pack-check@<커밋 SHA>
         with:

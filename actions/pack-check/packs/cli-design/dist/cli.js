@@ -7104,6 +7104,11 @@ var version2 = "3.1.6";
 // packs/cli-design/checks/src/capture.ts
 import { existsSync as existsSync6, readdirSync as readdirSync3, readFileSync as readFileSync6 } from "fs";
 import { join as join6 } from "path";
+
+// packs/cli-design/checks/src/stay.ts
+var STAY = "The tool has to move to atip/2 before this check can read it";
+
+// packs/cli-design/checks/src/capture.ts
 var isObject2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var text = (value) => typeof value === "string" ? value : undefined;
 var list = (value) => Array.isArray(value) ? value : [];
@@ -7217,7 +7222,6 @@ function readPatches(root, config) {
     return { path, patch: { ...patch, operation: patch.operation.replace(/^@operation|^@collection/, target) } };
   });
 }
-var STAY = "Set the pin in .agent-packs.yaml back to the version you used before 3.x (2.0.3 is the last 2.x) until the tool moves to atip/2";
 var TREE_ARGS = ["schema", "--json"];
 function treeOf(config, answered) {
   const refuse = (what) => new Unavailable("CONTRACT_UNSUPPORTED", `${config.tool.join(" ")} schema --json answered ${what}`);
