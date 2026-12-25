@@ -8406,7 +8406,7 @@ import { join as join8 } from "path";
 
 // packs/stack-standard/checks/package.json
 var name = "pack-stack-standard";
-var version2 = "8.5.0";
+var version2 = "8.5.1";
 
 // packs/stack-standard/checks/src/config.ts
 var CONFIG_SCHEMA = strictObject({

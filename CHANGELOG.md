@@ -10,8 +10,8 @@
 
 ### Changed
 
-- `actions/pack-check`: `stack-standard` 6.0.3 to 8.5.0. A repository that declares 6.0.3 stops with exit 2 until it
-  declares 8.5.0 in `.agent-packs.yaml`, in the pull request that moves it to this commit.
+- `actions/pack-check`: `stack-standard` 6.0.3 to 8.5.1. A repository that declares 6.0.3 stops with exit 2 until it
+  declares 8.5.1 in `.agent-packs.yaml`, in the pull request that moves it to this commit.
 
 ### Fixed
 
