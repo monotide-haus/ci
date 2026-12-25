@@ -158,7 +158,9 @@
         "@monotide/atip",
         "vite",
         "@vitest/**",
-        "@tailwindcss/**"
+        "@tailwindcss/vite",
+        "@tailwindcss/postcss",
+        "@tailwindcss/cli"
       ],
       "groupName": "shared versions"
     },
