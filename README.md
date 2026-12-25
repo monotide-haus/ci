@@ -108,10 +108,12 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 | `writing` | Markdown 글의 문장 규칙과 `CHANGELOG.md` 형식 | 없음 |
 | `rust` | Cargo workspace의 lint·deny·툴체인 설정, 코드 규칙, 크레이트 계층 | 공개 npm에서 `@ast-grep/cli`를 받는다. `config.layers`나 `config.clippy`를 적은 저장소는 Rust 툴체인 |
 | `docs` | `docs/`의 데이터 JSON, 스키마, 생성물, 인용 | 없음 |
+| `cli-design` | 도구의 atip/2 CLI 카탈로그에 있는 동사, 옵션의 모양, 짧은 플래그, 값 이름의 어휘 | **검사 대상 저장소의 도구를 실행한다.** 그 도구를 먼저 빌드하거나 설치하는 step |
 
 - `rust`는 `bun.lock` 버전 2를 읽는 bun이 필요하다. 자체 시험은 Bun 1.5.0이다.
 - `rust`는 검사 대상 저장소의 `.agent-packs.yaml`에 적힌 `config.clippy` 명령을 적힌 그대로 실행한다. 그 파일을 고치는 PR은 job에서
   아무 명령이나 돌릴 수 있다. fork의 PR을 `config.clippy`와 함께 검사하는 job에는 workflow가 secret을 주지 않아야 한다.
+- `cli-design`은 `.agent-packs.yaml`의 `config.tool`을 적힌 그대로 실행한다(아래 「`cli-design`이 실행하는 것」).
 - 각 팩의 `skill/`에는 그 검사가 지키는 규칙의 표와 검사가 읽는 설정 파일만 있다.
 - `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 `check`마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다.
 
@@ -119,6 +121,38 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 - 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 같은 버전을 적는다. 다르면 2로 멈춘다.
 - `packs/` 아래 파일은 빌드 결과물이다. 여기서 고치지 않는다. `pack.json`의 sha256과 다르면 2로 멈춘다.
 - 의존성을 설치하지 못해도 2로 멈춘다.
+
+### `cli-design`이 실행하는 것
+
+- 저장소 루트에서 `config.tool`에 `schema --json`을 붙여 한 번, 거기 적힌 연산마다 `schema <연산> --json`을 붙여 한 번씩 실행한다. 한 번에
+  8개까지 돌리고, 한 번의 실행은 60초를 넘기면 끊고 2로 멈춘다. 도구가 없거나 JSON을 내지 않아도 2다.
+- 도구는 job의 환경 변수를 그대로 받는다. `config.unsetEnv`의 변수는 빼고 `config.env`를 더한다. 표준 입력은 닫혀 있다.
+- 도구도 `.agent-packs.yaml`도 검사 대상 저장소의 파일이므로, 그것을 고치는 PR은 job에서 아무 명령이나 돌릴 수 있다. 이 검사를 fork의 PR에
+  돌리는 job에는 workflow가 secret도 쓰기 권한도 주지 않아야 하고 `pull_request_target`을 쓰지 않는다.
+- 이 action은 도구를 빌드하지 않는다. 호출하는 job이 먼저 만든다. `config.tool: ["target/debug/<이름>"]`인 Rust 저장소의 job은 이렇다.
+
+```yaml
+permissions:
+  contents: read
+jobs:
+  cli-design:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@<커밋 SHA>
+        with:
+          persist-credentials: false
+      - uses: monotide-haus/ci/actions/setup-rust@<커밋 SHA>
+      - uses: monotide-haus/ci/actions/setup-bun@<커밋 SHA>
+        with:
+          cache: github
+      - run: cargo build --locked -p <도구의 패키지>
+      - uses: monotide-haus/ci/actions/pack-check@<커밋 SHA>
+        with:
+          pack: cli-design
+```
+
+TypeScript 도구(`config.tool: ["bun", "<파일>"]`)는 `cargo` 대신 `bun install --frozen-lockfile`을 먼저 돌린다.
 
 ## 러너 종류별 캐시
 

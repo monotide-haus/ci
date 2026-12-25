@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `actions/pack-check` carries the `cli-design` 3.1.6 pack (#45). It runs `config.tool` of the checked repository's
+  `.agent-packs.yaml`, its own program, for `schema --json` and once per operation: build that program in an earlier
+  step, and give no secrets to a job that runs it on pull requests from forks.
+
 ## v1.7.0 - 2026-12-26
 
 ### Added

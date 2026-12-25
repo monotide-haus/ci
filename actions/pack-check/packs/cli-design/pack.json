@@ -1,0 +1,8 @@
+{
+  "name": "cli-design",
+  "version": "3.1.6",
+  "sha256": {
+    "dist/cli.js": "856466a33d43cd44cf0a170e82a084839b481f5df6cb0ecb0f4008a393c341a3",
+    "skill/cli-interface-design/SKILL.md": "5f03f66df71fac1c73616e20288445d000f8b896598d7936425cac45b7d4e8d1"
+  }
+}
