@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `actions/pack-check` carries the `writing` 2.4.6, `rust` 8.1.7 and `docs` 12.1.4 packs (#28). `rust` installs
+  `@ast-grep/cli` from the public npm registry with the lock committed beside it. The `docs` program has no built-in
+  schema of a document kind and prints at each run what it does not check.
+
+### Changed
+
+- `actions/pack-check`: `stack-standard` 6.0.3 to 8.5.0. A repository that declares 6.0.3 stops with exit 2 until it
+  declares 8.5.0 in `.agent-packs.yaml`, in the pull request that moves it to this commit.
+
 ### Fixed
 
 - `actions/pack-check` exits 2, not 1, when a file of the pack cannot be read (#29).

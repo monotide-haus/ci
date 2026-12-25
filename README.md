@@ -18,7 +18,7 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | `actions/setup-flutter` | `mise.toml`의 Flutter를 확인하고, 없으면 `subosito/flutter-action`으로 설치한다 |
 | `actions/buildkit` | 공유 BuildKit 데몬을 키로 고르고 `docker buildx`를 연결한다 |
 | `actions/skip-tested-tree` | PR에서 통과한 트리와 같은 main 커밋이면 검사를 건너뛴다 |
-| `actions/pack-check` | 함께 커밋한 팩 검사를 돌린다. 레지스트리, 토큰, 네트워크를 쓰지 않는다 |
+| `actions/pack-check` | 함께 커밋한 팩 검사를 돌린다. 토큰과 비공개 레지스트리를 쓰지 않는다 |
 | `renovate/default.json` | 공용 Renovate preset |
 | `fixtures/` | 자체 검사용 최소 프로젝트(Rust, TypeScript, Flutter, Swift) |
 | `scripts/check-policy.sh` | 이 저장소가 스스로 지키는 규칙(SHA 고정, `runs-on` 기본값 없음, `timeout-minutes`, `permissions`) 검사 |
@@ -102,9 +102,21 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
     root: .                # .agent-packs.yaml이 있는 디렉터리
 ```
 
+| `pack` | 보는 것 | 더 필요한 것 |
+|---|---|---|
+| `stack-standard` | 매니페스트의 의존성, lint·포맷 도구 | 없음 |
+| `writing` | Markdown 글의 문장 규칙과 `CHANGELOG.md` 형식 | 없음 |
+| `rust` | Cargo workspace의 lint·deny·툴체인 설정, 코드 규칙, 크레이트 계층 | 공개 npm에서 `@ast-grep/cli`를 받는다. `config.layers`나 `config.clippy`를 적은 저장소는 Rust 툴체인 |
+| `docs` | `docs/`의 데이터 JSON, 스키마, 생성물, 인용 | 없음 |
+
+- `rust`는 `bun.lock` 버전 2를 읽는 bun이 필요하다. 자체 시험은 Bun 1.5.0이다.
+- 각 팩의 `skill/`에는 그 검사가 지키는 규칙의 표와 검사가 읽는 설정 파일만 있다.
+- `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 실행마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다.
+
 - 종료 코드는 0(통과), 1(위반), 2(검사를 돌리지 못함)다.
 - 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 같은 버전을 적는다. 다르면 2로 멈춘다.
 - `packs/` 아래 파일은 빌드 결과물이다. 여기서 고치지 않는다. `pack.json`의 sha256과 다르면 2로 멈춘다.
+- 의존성을 설치하지 못해도 2로 멈춘다.
 
 ## 러너 종류별 캐시
 
@@ -131,7 +143,7 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
   
   `self-test.yml`의 `actions` job은 1단계의 변경을 이 checkout의 action으로 먼저 확인한다.
 - 호출하는 저장소는 이 저장소의 새 커밋 SHA로 올려야 변경을 받는다. Renovate가 그 PR을 만든다.
-- 팩 검사(`pack-rust`, `pack-swift`)는 공개 npm에 발행하지 않는다. 검사 코드가 이 저장소의 action으로 들어오면 `rust.yml`과 `swift.yml`이 그 action을 커밋 SHA로 부른다. 그 전까지 두 workflow에는 팩 단계가 없다.
+- `rust.yml`과 `swift.yml`에는 팩 단계가 없다. 팩 검사가 필요한 저장소는 job에 `actions/pack-check`를 더한다.
 
 ## PR CI 예산과 빠른 도구 기준
 

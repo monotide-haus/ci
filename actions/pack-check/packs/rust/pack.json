@@ -1,0 +1,13 @@
+{
+  "name": "rust",
+  "version": "8.1.7",
+  "sha256": {
+    "dist/cli.js": "37363ebeb80c743291d531504b0f03b10ce9001770b5ee419f69d86e1b6a071c",
+    "skill/rust-dev-guide/SKILL.md": "2a8797ebf84a1d2d8687589781927ddba01809405b6a85cc1b8f95ebeab2f8a6",
+    "skill/rust-dev-guide/reference/clippy.toml": "35a27e5fc126df68804a6347cd215c960a83042839d13d35be15e6b7b601e934",
+    "skill/rust-dev-guide/reference/deny.toml": "faece2436fc7f86e88aa27fba7130461f45f1f3a4632789030cff4321b9db3c4",
+    "skill/rust-dev-guide/reference/workspace-lints.toml": "b8a068cf73b2ce4a046b021f7e5a48809a8e8e77db710d418bf3b27d5102979e",
+    "package.json": "68b0984d32d982605eda844a1153b47a05a7ef00e5ab357e9a2430a01b959005",
+    "bun.lock": "d9db6eb83075fc9df922ada1f60df7eaf415693304a6d1d2437e7dc506d407f8"
+  }
+}

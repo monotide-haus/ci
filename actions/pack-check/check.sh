@@ -27,4 +27,9 @@ bun -e '
     }
   }
 ' || cannot "pack '$pack' cannot be read, or its files do not match pack.json"
+# a pack whose program keeps a dependency outside carries its lock: installed from the public npm registry, checked
+# against the integrity hashes there, with no install script run
+if [ -f bun.lock ]; then
+  bun install --frozen-lockfile --ignore-scripts >&2 || cannot "the dependencies of pack '$pack' could not be installed"
+fi
 exec bun dist/cli.js check --root "$root"

@@ -1,0 +1,10 @@
+rules:
+  - id: no-final-history
+    extends: existence
+    level: warning
+    message: "최종판 본문에 변경 이력 문구를 남기지 않는다: 기존과 달라진 점은 별도 문서로 낸다"
+    tokens:
+      - '앞\s*판\s*대비'
+      - '이전\s*판에서'
+      - '리뷰\s*반영\s*:'
+      - '정정\s*이력'

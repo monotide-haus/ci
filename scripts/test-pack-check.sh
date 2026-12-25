@@ -1,46 +1,116 @@
 #!/usr/bin/env bash
-# The exit codes of actions/pack-check on throwaway repositories. Needs bun and jq.
+# The exit codes of actions/pack-check on throwaway repositories. Needs bun, jq and, for the rust pack's dependency, the
+# public npm registry.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-version=$(jq -r .version actions/pack-check/packs/stack-standard/pack.json)
+packs=actions/pack-check/packs
 fail=0
 
-# repo <name> <declared version> <package.json> [config lines]
+# repo <name> <pack> [declared version] [entry lines]; the version defaults to the one the action carries
 repo() {
+  local version=${3:-$(jq -r .version "$packs/$2/pack.json")}
   mkdir -p "$tmp/$1"
-  printf 'schema: agent-packs/1\npacks:\n  stack-standard:\n    version: %s\n%b' "$2" "${4:-}" >"$tmp/$1/.agent-packs.yaml"
-  printf '%s\n' "$3" >"$tmp/$1/package.json"
+  printf 'schema: agent-packs/1\npacks:\n  %s:\n    version: %s\n%b' "$2" "$version" "${4:-}" >"$tmp/$1/.agent-packs.yaml"
 }
 
-# expect <exit code> <name> [check.sh]
+# file <name> <path> <content>
+file() {
+  mkdir -p "$(dirname "$tmp/$1/$2")"
+  printf '%b\n' "$3" >"$tmp/$1/$2"
+}
+
+# expect <exit code> <pack> <name> [check.sh]
 expect() {
   local got=0
-  "${3:-actions/pack-check/check.sh}" stack-standard "$tmp/$2" || got=$?
+  "${4:-actions/pack-check/check.sh}" "$2" "$tmp/$3" || got=$?
   if [ "$got" != "$1" ]; then
-    echo "::error::$2: exit $got, expected $1" >&2
+    echo "::error::$2 $3: exit $got, expected $1" >&2
     fail=1
   fi
 }
 
-repo clean "$version" '{"name":"clean"}'
-expect 0 clean
-repo violation "$version" '{"name":"violation","dependencies":{"axios":"1.0.0"}}'
-expect 1 violation
-repo other-version 0.0.0 '{"name":"other-version"}'
-expect 2 other-version
+# ---- stack-standard
+repo stack-clean stack-standard
+file stack-clean package.json '{"name":"clean"}'
+expect 0 stack-standard stack-clean
+repo stack-violation stack-standard
+file stack-violation package.json '{"name":"violation","dependencies":{"axios":"1.0.0"}}'
+expect 1 stack-standard stack-violation
+repo stack-other-version stack-standard 0.0.0
+file stack-other-version package.json '{"name":"other-version"}'
+expect 2 stack-standard stack-other-version
 # a config that excludes everything must not pass
-repo exclude-all "$version" '{"name":"exclude-all"}' '    config:\n      stackPolicy:\n        exclude: ["**"]\n'
-expect 1 exclude-all
+repo stack-exclude-all stack-standard "" '    config:\n      stackPolicy:\n        exclude: ["**"]\n'
+file stack-exclude-all package.json '{"name":"exclude-all"}'
+expect 1 stack-standard stack-exclude-all
 
+# ---- writing
+repo writing-clean writing
+file writing-clean README.md '# Demo\n\nThe tool reads a file and prints its size.'
+expect 0 writing writing-clean
+repo writing-violation writing
+file writing-violation CHANGELOG.md '# Changelog\n\n## next release\n\n- A change.'
+expect 1 writing writing-violation
+repo writing-other-version writing 0.0.0
+file writing-other-version README.md '# Demo'
+expect 2 writing writing-other-version
+
+# ---- rust: the configuration starts from the files the guide ships
+guide=$packs/rust/skill/rust-dev-guide/reference
+rust_repo() {
+  repo "$1" rust "${2:-}" '    decisions: decisions.md\n'
+  file "$1" decisions.md '| lint | reason |\n| --- | --- |\n| literal_string_with_formatting_args | tracing fields |\n| assert_is_empty | noisy in tests |'
+  file "$1" Cargo.toml '[workspace]\nmembers = ["crates/demo"]\nresolver = "2"\n\n[workspace.package]\nrust-version = "1.90.0"\n'
+  cat "$guide/workspace-lints.toml" >>"$tmp/$1/Cargo.toml"
+  cp "$guide/clippy.toml" "$guide/deny.toml" "$tmp/$1/"
+  file "$1" rust-toolchain.toml '[toolchain]\nchannel = "1.90.0"'
+  file "$1" crates/demo/Cargo.toml '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n\n[lints]\nworkspace = true'
+  file "$1" crates/demo/src/lib.rs "${3:-//! Demo.}"
+}
+rust_repo rust-clean
+expect 0 rust rust-clean
+# found by ast-grep, the dependency check.sh installs
+rust_repo rust-violation "" '//! Demo.\n#![deny(unused)]'
+expect 1 rust rust-violation
+rust_repo rust-other-version 0.0.0
+expect 2 rust rust-other-version
+
+# ---- docs
+docs_repo() {
+  repo "$1" docs "${2:-}" "${3:-}"
+  file "$1" schemas/items.schema.json '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"$schema":{"type":"string"},"schemaVersion":{"const":1},"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"ref":{"type":"string"}}}}}}'
+  file "$1" docs/items.json "{\"\$schema\":\"../schemas/items.schema.json\",\"schemaVersion\":1,\"items\":[{\"id\":${4:-\"one\"},\"ref\":\"${5:-git:owner/repo@0000000}\"}]}"
+}
+render() { bun "$packs/docs/dist/cli.js" render --root "$tmp/$1" >/dev/null; }
+public='    config:\n      public: true\n'
+docs_repo docs-clean "" "$public"
+render docs-clean
+expect 0 docs docs-clean
+# an id that is a number, against a schema that asks for a string
+docs_repo docs-violation
+render docs-violation
+docs_repo docs-violation "" "" 1
+expect 1 docs docs-violation
+# a public repository's source a reader cannot follow
+docs_repo docs-private-ref "" "$public" "" "memory:12"
+render docs-private-ref
+expect 1 docs docs-private-ref
+docs_repo docs-other-version 0.0.0
+expect 2 docs docs-other-version
+
+# ---- files that do not match pack.json
 cp -r actions/pack-check "$tmp/tampered"
+rm -rf "$tmp"/tampered/packs/*/node_modules
 echo >>"$tmp/tampered/packs/stack-standard/dist/cli.js"
-expect 2 clean "$tmp/tampered/check.sh"
+expect 2 stack-standard stack-clean "$tmp/tampered/check.sh"
+echo >>"$tmp/tampered/packs/rust/bun.lock"
+expect 2 rust rust-clean "$tmp/tampered/check.sh"
 
 cp -r actions/pack-check "$tmp/no-program"
 rm "$tmp/no-program/packs/stack-standard/dist/cli.js"
-expect 2 clean "$tmp/no-program/check.sh"
+expect 2 stack-standard stack-clean "$tmp/no-program/check.sh"
 
 exit "$fail"

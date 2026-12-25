@@ -1,7 +1,8 @@
 name: Check a pack
 description: >-
-  Runs a pack's check from the files committed beside this action, so it needs no registry, token or network. Exits 0 when
-  the repository passes, 1 on a violation and 2 when the check could not run. Needs bun on PATH (actions/setup-bun).
+  Runs a pack's check from the files committed beside this action, so it needs no private registry or token. A pack with
+  a `bun.lock` (rust) installs those dependencies from the public npm registry; the other packs need no network. Exits 0
+  when the repository passes, 1 on a violation and 2 when the check could not run. Needs bun on PATH (actions/setup-bun).
 
 inputs:
   pack:
