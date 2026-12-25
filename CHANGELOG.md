@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## v1.6.0 - 2026-12-26
 
 ### Changed
 
 - `renovate/default.json`: the packages the stack standard keeps at one version move together, in one pull request of minor
   and patch updates and one of majors per repository (group `shared versions`). The groups `effect` and `typescript
-  toolchain` are part of it and are gone.
+  toolchain` are part of it and are gone. The minor and patch pull request merges by itself only when every update in it
+  may: one 0.x minor, or one package that fails CI, holds the others until a person looks.
+- `.github/workflows/flutter.yml` calls the `actions/setup-flutter` that uses `subosito/flutter-action` 2.24.0.
+- `jdx/mise-action` 5.7.0 in `rust.yml` and `ts.yml`. The self-test and the CI guide use Bun 1.5.0, the fixtures `just`
+  1.60.0.
 
 ## v1.5.0 - 2026-12-23
 

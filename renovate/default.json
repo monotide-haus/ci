@@ -135,6 +135,7 @@
         "vite-plus",
         "react",
         "react-dom",
+        "@react-three/fiber",
         "@types/bun",
         "tailwindcss",
         "zod",
@@ -155,6 +156,20 @@
         "oxfmt",
         "@rhodeve/rhei-ui",
         "@monotide/atip",
+        "vite",
+        "@vitest/**",
+        "@tailwindcss/vite",
+        "@tailwindcss/postcss",
+        "@tailwindcss/cli"
+      ],
+      "groupName": "shared versions"
+    },
+    {
+      "description": "the crates of the same set; npm has other packages under some of these names",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
         "atip",
         "base64",
         "clap",
