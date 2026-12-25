@@ -110,8 +110,10 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 | `docs` | `docs/`의 데이터 JSON, 스키마, 생성물, 인용 | 없음 |
 
 - `rust`는 `bun.lock` 버전 2를 읽는 bun이 필요하다. 자체 시험은 Bun 1.5.0이다.
+- `rust`는 검사 대상 저장소의 `.agent-packs.yaml`에 적힌 `config.clippy` 명령을 적힌 그대로 실행한다. 그 파일을 고치는 PR은 job에서
+  아무 명령이나 돌릴 수 있다. fork의 PR을 `config.clippy`와 함께 검사하는 job에는 workflow가 secret을 주지 않아야 한다.
 - 각 팩의 `skill/`에는 그 검사가 지키는 규칙의 표와 검사가 읽는 설정 파일만 있다.
-- `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 실행마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다.
+- `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 `check`마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다.
 
 - 종료 코드는 0(통과), 1(위반), 2(검사를 돌리지 못함)다.
 - 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 같은 버전을 적는다. 다르면 2로 멈춘다.

@@ -10813,6 +10813,23 @@ var PinsSchema = strictObject({
   description: "\uC81C\uD488 \uC800\uC7A5\uC18C\uC758 `docs/schemas/pins.json`. \uB2E4\uB978 \uC800\uC7A5\uC18C\uAC00 \uC815\uBCF8\uC778 \uC2A4\uD0A4\uB9C8, \uBD88\uBCC0\uC2DD, \uB80C\uB354 \uBA85\uC138, OpenAPI, AsyncAPI, \uC815\uBCF8 \uB370\uC774\uD130(JSON, YAML)\uC758 \uC0AC\uBCF8\uB9C8\uB2E4 \uCD9C\uCC98\uC640 \uD574\uC2DC\uB97C \uC801\uB294\uB2E4. `pack-docs pin`\uB9CC \uC774 \uD30C\uC77C\uACFC \uC0AC\uBCF8\uC744 \uC4F4\uB2E4."
 });
 
+// packs/docs/checks/src/internal-marks.ts
+var DATA_REF = /^(?:[a-z][a-z0-9+.-]*:\S+|[A-Z]{2}-[1-9][0-9]*)$/i;
+var INTERNAL_REF = /^(?:(?!(?:git|https?):)[a-z][a-z0-9+.-]*:\S|[a-z]{2}-[1-9][0-9]*$)/i;
+var MESSAGE_REF = /(?!)/g;
+var PUBLIC_SUMMARY = "\uACF5\uAC1C \uC800\uC7A5\uC18C(config `public: true`)\uC758 \uB370\uC774\uD130\uC5D0 \uC788\uB294 \uBE44\uACF5\uAC1C \uCD9C\uCC98(`sources`\uC758 `visibility: internal`, `git:`\xB7`http:`\xB7`https:`\uAC00 \uC544\uB2CC `ref`), \uC0AC\uC124\uB9DD \uC8FC\uC18C(`*.intranet.*`), \uB85C\uCEEC \uACBD\uB85C(`/Users/<\uC774\uB984>`, `/Volumes/`, `/home/<\uC774\uB984>`), \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C, config `publicDeny`\uC5D0 \uC801\uC740 \uB9D0 (DATA-18)";
+var STORAGE_REF = /(?<![A-Za-z0-9+.-])s3:\/\/[A-Za-z0-9._-]+/i;
+var STORAGE_CODE_REF = /(s3:\/\/|\/Volumes\/(?:<[^<>`]*>|[^/\s`<>]+)\/)((?:<[^<>`]*>|[^\s`<>)"'])*)/g;
+var MOUNT_MESSAGE = "\uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C(`/Volumes/<\uC774\uB984>/`)\uB294 \uBCF8\uBB38, \uAC01\uC8FC, front matter \uC5B4\uB514\uC5D0\uB3C4 \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC758 \uC0C1\uB300 \uACBD\uB85C\uB098 \uACF5\uAC1C URI\uB97C \uC4F4\uB2E4";
+var STORAGE_MESSAGE = "\uC124\uACC4\uC11C \uBCF8\uBB38\uC5D0 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uB97C \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC5D0\uC11C \uC790\uAE30\uC644\uACB0\uB85C \uC4F0\uACE0 \uCD9C\uCC98\uB294 \uAC01\uC8FC\uB098 sources[].ref\uB85C \uB0A8\uAE34\uB2E4";
+var SELF_CONTAINED_SUMMARY = "\uC124\uACC4\uC11C \uD310 \uD3F4\uB354(spec/, product/) \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C (DATA-19)";
+var LAYOUT_SUMMARY = "\uC124\uACC4\uC11C(design) \uC7A5 \uD30C\uC77C \uBC88\uD638(00\uBD80\uD130 1\uC529 \uC5F0\uC18D)\uC640 \uC808 \uBC88\uD638, \uC190 status \uBB38\uC11C \uAE08\uC9C0; spec/\xB7product/ \uBC16\uC758 \uC7A5\uC740 \uACE0\uC815 \uC704\uACC4, \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C \uAE08\uC9C0 (DATA-19)";
+var PIN_MISSING = "\uC6D0\uBCF8\uC744 \uADF8 \uC774\uB984\uC73C\uB85C \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uAC70\uB098, \uC4F0\uC9C0 \uC54A\uB294 \uC0AC\uBCF8\uC774\uBA74 pins.json\uC5D0\uC11C \uADF8 \uAE30\uB85D\uC744 \uC9C0\uC6B4\uB2E4";
+var PIN_CHANGED = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD55C \uB4A4 pins.json\uC758 commit\uACFC sha256\uC744 \uACE0\uCE5C\uB2E4";
+var PIN_UNRECORDED = 'pins.json\uC5D0 \uAE30\uB85D\uC744 \uC190\uC73C\uB85C \uC801\uB294\uB2E4. \uD30C\uC77C \uBAA8\uC591\uC740 {"$schema": "pins.schema.json", "schemaVersion": 1, "pins": [{"id", "file", "repo", "path", "commit", "sha256"}]}\uC774\uB2E4. file\uC740 \uC0AC\uBCF8\uC758 \uD30C\uC77C \uC774\uB984, id\uB294 file\uC5D0\uC11C \uB05D\uC758 `.json`\uC774\uB098 `.yaml`(`.schema.json`, `.invariants.json`, `.render.json`, `.openapi.json`, `.asyncapi.json`\uC740 \uD1B5\uC9F8\uB85C)\uC744 \uB5C0 \uC774\uB984, repo\uB294 \uC6D0\uBCF8 \uC800\uC7A5\uC18C(owner/name), path\uB294 \uADF8 \uC548\uC758 \uACBD\uB85C, commit\uC740 40\uC790 \uCEE4\uBC0B, sha256\uC740 \uC0AC\uBCF8 \uD30C\uC77C\uC758 \uAC12(`shasum -a 256`)';
+var PIN_UNREGISTRABLE = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC6D0\uBCF8\uC744 \uACE0\uCCD0 \uB2E4\uC2DC \uBCF5\uC0AC\uD55C \uB4A4 pins.json\uC758 commit\uACFC sha256\uC744 \uACE0\uCE5C\uB2E4";
+var PIN_OLD_SPEC = "\uBCF5\uC0AC\uD574 \uC628 \uBA85\uC138\uBA74 \uC0C8 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uACE0, \uC9C1\uC811 \uC4F4 \uBA85\uC138\uBA74 \uADF8 \uD0A4\uB97C \uC9C0\uC6B4\uB2E4";
+
 // packs/docs/checks/src/render/schema.ts
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var SCALAR_TYPES = new Set(["string", "number", "integer", "boolean", "null"]);
@@ -10952,9 +10969,9 @@ var pinsCheck = {
         recorded.add(file);
         const full = join7(dir, file);
         if (!existsSync6(full))
-          add(PINS_FILE, `\uAE30\uB85D\uD55C \uC0AC\uBCF8 ${SCHEMAS_DIR}/${file}\uAC00 \uC5C6\uB2E4: \`pack-docs pin\`\uC73C\uB85C \uB2E4\uC2DC \uBC1B\uB294\uB2E4`);
+          add(PINS_FILE, `\uAE30\uB85D\uD55C \uC0AC\uBCF8 ${SCHEMAS_DIR}/${file}\uAC00 \uC5C6\uB2E4: ${PIN_MISSING}`);
         else if (sha256(readFileSync6(full)) !== pin["sha256"])
-          add(PINS_FILE, `${SCHEMAS_DIR}/${file}\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uB2E4: \uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \`pack-docs pin\`\uC73C\uB85C \uB2E4\uC2DC \uBC1B\uB294\uB2E4`);
+          add(PINS_FILE, `${SCHEMAS_DIR}/${file}\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uB2E4: ${PIN_CHANGED}`);
       }
     }
     const byId = groupById(workspace.pinned);
@@ -10965,7 +10982,7 @@ var pinsCheck = {
       if (recorded.has(copy))
         continue;
       if (COPY_NAME.test(copy) && !GEN_COPY.test(copy))
-        add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8\uC5D0 ${PINS_FILE} \uAE30\uB85D\uC774 \uC5C6\uB2E4: \`pack-docs pin\`\uC73C\uB85C \uBC1B\uB294\uB2E4`);
+        add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8\uC5D0 ${PINS_FILE} \uAE30\uB85D\uC774 \uC5C6\uB2E4: ${PIN_UNRECORDED}`);
       else
         add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8 \uC774\uB984\uC774 \uB420 \uC218 \uC5C6\uB294 \uD30C\uC77C\uC774\uB2E4(\uC18C\uBB38\uC790\uB85C \uC2DC\uC791\uD558\uB294 \uC18C\uBB38\uC790\xB7\uC22B\uC790\xB7\uC810\xB7\uD558\uC774\uD508 \`.json\`\uC774\uB098 \`.yaml\`, \`.gen.json\`\xB7\`.gen.yaml\`\uACFC \`.yml\` \uC81C\uC678): ${SCHEMAS_DIR} \uBC16\uC73C\uB85C \uC62E\uAE34\uB2E4`);
     }
@@ -15698,7 +15715,7 @@ function specBeside(schemaFile) {
   }
   const gone = ["candidates", "views", "report"].filter((key) => isRecord2(json) && key in json);
   if (gone.length > 0)
-    throw new Error(`${stem}.render.json\uC758 ${gone.join(", ")}\uB294 pack-docs 12.0.0\uC5D0\uC11C \uC5C6\uC5B4\uC84C\uB2E4: \uC815\uBCF8 \uC0AC\uBCF8\uC774\uBA74 \`pack-docs pin\`\uC73C\uB85C \uB2E4\uC2DC \uBC1B\uACE0, \uC9C1\uC811 \uC4F4 \uBA85\uC138\uBA74 \uADF8 \uD0A4\uB97C \uC9C0\uC6B4\uB2E4`);
+    throw new Error(`${stem}.render.json\uC758 ${gone.join(", ")}\uB294 pack-docs 12.0.0\uC5D0\uC11C \uC5C6\uC5B4\uC84C\uB2E4: ${PIN_OLD_SPEC}`);
   const errors = validateWithZod(RenderSchema, json);
   if (errors.length > 0)
     throw new Error(`${stem}.render.json\uC774 \uB80C\uB354 \uBA85\uC138\uAC00 \uC544\uB2C8\uB2E4: ${errors.join("; ")}`);
@@ -16013,20 +16030,6 @@ var citationsCheck = {
 // packs/docs/checks/src/checks/design-layout.ts
 import { existsSync as existsSync14, readdirSync as readdirSync6, readFileSync as readFileSync13 } from "fs";
 import { join as join16 } from "path";
-
-// packs/docs/checks/src/internal-marks.ts
-var DATA_REF = /^(?:[a-z][a-z0-9+.-]*:\S+|[A-Z]{2}-[1-9][0-9]*)$/i;
-var INTERNAL_REF = /^(?:(?!(?:git|https?):)[a-z][a-z0-9+.-]*:\S|[a-z]{2}-[1-9][0-9]*$)/i;
-var MESSAGE_REF = /(?!)/g;
-var PUBLIC_SUMMARY = "\uACF5\uAC1C \uC800\uC7A5\uC18C(config `public: true`)\uC758 \uB370\uC774\uD130\uC5D0 \uC788\uB294 \uBE44\uACF5\uAC1C \uCD9C\uCC98(`sources`\uC758 `visibility: internal`, `git:`\xB7`http:`\xB7`https:`\uAC00 \uC544\uB2CC `ref`), \uC0AC\uC124\uB9DD \uC8FC\uC18C(`*.intranet.*`), \uB85C\uCEEC \uACBD\uB85C(`/Users/<\uC774\uB984>`, `/Volumes/`, `/home/<\uC774\uB984>`), \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C, config `publicDeny`\uC5D0 \uC801\uC740 \uB9D0 (DATA-18)";
-var STORAGE_REF = /(?<![A-Za-z0-9+.-])s3:\/\/[A-Za-z0-9._-]+/i;
-var STORAGE_CODE_REF = /(s3:\/\/|\/Volumes\/(?:<[^<>`]*>|[^/\s`<>]+)\/)((?:<[^<>`]*>|[^\s`<>)"'])*)/g;
-var MOUNT_MESSAGE = "\uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C(`/Volumes/<\uC774\uB984>/`)\uB294 \uBCF8\uBB38, \uAC01\uC8FC, front matter \uC5B4\uB514\uC5D0\uB3C4 \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC758 \uC0C1\uB300 \uACBD\uB85C\uB098 \uACF5\uAC1C URI\uB97C \uC4F4\uB2E4";
-var STORAGE_MESSAGE = "\uC124\uACC4\uC11C \uBCF8\uBB38\uC5D0 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uB97C \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC5D0\uC11C \uC790\uAE30\uC644\uACB0\uB85C \uC4F0\uACE0 \uCD9C\uCC98\uB294 \uAC01\uC8FC\uB098 sources[].ref\uB85C \uB0A8\uAE34\uB2E4";
-var SELF_CONTAINED_SUMMARY = "\uC124\uACC4\uC11C \uD310 \uD3F4\uB354(spec/, product/) \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C (DATA-19)";
-var LAYOUT_SUMMARY = "\uC124\uACC4\uC11C(design) \uC7A5 \uD30C\uC77C \uBC88\uD638(00\uBD80\uD130 1\uC529 \uC5F0\uC18D)\uC640 \uC808 \uBC88\uD638, \uC190 status \uBB38\uC11C \uAE08\uC9C0; spec/\xB7product/ \uBC16\uC758 \uC7A5\uC740 \uACE0\uC815 \uC704\uACC4, \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C \uAE08\uC9C0 (DATA-19)";
-
-// packs/docs/checks/src/checks/design-layout.ts
 var ID4 = "design-layout";
 var SELF_CONTAINED_ID = "design-self-contained";
 var CHAPTER_FILE = /^(\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
@@ -17524,7 +17527,7 @@ var schemaCheck = {
     };
     const validateSidecar = (value) => validateWithZod(MetaSchema, value);
     for (const { copy, problem } of workspace.unregistrable)
-      add(copy.shown, `\`$id\` ${copy.id}\uB85C \uB4F1\uB85D\uD558\uC9C0 \uBABB\uD588\uB2E4: ${problem}. \uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC815\uBCF8\uC744 \uACE0\uCCD0 \`pack-docs pin\`\uC73C\uB85C \uB2E4\uC2DC \uBC1B\uB294\uB2E4`);
+      add(copy.shown, `\`$id\` ${copy.id}\uB85C \uB4F1\uB85D\uD558\uC9C0 \uBABB\uD588\uB2E4: ${problem}. ${PIN_UNREGISTRABLE}`);
     for (const file of workspace.data) {
       if (file.parseError !== undefined) {
         add(file.path, `JSON\uC774 \uC544\uB2C8\uB2E4: ${file.parseError}`);
@@ -17651,7 +17654,7 @@ var NOT_CARRIED = [
   "DATA-17: a sidecar's `sources[].ref` accepts any `scheme:value`",
   "DATA-18: message numbers written in running text are not looked for, and a `ref` may only be git:, http: or https: (add other words to config `publicDeny`)",
   "DATA-19: of storage addresses only s3 and local mount paths are looked for",
-  "commands `report`, `pin` and `loss` are not in this build"
+  "commands `seed`, `report`, `pin` and `loss` are not in this build"
 ];
 var argv;
 try {
@@ -17662,9 +17665,14 @@ try {
   console.error(`pack-docs: ${error instanceof Unavailable ? error.code : "INTERNAL"}: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(2);
 }
-if (argv[0] === "check")
+var [command = ""] = argv;
+if (["seed", "report", "pin", "loss"].includes(command)) {
+  console.error(`pack-docs: USAGE: ${command} is not in the public build: it has check, guide and render`);
+  process.exit(2);
+}
+if (command === "check")
   for (const line of NOT_CARRIED)
     console.error(`pack-docs public build, not carried: ${line}`);
-if (argv[0] === "render")
+if (command === "render")
   process.exit(await exitCode("render", () => renderCommand(argv.slice(1))));
 process.exit(await runPack(definition, argv));

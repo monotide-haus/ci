@@ -6,7 +6,7 @@
 
 - `actions/pack-check` carries the `writing` 2.4.6, `rust` 8.1.7 and `docs` 12.1.4 packs (#28). `rust` installs
   `@ast-grep/cli` from the public npm registry with the lock committed beside it. The `docs` program has no built-in
-  schema of a document kind and prints at each run what it does not check.
+  schema of a document kind and prints at each `check` what it does not check.
 
 ### Changed
 

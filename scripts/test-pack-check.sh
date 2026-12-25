@@ -89,10 +89,10 @@ public='    config:\n      public: true\n'
 docs_repo docs-clean "" "$public"
 render docs-clean
 expect 0 docs docs-clean
-# an id that is a number, against a schema that asks for a string
-docs_repo docs-violation
-render docs-violation
+# an id that is a number, against a schema that asks for a string; the page is rendered from that data, so only the
+# schema can fail it
 docs_repo docs-violation "" "" 1
+render docs-violation
 expect 1 docs docs-violation
 # a public repository's source a reader cannot follow
 docs_repo docs-private-ref "" "$public" "" "memory:12"

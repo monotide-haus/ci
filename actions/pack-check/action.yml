@@ -3,6 +3,8 @@ description: >-
   Runs a pack's check from the files committed beside this action, so it needs no private registry or token. A pack with
   a `bun.lock` (rust) installs those dependencies from the public npm registry; the other packs need no network. Exits 0
   when the repository passes, 1 on a violation and 2 when the check could not run. Needs bun on PATH (actions/setup-bun).
+  The rust pack runs `config.clippy` of the checked repository's `.agent-packs.yaml` as written, so a pull request can
+  run any command in the job: give no secrets to a job that checks pull requests from forks with it.
 
 inputs:
   pack:
