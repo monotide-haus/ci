@@ -2,8 +2,8 @@
 // @bun
 
 // packs/stack-standard/checks/src/cli.ts
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "fs";
-import { join as join8 } from "path";
+import { existsSync as existsSync7 } from "fs";
+import { join as join9 } from "path";
 
 // node_modules/.bun/zod@4.6.7/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -213,7 +213,7 @@ var NUMBER_FORMAT_RANGES = /* @__PURE__ */ (() => ({
   safeint: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
   int32: [-2147483648, 2147483647],
   uint32: [0, 4294967295],
-  float32: [-340282346638528860000000000000000000000, 340282346638528860000000000000000000000],
+  float32: [-3.4028234663852886e38, 3.4028234663852886e38],
   float64: [-Number.MAX_VALUE, Number.MAX_VALUE]
 }))();
 var BIGINT_FORMAT_RANGES = {
@@ -463,6 +463,7 @@ function own(inst, key, value, enumerable = true) {
 function hide(inst, key, value) {
   return own(inst, key, value, false);
 }
+// @__NO_SIDE_EFFECTS__
 function derived(computes, table) {
   for (const key in computes) {
     const compute = computes[key];
@@ -584,6 +585,7 @@ function newError(Definition) {
   }
   return new Definition;
 }
+// @__NO_SIDE_EFFECTS__
 function $constructor(name, initializer, proto, params) {
   const zodProto = {};
   function Internals(def) {
@@ -3360,9 +3362,11 @@ function snapshotChecks(def) {
     def.checks = [...def.checks];
   return def;
 }
+// @__NO_SIDE_EFFECTS__
 function _string(Class, params) {
   return new Class(snapshotChecks({ type: "string", ...normalizeParams(params) }));
 }
+// @__NO_SIDE_EFFECTS__
 function _email(Class, params) {
   return new Class({
     type: "string",
@@ -3372,6 +3376,7 @@ function _email(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _guid(Class, params) {
   return new Class({
     type: "string",
@@ -3381,6 +3386,7 @@ function _guid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuid(Class, params) {
   return new Class({
     type: "string",
@@ -3390,6 +3396,7 @@ function _uuid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuidv4(Class, params) {
   return new Class({
     type: "string",
@@ -3400,6 +3407,7 @@ function _uuidv4(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuidv6(Class, params) {
   return new Class({
     type: "string",
@@ -3410,6 +3418,7 @@ function _uuidv6(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uuidv7(Class, params) {
   return new Class({
     type: "string",
@@ -3420,6 +3429,7 @@ function _uuidv7(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _url(Class, params) {
   return new Class({
     type: "string",
@@ -3429,6 +3439,7 @@ function _url(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _emoji2(Class, params) {
   return new Class({
     type: "string",
@@ -3438,6 +3449,7 @@ function _emoji2(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _nanoid(Class, params) {
   return new Class({
     type: "string",
@@ -3447,6 +3459,7 @@ function _nanoid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cuid(Class, params) {
   return new Class({
     type: "string",
@@ -3456,6 +3469,7 @@ function _cuid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cuid2(Class, params) {
   return new Class({
     type: "string",
@@ -3465,6 +3479,7 @@ function _cuid2(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ulid(Class, params) {
   return new Class({
     type: "string",
@@ -3474,6 +3489,7 @@ function _ulid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _xid(Class, params) {
   return new Class({
     type: "string",
@@ -3483,6 +3499,7 @@ function _xid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ksuid(Class, params) {
   return new Class({
     type: "string",
@@ -3492,6 +3509,7 @@ function _ksuid(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ipv4(Class, params) {
   return new Class({
     type: "string",
@@ -3501,6 +3519,7 @@ function _ipv4(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _ipv6(Class, params) {
   return new Class({
     type: "string",
@@ -3510,6 +3529,7 @@ function _ipv6(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cidrv4(Class, params) {
   return new Class({
     type: "string",
@@ -3519,6 +3539,7 @@ function _cidrv4(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _cidrv6(Class, params) {
   return new Class({
     type: "string",
@@ -3528,6 +3549,7 @@ function _cidrv6(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _base64(Class, params) {
   return new Class({
     type: "string",
@@ -3537,6 +3559,7 @@ function _base64(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _base64url(Class, params) {
   return new Class({
     type: "string",
@@ -3546,6 +3569,7 @@ function _base64url(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _e164(Class, params) {
   return new Class({
     type: "string",
@@ -3555,6 +3579,7 @@ function _e164(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _jwt(Class, params) {
   return new Class({
     type: "string",
@@ -3564,6 +3589,7 @@ function _jwt(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoDateTime(Class, params) {
   return new Class({
     type: "string",
@@ -3575,6 +3601,7 @@ function _isoDateTime(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoDate(Class, params) {
   return new Class({
     type: "string",
@@ -3583,6 +3610,7 @@ function _isoDate(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoTime(Class, params) {
   return new Class({
     type: "string",
@@ -3592,6 +3620,7 @@ function _isoTime(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _isoDuration(Class, params) {
   return new Class({
     type: "string",
@@ -3600,6 +3629,7 @@ function _isoDuration(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _int(Class, params) {
   return new Class({
     type: "number",
@@ -3609,23 +3639,27 @@ function _int(Class, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _boolean(Class, params) {
   return new Class({
     type: "boolean",
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _unknown(Class) {
   return new Class({
     type: "unknown"
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _never(Class, params) {
   return new Class({
     type: "never",
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _lt(value, params) {
   return new $ZodCheckLessThan({
     check: "less_than",
@@ -3634,6 +3668,7 @@ function _lt(value, params) {
     inclusive: false
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _lte(value, params) {
   return new $ZodCheckLessThan({
     check: "less_than",
@@ -3642,6 +3677,7 @@ function _lte(value, params) {
     inclusive: true
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _gt(value, params) {
   return new $ZodCheckGreaterThan({
     check: "greater_than",
@@ -3650,6 +3686,7 @@ function _gt(value, params) {
     inclusive: false
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _gte(value, params) {
   return new $ZodCheckGreaterThan({
     check: "greater_than",
@@ -3658,6 +3695,7 @@ function _gte(value, params) {
     inclusive: true
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _multipleOf(value, params) {
   return new $ZodCheckMultipleOf({
     check: "multiple_of",
@@ -3665,6 +3703,7 @@ function _multipleOf(value, params) {
     value
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _maxLength(maximum, params) {
   const ch = new $ZodCheckMaxLength({
     check: "max_length",
@@ -3673,6 +3712,7 @@ function _maxLength(maximum, params) {
   });
   return ch;
 }
+// @__NO_SIDE_EFFECTS__
 function _minLength(minimum, params) {
   return new $ZodCheckMinLength({
     check: "min_length",
@@ -3680,6 +3720,7 @@ function _minLength(minimum, params) {
     minimum
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _length(length, params) {
   return new $ZodCheckLengthEquals({
     check: "length_equals",
@@ -3687,6 +3728,7 @@ function _length(length, params) {
     length
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _regex(pattern, params) {
   return new $ZodCheckRegex({
     check: "string_format",
@@ -3695,6 +3737,7 @@ function _regex(pattern, params) {
     pattern
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _lowercase(params) {
   return new $ZodCheckLowerCase({
     check: "string_format",
@@ -3702,6 +3745,7 @@ function _lowercase(params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _uppercase(params) {
   return new $ZodCheckUpperCase({
     check: "string_format",
@@ -3709,6 +3753,7 @@ function _uppercase(params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _includes(includes, params) {
   return new $ZodCheckIncludes({
     check: "string_format",
@@ -3717,6 +3762,7 @@ function _includes(includes, params) {
     includes
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _startsWith(prefix, params) {
   return new $ZodCheckStartsWith({
     check: "string_format",
@@ -3725,6 +3771,7 @@ function _startsWith(prefix, params) {
     prefix
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _endsWith(suffix, params) {
   return new $ZodCheckEndsWith({
     check: "string_format",
@@ -3733,27 +3780,34 @@ function _endsWith(suffix, params) {
     suffix
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _overwrite(tx) {
   return new $ZodCheckOverwrite({
     check: "overwrite",
     tx
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _normalize(form) {
   return _overwrite((input) => input.normalize(form));
 }
+// @__NO_SIDE_EFFECTS__
 function _trim() {
   return _overwrite((input) => input.trim());
 }
+// @__NO_SIDE_EFFECTS__
 function _toLowerCase() {
   return _overwrite((input) => input.toLowerCase());
 }
+// @__NO_SIDE_EFFECTS__
 function _toUpperCase() {
   return _overwrite((input) => input.toUpperCase());
 }
+// @__NO_SIDE_EFFECTS__
 function _slugify() {
   return _overwrite((input) => slugify(input));
 }
+// @__NO_SIDE_EFFECTS__
 function _array(Class, element, params) {
   return new Class({
     type: "array",
@@ -3761,6 +3815,7 @@ function _array(Class, element, params) {
     ...normalizeParams(params)
   });
 }
+// @__NO_SIDE_EFFECTS__
 function _refine(Class, fn, _params) {
   const schema = new Class({
     type: "custom",
@@ -3770,6 +3825,7 @@ function _refine(Class, fn, _params) {
   });
   return schema;
 }
+// @__NO_SIDE_EFFECTS__
 function _superRefine(fn, params) {
   const ch = _check((payload) => {
     payload.addIssue = (issue2) => {
@@ -3791,6 +3847,7 @@ function _superRefine(fn, params) {
   }, params);
   return ch;
 }
+// @__NO_SIDE_EFFECTS__
 function _check(fn, params) {
   const ch = new $ZodCheck({
     check: "custom",
@@ -4647,7 +4704,7 @@ var intersectionProcessor = (schema, ctx, json, params) => {
     ...params,
     path: [...params.path, "allOf", 1]
   });
-  const isSimpleIntersection = (val) => ("allOf" in val) && Object.keys(val).length === 1;
+  const isSimpleIntersection = (val) => "allOf" in val && Object.keys(val).length === 1;
   const allOf = [
     ...isSimpleIntersection(a) ? a.allOf : [a],
     ...isSimpleIntersection(b) ? b.allOf : [b]
@@ -4778,7 +4835,7 @@ var nonoptionalProcessor = (schema, ctx, _json, params) => {
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
 };
-var UNREPRESENTABLE_DEFAULT = Symbol();
+var UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
 function serializeDefaultValue(value, schema, ctx, json, params) {
   let unrepresentable = false;
   const serialized = JSON.stringify(value, (_, val) => {
@@ -5994,7 +6051,7 @@ function counts(violations) {
   }
   return byCheck;
 }
-function compare(violations, baseline, checks, today = isoToday()) {
+function compare(violations, baseline, checks, today = isoToday(), slack = () => 0) {
   const current = counts(violations);
   const failures = [];
   let known = 0;
@@ -6023,6 +6080,8 @@ function compare(violations, baseline, checks, today = isoToday()) {
       continue;
     for (const [key, entry] of Object.entries(entries)) {
       const count = current.get(check)?.get(key) ?? 0;
+      if (entry.count <= slack(check, key))
+        continue;
       if (entry.expires < today)
         expired.push({ check, key, count: entry.count, current: count, expires: entry.expires, issue: entry.issue });
       else if (count < entry.count)
@@ -6724,6 +6783,7 @@ var DEFAULT_IGNORED_DIRS = {
   examples: true
 };
 var matchesExclude = (relPath, exclude) => exclude.some((glob) => new Bun.Glob(glob).match(relPath));
+var isWalkedFile = (entry) => entry.isFile() || entry.isSymbolicLink() && (entry.name === "package.json" || entry.name === "Cargo.toml");
 function compareCodePoints(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -6974,7 +7034,7 @@ function walkFirstPartyFiles(root, predicate, exclude = []) {
         if (matchesExclude(relDir, exclude) || matchesExclude(`${relDir}/`, exclude))
           continue;
         visit(join2(dir, ent.name));
-      } else if (ent.isFile() && predicate(ent.name)) {
+      } else if (isWalkedFile(ent) && predicate(ent.name)) {
         const rel = relative(root, join2(dir, ent.name)).split(sep).join("/");
         if (!matchesExclude(rel, exclude))
           out.push(rel);
@@ -7542,7 +7602,7 @@ function runPreGuards(definition, config, off) {
     violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
   }
   for (const checkId of definition.nonBaselinableChecks ?? []) {
-    if (off.has(checkId)) {
+    if (off.has(checkId) && !definition.optInChecks?.includes(checkId)) {
       const message = `pre-guard failed: non-baselinable gate "${checkId}" is disabled by consumer config (in offChecks)`;
       results.push({
         id: `pre-guard:${checkId}`,
@@ -7724,10 +7784,11 @@ async function runNegativeControls(packName, definition, config, context, resolv
   };
 }
 // tools/kit/src/output.ts
-function formatViolation(pack, violation, rules, guide) {
+function formatViolation(pack, violation, rules, guide, severity = "error") {
   const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
   const cite = guide === undefined ? "" : ` (${guide})`;
-  return `${pack}/${violation.check} [${rules.join(",")}] ${at} ${violation.message}${cite}`;
+  const mark = severity === "warning" ? "warning: " : "";
+  return `${mark}${pack}/${violation.check} [${rules.join(",")}] ${at} ${violation.message}${cite}`;
 }
 function envelope(meta, ok, body) {
   return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
@@ -7830,7 +7891,7 @@ var SeedSchema = strictObject({
   scope: string2(),
   file: string2().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/),
   content: string2(),
-  expect: _enum(["fail", "pass"]),
+  expect: _enum(["fail", "warn", "pass"]),
   catalogOnly: boolean2().optional(),
   replaces: boolean2().optional()
 }).superRefine((seed, ctx) => {
@@ -7862,6 +7923,7 @@ function readSeedFiles(dir) {
     return result.data;
   });
 }
+var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
 function runSeed(run, check, seed, rules = []) {
   const dir = run.dirs[seed.scope];
   if (dir === undefined)
@@ -7903,7 +7965,7 @@ function runSeed(run, check, seed, rules = []) {
       return rules.every((rule) => cited.includes(rule));
     });
     const exitCode = result.exitCode ?? -1;
-    const caught = seed.expect === "fail" ? exitCode !== 0 && named : !named;
+    const caught = seedCaught(seed.expect, exitCode, named);
     return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
   } finally {
     if (original === undefined)
@@ -8038,31 +8100,38 @@ class Pack {
     this.rulesById ??= new Map(parseRuleTables(skillDir(this.definition.packageRoot, this.definition.skill)).rules.map((rule) => [rule.id, rule]));
     return this.rulesById;
   }
+  severity(check) {
+    return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
+  }
   line(violation) {
+    const severity = this.severity(violation.check);
     const builtin = KIT_BUILTIN_CHECKS[violation.check];
     if (builtin !== undefined) {
       return {
         text: formatViolation(this.name, violation, builtin.rules, builtin.guide),
         rules: builtin.rules,
-        guide: builtin.guide
+        guide: builtin.guide,
+        severity
       };
     }
     const rules = this.definition.checks.find((check) => check.id === violation.check)?.rules ?? [];
     const first = rules[0] === undefined ? undefined : this.rules().get(rules[0]);
     const guide = first === undefined ? undefined : `${this.definition.skill} ${first.file} ${first.id}`;
-    return { text: formatViolation(this.name, violation, rules, guide), rules, guide };
+    return { text: formatViolation(this.name, violation, rules, guide, severity), rules, guide, severity };
   }
 }
 function emitCheckOutput(pack, options, config, params) {
-  const { failures, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
+  const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
   const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
   const rawFailures = unsuppressedRuleViolations + known + waived;
-  const lines = failures.map((violation) => ({ violation, ...pack.line(violation) }));
+  const described = (violations) => violations.map((violation) => ({ violation, ...pack.line(violation) })).sort((a, b) => a.text.localeCompare(b.text));
+  const lines = [...described(warnings), ...described(failures)];
   const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
   if (options.json) {
     const data = {
-      violations: lines.map(({ violation, rules, guide }) => ({
+      violations: lines.map(({ violation, rules, guide, severity }) => ({
         ...violation,
+        severity,
         pack: pack.name,
         rules,
         ...guide === undefined ? {} : { guide }
@@ -8074,7 +8143,8 @@ function emitCheckOutput(pack, options, config, params) {
       waived,
       waiverAudits,
       ...probes !== undefined ? { probes } : {},
-      analysed
+      analysed,
+      ...params.marked !== undefined ? { marked: params.marked } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -8085,16 +8155,19 @@ function emitCheckOutput(pack, options, config, params) {
     };
     console.log(envelope(pack.meta("check"), ok, body));
   } else {
-    for (const { text } of lines.sort((a, b) => a.text.localeCompare(b.text)))
+    for (const { text } of lines)
       console.log(text);
     for (const entry of expired)
       console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
     for (const entry of stale)
       console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
+    const warningPart = warnings.length > 0 ? `, ${warnings.length} warning(s)` : "";
     const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
     const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
     const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
-    console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s), ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
+    console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
+    for (const [check, count] of Object.entries(params.marked ?? {}))
+      console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
   }
   return ok ? 0 : 1;
 }
@@ -8108,18 +8181,23 @@ async function check(pack, options, today) {
   const assertBaselinableEntries = (path, baseline) => {
     const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
     if (forbidden.length > 0) {
-      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries and fix the gate configuration directly`);
+      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands`);
     }
   };
-  if (config.baseline === undefined && (options.updateBaseline || options.adoptBaseline !== undefined || options.migrateBaseline !== undefined)) {
+  let adopting = options.adoptBaseline;
+  if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
+    console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
+    adopting = undefined;
+  }
+  if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
     throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
   }
-  if (options.adoptBaseline !== undefined) {
-    if (nonBaselinable.has(options.adoptBaseline.check)) {
-      throw new Unavailable("USAGE", `${options.adoptBaseline.check} cannot be baselined: fix the gate configuration directly`);
+  if (adopting !== undefined) {
+    if (nonBaselinable.has(adopting.check)) {
+      throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
     }
-    if (!ids.has(options.adoptBaseline.check)) {
-      throw new Unavailable("USAGE", `${options.adoptBaseline.check} is not a check of pack-${pack.name}`);
+    if (!ids.has(adopting.check)) {
+      throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
     }
   }
   let preloadedBaseline;
@@ -8140,6 +8218,7 @@ async function check(pack, options, today) {
     if (probeRun.violations.length > 0) {
       return emitCheckOutput(pack, options, config, {
         failures: probeRun.violations,
+        warnings: [],
         stale: [],
         expired: [],
         known: 0,
@@ -8153,7 +8232,9 @@ async function check(pack, options, today) {
   const result = await pack.definition.run(options.root, config, runContext);
   if (result.analysed === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
-  let failures = result.violations;
+  const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
+  const errors = warnings.length === 0 ? result.violations : result.violations.filter((violation) => pack.severity(violation.check) === "error");
+  let failures = errors;
   let stale = [];
   let expired = [];
   let known = 0;
@@ -8167,28 +8248,31 @@ async function check(pack, options, today) {
     } else {
       baseline = preloadedBaseline ?? readBaseline(path);
       assertBaselinableEntries(path, baseline);
-      if (options.adoptBaseline !== undefined) {
-        baseline = adopt(result.violations, baseline, options.adoptBaseline.check, {
-          expires: options.adoptBaseline.expires,
-          issue: options.adoptBaseline.issue
+      if (adopting !== undefined) {
+        baseline = adopt(errors, baseline, adopting.check, {
+          expires: adopting.expires,
+          issue: adopting.issue
         }, today);
         writeBaseline(path, baseline);
       } else if (options.updateBaseline) {
-        baseline = ratchet(result.violations, baseline, ids);
+        baseline = ratchet(errors, baseline, ids);
         writeBaseline(path, baseline);
       }
     }
-    ({ failures, stale, expired, known } = compare(result.violations, baseline, ids, today));
+    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
+    ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
   }
   return emitCheckOutput(pack, options, config, {
     failures,
+    warnings,
     stale,
     expired,
     known,
     waived: result.waived ?? 0,
     waiverAudits: result.waiverAudits ?? [],
     probes,
-    analysed: result.analysed
+    analysed: result.analysed,
+    marked: result.marked
   });
 }
 function seed(pack, options) {
@@ -8210,8 +8294,8 @@ function seed(pack, options) {
       else
         outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, one, file.rules));
     }
-  if (!outcomes.some((outcome) => outcome.expect === "fail"))
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
+  if (!outcomes.some((outcome) => outcome.expect !== "pass"))
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
   const missed = outcomes.filter((outcome) => !outcome.caught);
   if (options.json) {
     const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
@@ -8262,6 +8346,55 @@ async function runPack(definition, argv, runtime) {
     return 2;
   }
 }
+// tools/kit/src/manifests.ts
+import { readdirSync as readdirSync4, readFileSync as readFileSync7 } from "fs";
+import { basename as basename2, join as join7, relative as relative3, sep as sep3 } from "path";
+var unreadable = (path, what, error) => new Unavailable("MANIFEST_UNREADABLE", `${path} cannot be ${what}: ${error instanceof Error ? error.message : String(error)}`);
+function readManifest(root, file) {
+  let text;
+  try {
+    text = readFileSync7(join7(root, file), "utf8");
+  } catch (error) {
+    throw unreadable(file, "read", error);
+  }
+  try {
+    if (basename2(file) === "Cargo.toml")
+      Bun.TOML.parse(text);
+    else {
+      const parsed = Bun.JSONC.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+        throw new Error("not a JSON object");
+      if (!Bun.deepEquals(parsed, Bun.YAML.parse(text)))
+        throw new Error('the checks read it as YAML and get other data than Bun does: remove its comments and its "<<" keys (a YAML merge key)');
+    }
+  } catch (error) {
+    throw unreadable(file, "parsed", error);
+  }
+  return text;
+}
+function requireReadableManifests(root, exclude) {
+  const visit = (dir) => {
+    const under = relative3(root, dir).split(sep3).join("/");
+    let entries;
+    try {
+      entries = readdirSync4(dir, { withFileTypes: true });
+    } catch (error) {
+      throw unreadable(under === "" ? "." : under, "read", error);
+    }
+    for (const entry of entries) {
+      const path = under === "" ? entry.name : `${under}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name in DEFAULT_IGNORED_DIRS)
+          continue;
+        if (matchesExclude(path, exclude) || matchesExclude(`${path}/`, exclude))
+          continue;
+        visit(join7(dir, entry.name));
+      } else if (isWalkedFile(entry) && (entry.name === "package.json" || entry.name === "Cargo.toml") && !matchesExclude(path, exclude))
+        readManifest(root, path);
+    }
+  };
+  visit(root);
+}
 // tools/kit/src/index.ts
 var KIT_CONFIG_PROPERTIES = {
   baseline: string2().optional(),
@@ -8269,11 +8402,11 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/stack-standard/checks/src/pack.ts
-import { join as join7 } from "path";
+import { join as join8 } from "path";
 
 // packs/stack-standard/checks/package.json
 var name = "pack-stack-standard";
-var version2 = "6.0.3";
+var version2 = "8.5.1";
 
 // packs/stack-standard/checks/src/config.ts
 var CONFIG_SCHEMA = strictObject({
@@ -8304,13 +8437,16 @@ var CHECKS = [
     summary: "\uC774\uC804 \uC644\uB8CC\uB41C \uAD6C \uC2A4\uCF54\uD504(@journeykit/*) \uC758\uC874\uC131\xB7\uB3C4\uAD6C \uCC38\uC870 \uCC28\uB2E8"
   }
 ];
-var runChecks = (checks, root, config, context) => runStackPolicyChecks(root, "stack-standard", config.stackPolicy, {
-  checks,
-  today: context.today
-});
+var runChecks = (checks, root, config, context) => {
+  requireReadableManifests(root, config.stackPolicy?.exclude ?? []);
+  return runStackPolicyChecks(root, "stack-standard", config.stackPolicy, {
+    checks,
+    today: context.today
+  });
+};
 var definition = {
   packageJson: { name, version: version2 },
-  packageRoot: join7(import.meta.dir, ".."),
+  packageRoot: join8(import.meta.dir, ".."),
   skill: "stack-standard",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
@@ -8341,10 +8477,15 @@ if (argv[0] === "oxlint-config") {
     }
   }
   if (usesEffect === undefined) {
-    const pkgPath = join8(root, "package.json");
-    if (existsSync7(pkgPath)) {
-      const raw = readFileSync7(pkgPath, "utf8");
-      usesEffect = /"effect"\s*:/.test(raw);
+    if (existsSync7(join9(root, "package.json"))) {
+      try {
+        usesEffect = /"effect"\s*:/.test(readManifest(root, "package.json"));
+      } catch (error) {
+        if (!(error instanceof Unavailable))
+          throw error;
+        console.error(`pack-stack-standard: ${error.code}: ${error.message}`);
+        process.exit(2);
+      }
     } else {
       usesEffect = false;
     }

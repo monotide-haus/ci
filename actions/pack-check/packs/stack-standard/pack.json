@@ -1,8 +1,8 @@
 {
   "name": "stack-standard",
-  "version": "6.0.3",
+  "version": "8.5.1",
   "sha256": {
-    "dist/cli.js": "8246c78746a60c6e344938c324402e6981a8effb4066107ae0e511f9e5553c03",
+    "dist/cli.js": "78695c462544ce7f21281121bf4073c10a370f98dbf235481f2273e349bc9a4f",
     "skill/stack-standard/SKILL.md": "f8704644910074edb262175d9207147045b7df76e87a4110fe9b2bb746f9d604"
   }
 }
