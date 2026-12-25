@@ -104,7 +104,8 @@ expect 2 docs docs-other-version
 # ---- cli-design: the checked repository's own tool is run, here a path relative to its root
 cli_repo() {
   repo "$1" cli-design "${3:-}" "    config:\n      tool: [\"${4:-./tool}\"]\n      vocabulary: { file: vocabulary.jsonl }\n"
-  : >"$tmp/$1/vocabulary.jsonl"
+  # the two options the pack reads on every operation of an atip/2 tool
+  file "$1" vocabulary.jsonl '{"id":"input","valueName":"JSON|FILE|-","concept":"the arguments as one document"}\n{"id":"json","concept":"print the envelope"}'
   # an atip/2 tool with the one operation $2: `schema --json` and `schema <operation> --json`
   cat >"$tmp/$1/tool" <<EOF
 #!/usr/bin/env bun
