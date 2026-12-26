@@ -415,7 +415,7 @@ jobs:
 
       - name: Install cargo-nextest and cargo-deny
         if: steps.skip.outputs.tested != 'true' && steps.tools.outputs.list != ''
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: ${{ steps.tools.outputs.list }}
 
@@ -824,7 +824,7 @@ jobs:
 
       - name: Install cargo-nextest
         if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none' && steps.tools.outputs.list != ''
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: ${{ steps.tools.outputs.list }}
 
