@@ -21,6 +21,8 @@
   which does not throw. Run `--update-baseline` where the count went down.
 - `effect-ts`: `tsconfig-base` takes the settings written out in place of `extends` when the root package is published to
   the public npm.
+- `effect-ts`: where `typescript` is not installed in the checked repository, the check stops with exit 2 and says to install its
+  dependencies.
 
 ## v1.9.0 - 2026-12-27
 
