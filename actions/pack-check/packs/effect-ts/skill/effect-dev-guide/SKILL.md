@@ -11,7 +11,7 @@
 | ENF-4 | 의존 방향은 `pack-effect-ts`의 `layers:`가 고정한다 |
 | ENF-9 | 의존 버전은 루트 `package.json`의 `catalog`(묶음이 여럿이면 `catalogs`) 한 곳에만 적고 패키지는 `"dep": "catalog:"`를 쓴다. 필수다 |
 | ENF-12 | `_tag` 중복 검사: |
-| ENF-13 | 루트 tsconfig는 팩의 바탕과 같은 설정을 갖는다: 사내 저장소는 바탕을 `extends`하고, 팩을 설치할 수 없는 공개 저장소는 같은 컴파일러 설정과 차단형 plugin block을 자기 tsconfig에 둔다. |
+| ENF-13 | 루트 tsconfig는 팩의 바탕과 같은 설정을 갖는다: 사내 저장소는 바탕을 `extends`하고, 팩을 설치할 수 없는 저장소(공개 저장소, 루트 패키지를 공개 npm에 발행하는 저장소)는 같은 컴파일러 설정과 차단형 plugin block을 자기 tsconfig에 둔다. |
 | ENF-14 | `renovate.json`은 `github>monotide-haus/ci//renovate/default`를 `extends`하고 그 레포에만 있는 묶음만 더한다 |
 | ENF-15 | 검사 job은 `monotide-haus/ci`의 `ts.yml`을 커밋 SHA로 부르고, 레포의 `check` 스크립트가 검사 입구다 |
 | ENF-16 | `prepare`의 `effect-tsgo patch`는 설치된 linter의 flag를 모두 넘기고, 뒤에 `\|\| true`를 붙이지 않는다. `vp lint`는 type-aware로 돌린다. |

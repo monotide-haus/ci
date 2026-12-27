@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.10.0 - 2026-12-27
+
+### Added
+
+- `docs` 12.4.0: `language: en` in its config writes the words `render` adds itself (the first line of a generated file,
+  the heads of the rules table, the title of an area overview) in English. Without it they stay Korean, and generated
+  files do not change.
+
+### Changed
+
+- `actions/pack-check`: `docs` 12.3.0 to 12.4.0 and `effect-ts` 27.1.0 to 27.1.1. A repository that declares the earlier
+  version stops with exit 2 until it declares the new one in `.agent-packs.yaml`, in the pull request that moves it to
+  this commit.
+- `docs`: a graph shows a node that only its edges name by its own id. `engine-hosts` came out as `n_engine_2d_hosts`:
+  run `render` again where a page has such a node.
+- `docs`: the refusal of a JSON file whose top level is not an object names `exclude`, the config key that leaves out a file
+  that is not document data.
+- `effect-ts`: `no-sync-fs-outside-try` no longer reports a file of a package that does not use Effect, nor `existsSync`,
+  which does not throw. Run `--update-baseline` where the count went down.
+- `effect-ts`: `tsconfig-base` takes the settings written out in place of `extends` when the root package is published to
+  the public npm.
+- `effect-ts`: where `typescript` is not installed in the checked repository, the check stops with exit 2 and says to install its
+  dependencies.
+
 ## v1.9.0 - 2026-12-27
 
 ### Added

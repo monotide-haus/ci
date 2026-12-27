@@ -120,7 +120,7 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 - `effect-ts`의 `tsconfig.base.json`, `tsconfig.compiler.json`, `vite-preset.js`는 저장소에 복사해 쓰는 파일이다. 검사는 lint를 돌리지 않으므로, lint 규칙은 저장소의 vite 설정이 `vite-preset.js`의 사본을 불러야 켜진다.
 - `cli-design`은 `.agent-packs.yaml`의 `config.tool`을 적힌 그대로 실행한다(아래 「`cli-design`이 실행하는 것」).
 - 각 팩의 `skill/`에는 그 검사가 지키는 규칙의 표와 검사가 읽는 설정 파일만 있다.
-- `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 `check`마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다.
+- `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 `check`마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다. 영어로 쓰는 저장소는 `docs`의 `config`에 `language: en`을 적는다. 문서 데이터가 아닌 JSON은 `config.exclude`에 적는다.
 
 - 종료 코드는 0(통과), 1(위반), 2(검사를 돌리지 못함)다.
 - 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 같은 버전을 적는다. 다르면 2로 멈춘다.
