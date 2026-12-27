@@ -7,6 +7,8 @@ description: >-
   run any command in the job: give no secrets to a job that checks pull requests from forks with it.
   The cli-design pack runs `config.tool`, the checked repository's own program, from its root with the environment of the
   job; build or install it in an earlier step. The same rule for fork pull requests applies.
+  The effect-ts pack loads and runs the `typescript` package installed in the checked repository; install its dependencies
+  in an earlier step. The same rule for fork pull requests applies.
 
 inputs:
   pack:

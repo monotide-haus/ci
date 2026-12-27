@@ -7,7 +7,9 @@
 - `actions/pack-check` carries the `effect-ts` 27.1.0 pack: rules for Effect code, layers, the root tsconfig and where
   dependency versions are written. It installs `oxc-parser` from the public npm registry with the lock committed beside
   it, and prints at each `check` what the public build does not check. `tsconfig.base.json`, `tsconfig.compiler.json`
-  and `vite-preset.js` sit beside the program for a repository to copy.
+  and `vite-preset.js` sit beside the program for a repository to copy. The check loads and runs the `typescript` (7 or
+  later) installed in the checked repository: install its dependencies in an earlier step, and give no secrets to a job
+  that runs it on pull requests from forks.
 
 ### Changed
 
@@ -15,8 +17,9 @@
   to 2.5.0 and `cli-design` 3.1.6 to 3.2.0. A repository that declares the earlier version stops with exit 2 until it
   declares the new one in `.agent-packs.yaml`, in the pull request that moves it to this commit.
 - Every pack takes `--readopt-baseline <check> --expires <date> --issue <ref>`: after a new major version it records again
-  what one check finds now. An entry that was already there keeps the earlier of the two dates. A baseline file it writes
-  carries `edition`, which the earlier versions cannot read.
+  what one check finds now. An entry that was already there keeps the earlier of the two dates. A baseline file
+  written with it or with `--adopt-baseline` carries `edition`, which the earlier versions cannot read.
+- `actions/pack-check` runs a pack with `bun --no-install`, so bun downloads no package while a check runs.
 - `docs`: with `comments: { include, exclude }` in its config, `citations` also reads the documents that code comments
   name. Without it nothing changes.
 
