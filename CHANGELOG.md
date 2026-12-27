@@ -19,7 +19,7 @@
 - Every pack takes `--readopt-baseline <check> --expires <date> --issue <ref>`: after a new major version it records again
   what one check finds now. An entry that was already there keeps the earlier of the two dates. A baseline file
   written with it or with `--adopt-baseline` carries `edition`, which the earlier versions cannot read.
-- `actions/pack-check` runs a pack with `bun --no-install`, so bun downloads no package while a check runs.
+- `actions/pack-check` runs a pack with `bun --no-install`, so the pack program downloads no package while it runs.
 - `docs`: with `comments: { include, exclude }` in its config, `citations` also reads the documents that code comments
   name. Without it nothing changes.
 
