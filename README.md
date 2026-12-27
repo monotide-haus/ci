@@ -107,12 +107,15 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 | `stack-standard` | 매니페스트의 의존성, lint·포맷 도구 | 없음 |
 | `writing` | Markdown 글의 문장 규칙과 `CHANGELOG.md` 형식 | 없음 |
 | `rust` | Cargo workspace의 lint·deny·툴체인 설정, 코드 규칙, 크레이트 계층 | 공개 npm에서 `@ast-grep/cli`를 받는다. `config.layers`나 `config.clippy`를 적은 저장소는 Rust 툴체인 |
+| `effect-ts` | Effect 코드의 규칙, 계층, `tsconfig`, 의존성 버전의 자리 | 공개 npm에서 `oxc-parser`를 받는다 |
 | `docs` | `docs/`의 데이터 JSON, 스키마, 생성물, 인용 | 없음 |
 | `cli-design` | 도구의 atip/2 CLI 카탈로그에 있는 동사, 옵션의 모양, 짧은 플래그, 값 이름의 어휘 | **검사 대상 저장소의 도구를 실행한다.** 그 도구를 먼저 빌드하거나 설치하는 step |
 
 - `rust`는 `bun.lock` 버전 2를 읽는 bun이 필요하다. 자체 시험은 Bun 1.5.0이다.
 - `rust`는 검사 대상 저장소의 `.agent-packs.yaml`에 적힌 `config.clippy` 명령을 적힌 그대로 실행한다. 그 파일을 고치는 PR은 job에서
   아무 명령이나 돌릴 수 있다. fork의 PR을 `config.clippy`와 함께 검사하는 job에는 workflow가 secret을 주지 않아야 한다.
+- `effect-ts`는 `packages`, `apps`처럼 흔한 폴더를 읽는다. 다른 폴더는 `config.roots`에 적는다. 읽은 코드가 하나도 없으면 2로 멈춘다. 공개 판에 없는 검사는 실행할 때마다 stderr에 적는다.
+- `effect-ts`의 `tsconfig.base.json`, `tsconfig.compiler.json`, `vite-preset.js`는 저장소에 복사해 쓰는 파일이다. 검사는 lint를 돌리지 않으므로, lint 규칙은 저장소의 vite 설정이 `vite-preset.js`의 사본을 불러야 켜진다.
 - `cli-design`은 `.agent-packs.yaml`의 `config.tool`을 적힌 그대로 실행한다(아래 「`cli-design`이 실행하는 것」).
 - 각 팩의 `skill/`에는 그 검사가 지키는 규칙의 표와 검사가 읽는 설정 파일만 있다.
 - `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 `check`마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다.
