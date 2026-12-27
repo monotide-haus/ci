@@ -691,12 +691,12 @@ function buildOxlintRestrictedOverrides(policy = DEFAULT_STACK_POLICY, options =
 
 // src/effect-tsgo-rules.ts
 import {
-  existsSync as existsSync2,
-  readFileSync as readFileSync2,
+  existsSync as existsSync3,
+  readFileSync as readFileSync3,
   statSync as statSync2,
 } from "node:fs";
-import { createRequire as createRequire2 } from "node:module";
-import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
 // tsconfig.base.json
 var tsconfig_base_default = {
   extends: "./tsconfig.compiler.json",
@@ -843,6 +843,15 @@ var tsconfig_base_default = {
     ],
   },
 };
+
+// src/install.ts
+import {
+  existsSync as existsSync2,
+  globSync,
+  readFileSync as readFileSync2,
+  realpathSync,
+} from "node:fs";
+import { dirname as dirname2, join as join2, matchesGlob } from "node:path";
 
 // src/tsconfig.ts
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -1047,12 +1056,18 @@ function parseJsonc(text) {
 function resolveExtends(dir, spec, fromFile) {
   const within = (base) => [base, `${base}.json`, join(base, "tsconfig.json")].find(isFile);
   if (spec.startsWith(".") || isAbsolute(spec)) return within(resolve(dir, spec));
+  const name = spec
+    .split("/")
+    .slice(0, spec.startsWith("@") ? 2 : 1)
+    .join("/");
+  let holds = false;
   for (let current = resolve(dir); ; current = dirname(current)) {
     const found = within(join(current, "node_modules", spec));
     if (found !== undefined) return found;
+    holds ||= isFile(join(current, "node_modules", name, "package.json"));
     if (dirname(current) === current) break;
   }
-  if (fromFile !== undefined) {
+  if (fromFile !== undefined && holds) {
     const req = createRequire(fromFile);
     const candidates = spec.endsWith(".json")
       ? [spec]
@@ -1231,6 +1246,132 @@ function readLinks(path, options, seen = new Set()) {
   return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions };
 }
 
+// src/install.ts
+var record = (value) =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value))
+    : {};
+function read(root, path) {
+  const text = readFileSync2(join2(root, path), "utf8");
+  return { path, text, json: record(parseJsonc(text)) };
+}
+function manifests(root) {
+  if (!existsSync2(join2(root, "package.json"))) return [];
+  const top = read(root, "package.json");
+  const declared = top.json["workspaces"];
+  const nested = record(declared)["packages"];
+  const globs = Array.isArray(declared) ? declared : Array.isArray(nested) ? nested : [];
+  return [top, ...membersOf(root, globs)];
+}
+function membersOf(root, globs) {
+  const patterns = globs.filter((glob) => typeof glob === "string");
+  const excluded = patterns.filter((glob) => glob.startsWith("!")).map((glob) => glob.slice(1));
+  const members = new Set();
+  for (const glob of patterns.filter((glob) => !glob.startsWith("!")))
+    for (const match of globSync(`${glob.replace(/\/$/, "")}/package.json`, { cwd: root })) {
+      const found = match.replaceAll("\\", "/");
+      const dir = found.slice(0, -"/package.json".length);
+      if (
+        !found.split("/").includes("node_modules") &&
+        !excluded.some((pattern) => matchesGlob(dir, pattern))
+      )
+        members.add(found);
+    }
+  return [...members].sort((a, b) => (a < b ? -1 : 1)).map((path) => read(root, path));
+}
+var PATCH = /effect-tsgo\s+patch\b([^&;|]*)/;
+var RUN_SCRIPT = /(?<![\w-])(?:bun|npm|pnpm|yarn)\s+run\s+(?:-\S+\s+)*([^\s&;|"']+)/g;
+function patchScripts(manifest) {
+  const scripts = record(manifest.json["scripts"]);
+  const onInstall = new Set(["preinstall", "install", "postinstall", "prepare"]);
+  for (const script of onInstall) {
+    const command = scripts[script];
+    if (typeof command === "string") {
+      for (const [, next] of command.matchAll(RUN_SCRIPT))
+        if (next !== undefined) onInstall.add(next);
+    }
+  }
+  return Object.entries(scripts).flatMap(([script, command]) => {
+    if (typeof command !== "string") return [];
+    const runs = [...command.matchAll(new RegExp(PATCH, "g"))].map((match) => match[1] ?? "");
+    return runs.length === 0 ? [] : [{ script, command, runs, onInstall: onInstall.has(script) }];
+  });
+}
+var turnsOff = (args, flag) =>
+  new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
+function installed(from, name) {
+  for (let dir = from; ; dir = dirname2(dir)) {
+    const folder = join2(dir, "node_modules", name);
+    if (existsSync2(join2(folder, "package.json"))) {
+      const { version } = read(folder, "package.json").json;
+      return { dir: realpathSync(folder), version: typeof version === "string" ? version : "" };
+    }
+    if (dir === dirname2(dir)) return;
+  }
+}
+function lintScopes(cwd) {
+  const vitePlus = installed(cwd, "vite-plus");
+  return vitePlus === undefined ? [cwd] : [cwd, vitePlus.dir];
+}
+function repositoryRoot(cwd) {
+  let nearest;
+  for (let dir = cwd; ; dir = dirname2(dir)) {
+    if (existsSync2(join2(dir, "package.json"))) {
+      if (read(dir, "package.json").json["workspaces"] !== undefined) return dir;
+      nearest ??= dir;
+    }
+    if (existsSync2(join2(dir, ".git")) || dir === dirname2(dir)) return nearest;
+  }
+}
+function declinesTsrs(cwd, version) {
+  const root = repositoryRoot(cwd);
+  if (root === undefined) return false;
+  return manifests(root).some(
+    (manifest, index) =>
+      patchScripts(manifest).some(
+        ({ onInstall, runs }) => onInstall && runs.some((args) => turnsOff(args, "tsrs")),
+      ) &&
+      (index === 0 ||
+        lintScopes(realpathSync(join2(root, dirname2(manifest.path)))).some(
+          (from) => installed(from, "tsrs")?.version === version,
+        )),
+  );
+}
+function lintingTsrs(env, argv) {
+  if (argv.includes("--lsp")) return;
+  const launcher = env["OXLINT_TSGOLINT_PATH"];
+  if (launcher !== undefined)
+    return /(?:^|[\\/])tsrs-lint(?:\.cmd|\.exe)?$/.test(launcher) && existsSync2(launcher)
+      ? dirname2(dirname2(launcher))
+      : undefined;
+  const [, program, command] = argv;
+  if (command !== "check" || program === undefined || !existsSync2(program)) return;
+  const vitePlus = /^(.*[\\/]vite-plus)[\\/](?:bin[\\/]vp|dist[\\/]bin\.js)$/.exec(
+    realpathSync(program),
+  )?.[1];
+  return vitePlus === undefined ? undefined : installed(vitePlus, "tsrs")?.dir;
+}
+function unpatchedTsrs(env, argv, cwd) {
+  if (env["EFFECT_TSGO_OXLINT_BINDING"] !== undefined || env["TSRS_BINARY"] !== undefined) return;
+  const folder = lintingTsrs(env, argv);
+  if (folder === undefined) return;
+  const tsrs = realpathSync(folder);
+  const linux = process.platform === "linux";
+  const platform = installed(
+    tsrs,
+    `@tsrs/${process.platform}-${process.arch}${linux ? "-gnu" : ""}`,
+  );
+  if (platform === undefined) return;
+  const binary = join2(platform.dir, process.platform === "win32" ? "tsrs.exe" : "tsrs");
+  if (existsSync2(`${binary}.original`)) return;
+  if (
+    linux &&
+    record(record(process.report.getReport())["header"])["glibcVersionRuntime"] === undefined
+  )
+    return;
+  return declinesTsrs(cwd, platform.version) ? undefined : binary;
+}
+
 // src/effect-tsgo-rules.ts
 function buildEffectTsgoSeverityMap(options) {
   return {
@@ -1262,7 +1403,7 @@ var VALID_EFFECT_SEVERITIES = {
 var field2 = (value, key) =>
   typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
 var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var isFile2 = (filePath) => existsSync2(filePath) && statSync2(filePath).isFile();
+var isFile2 = (filePath) => existsSync3(filePath) && statSync2(filePath).isFile();
 function toEffectTsgoRuleName(diagnosticKey) {
   const kebab = diagnosticKey
     .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
@@ -1316,17 +1457,15 @@ function stringList(value, label) {
   });
 }
 function resolveEffectTsgoSchemaPath(fromFile) {
-  const candidates = [
-    ...(fromFile !== undefined ? [fromFile] : []),
-    join2(process.cwd(), "package.json"),
-    import.meta.url,
+  const files = [
+    ...(fromFile !== undefined ? [resolve2(fromFile)] : []),
+    join3(process.cwd(), "package.json"),
+    fileURLToPath(import.meta.url),
   ];
-  for (const base of candidates) {
-    try {
-      const pkgJsonPath = createRequire2(base).resolve("@effect/tsgo/package.json");
-      const schemaPath = join2(dirname2(pkgJsonPath), "schema.json");
-      if (isFile2(schemaPath)) return schemaPath;
-    } catch {}
+  for (const file of files) {
+    const tsgo = installed(dirname3(file), "@effect/tsgo");
+    const schemaPath = tsgo === undefined ? undefined : join3(tsgo.dir, "schema.json");
+    if (schemaPath !== undefined && isFile2(schemaPath)) return schemaPath;
   }
   throw new Error(
     "Unable to resolve @effect/tsgo/schema.json; install @effect/tsgo to use effectTsgo",
@@ -1334,7 +1473,7 @@ function resolveEffectTsgoSchemaPath(fromFile) {
 }
 function loadEffectTsgoSchemaDefaults(fromFile) {
   const schemaPath = resolveEffectTsgoSchemaPath(fromFile);
-  const parsed = parseJsonc(readFileSync2(schemaPath, "utf8"));
+  const parsed = parseJsonc(readFileSync3(schemaPath, "utf8"));
   const props = field2(
     field2(
       field2(parsed, "definitions"),
@@ -1419,139 +1558,6 @@ function loadEffectTsgoOxlint(tsconfigPath) {
     );
   }
   return deriveFromPlugins(chain.plugins, rawSchemaDefaults);
-}
-
-// src/install.ts
-import {
-  existsSync as existsSync3,
-  globSync,
-  readFileSync as readFileSync3,
-  realpathSync,
-} from "node:fs";
-import { dirname as dirname3, join as join3, matchesGlob } from "node:path";
-var record = (value) =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : {};
-function read(root, path) {
-  const text = readFileSync3(join3(root, path), "utf8");
-  return { path, text, json: record(parseJsonc(text)) };
-}
-function manifests(root) {
-  if (!existsSync3(join3(root, "package.json"))) return [];
-  const top = read(root, "package.json");
-  const declared = top.json["workspaces"];
-  const nested = record(declared)["packages"];
-  const globs = Array.isArray(declared) ? declared : Array.isArray(nested) ? nested : [];
-  return [top, ...membersOf(root, globs)];
-}
-function membersOf(root, globs) {
-  const patterns = globs.filter((glob) => typeof glob === "string");
-  const excluded = patterns.filter((glob) => glob.startsWith("!")).map((glob) => glob.slice(1));
-  const members = new Set();
-  for (const glob of patterns.filter((glob) => !glob.startsWith("!")))
-    for (const match of globSync(`${glob.replace(/\/$/, "")}/package.json`, { cwd: root })) {
-      const found = match.replaceAll("\\", "/");
-      const dir = found.slice(0, -"/package.json".length);
-      if (
-        !found.split("/").includes("node_modules") &&
-        !excluded.some((pattern) => matchesGlob(dir, pattern))
-      )
-        members.add(found);
-    }
-  return [...members].sort((a, b) => (a < b ? -1 : 1)).map((path) => read(root, path));
-}
-var PATCH = /effect-tsgo\s+patch\b([^&;|]*)/;
-var RUN_SCRIPT = /(?<![\w-])(?:bun|npm|pnpm|yarn)\s+run\s+(?:-\S+\s+)*([^\s&;|"']+)/g;
-function patchScripts(manifest) {
-  const scripts = record(manifest.json["scripts"]);
-  const onInstall = new Set(["preinstall", "install", "postinstall", "prepare"]);
-  for (const script of onInstall) {
-    const command = scripts[script];
-    if (typeof command === "string") {
-      for (const [, next] of command.matchAll(RUN_SCRIPT))
-        if (next !== undefined) onInstall.add(next);
-    }
-  }
-  return Object.entries(scripts).flatMap(([script, command]) => {
-    if (typeof command !== "string") return [];
-    const runs = [...command.matchAll(new RegExp(PATCH, "g"))].map((match) => match[1] ?? "");
-    return runs.length === 0 ? [] : [{ script, command, runs, onInstall: onInstall.has(script) }];
-  });
-}
-var turnsOff = (args, flag) =>
-  new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
-function installed(from, name) {
-  for (let dir = from; ; dir = dirname3(dir)) {
-    const folder = join3(dir, "node_modules", name);
-    if (existsSync3(join3(folder, "package.json"))) {
-      const { version } = read(folder, "package.json").json;
-      return { dir: realpathSync(folder), version: typeof version === "string" ? version : "" };
-    }
-    if (dir === dirname3(dir)) return;
-  }
-}
-function lintScopes(cwd) {
-  const vitePlus = installed(cwd, "vite-plus");
-  return vitePlus === undefined ? [cwd] : [cwd, vitePlus.dir];
-}
-function repositoryRoot(cwd) {
-  let nearest;
-  for (let dir = cwd; ; dir = dirname3(dir)) {
-    if (existsSync3(join3(dir, "package.json"))) {
-      if (read(dir, "package.json").json["workspaces"] !== undefined) return dir;
-      nearest ??= dir;
-    }
-    if (existsSync3(join3(dir, ".git")) || dir === dirname3(dir)) return nearest;
-  }
-}
-function declinesTsrs(cwd, version) {
-  const root = repositoryRoot(cwd);
-  if (root === undefined) return false;
-  return manifests(root).some(
-    (manifest, index) =>
-      patchScripts(manifest).some(
-        ({ onInstall, runs }) => onInstall && runs.some((args) => turnsOff(args, "tsrs")),
-      ) &&
-      (index === 0 ||
-        lintScopes(realpathSync(join3(root, dirname3(manifest.path)))).some(
-          (from) => installed(from, "tsrs")?.version === version,
-        )),
-  );
-}
-function lintingTsrs(env, argv) {
-  if (argv.includes("--lsp")) return;
-  const launcher = env["OXLINT_TSGOLINT_PATH"];
-  if (launcher !== undefined)
-    return /(?:^|[\\/])tsrs-lint(?:\.cmd|\.exe)?$/.test(launcher) && existsSync3(launcher)
-      ? dirname3(dirname3(launcher))
-      : undefined;
-  const [, program, command] = argv;
-  if (command !== "check" || program === undefined || !existsSync3(program)) return;
-  const vitePlus = /^(.*[\\/]vite-plus)[\\/](?:bin[\\/]vp|dist[\\/]bin\.js)$/.exec(
-    realpathSync(program),
-  )?.[1];
-  return vitePlus === undefined ? undefined : installed(vitePlus, "tsrs")?.dir;
-}
-function unpatchedTsrs(env, argv, cwd) {
-  if (env["EFFECT_TSGO_OXLINT_BINDING"] !== undefined || env["TSRS_BINARY"] !== undefined) return;
-  const folder = lintingTsrs(env, argv);
-  if (folder === undefined) return;
-  const tsrs = realpathSync(folder);
-  const linux = process.platform === "linux";
-  const platform = installed(
-    tsrs,
-    `@tsrs/${process.platform}-${process.arch}${linux ? "-gnu" : ""}`,
-  );
-  if (platform === undefined) return;
-  const binary = join3(platform.dir, process.platform === "win32" ? "tsrs.exe" : "tsrs");
-  if (existsSync3(`${binary}.original`)) return;
-  if (
-    linux &&
-    record(record(process.report.getReport())["header"])["glibcVersionRuntime"] === undefined
-  )
-    return;
-  return declinesTsrs(cwd, platform.version) ? undefined : binary;
 }
 
 // src/vite-preset.ts

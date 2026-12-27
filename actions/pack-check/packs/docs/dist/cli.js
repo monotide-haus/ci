@@ -10229,9 +10229,44 @@ import { join as join12 } from "path";
 import { existsSync as existsSync9, readFileSync as readFileSync9, statSync as statSync2 } from "fs";
 import { join as join10, posix as posix3 } from "path";
 
+// packs/docs/checks/src/render/words.ts
+var LANGUAGES = ["ko", "en"];
+var WORDS = {
+  ko: {
+    header: (stem) => `<!-- \uC0DD\uC131\uB428: ${stem}.json\uC5D0\uC11C \`pack-docs render\`\uAC00 \uB9CC\uB4E0\uB2E4. \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uC54A\uB294\uB2E4. -->`,
+    row: "\uD589",
+    overview: (title) => `${title} \u2014 \uC601\uC5ED \uAC1C\uC694`,
+    count: (count) => `${count}\uAC74`,
+    rules: {
+      rule: "\uADDC\uCE59",
+      source: "\uADFC\uAC70",
+      check: "\uAC80\uC0AC",
+      priority: "\uC6B0\uC120\uC21C\uC704",
+      scope: "\uBC94\uC704",
+      fix: "\uACE0\uCE58\uB294 \uBC95"
+    },
+    retired: (version) => `\uD3D0\uAE30(${version})`
+  },
+  en: {
+    header: (stem) => `<!-- Generated from ${stem}.json by \`pack-docs render\`. Do not edit by hand. -->`,
+    row: "Row",
+    overview: (title) => `${title}: areas`,
+    count: (count) => String(count),
+    rules: {
+      rule: "Rule",
+      source: "Source",
+      check: "Check",
+      priority: "Priority",
+      scope: "Scope",
+      fix: "Fix"
+    },
+    retired: (version) => `Retired(${version})`
+  }
+};
+
 // packs/docs/checks/package.json
 var name = "pack-docs";
-var version2 = "12.3.0";
+var version2 = "12.4.0";
 
 // packs/docs/checks/src/config.ts
 var PACK = "docs";
@@ -10247,6 +10282,7 @@ var CONFIG_SCHEMA = strictObject({
   exclude: nonEmptyStrings2().default([]),
   prose: nonEmptyStrings2().min(1).default([...DEFAULT_PROSE]),
   public: boolean2().default(false),
+  language: _enum(LANGUAGES).default("ko"),
   publicDeny: nonEmptyStrings2().default([]),
   requiredFiles: array(string2().min(1).refine((path) => !path.startsWith("/") && !path.split("/").includes(".."), "must be a path inside the root")).default([]),
   uiSources: nonEmptyStrings2().default([]),
@@ -11360,7 +11396,7 @@ function openWorkspace(root, config, guide) {
 }
 function schemaRef(workspace, file) {
   if (!isRecord2(file.json))
-    return { ok: false, problem: "\uCD5C\uC0C1\uC704\uAC00 JSON \uAC1D\uCCB4\uAC00 \uC544\uB2C8\uB2E4" };
+    return { ok: false, problem: "\uCD5C\uC0C1\uC704\uAC00 JSON \uAC1D\uCCB4\uAC00 \uC544\uB2C8\uB2E4. \uBB38\uC11C \uB370\uC774\uD130\uAC00 \uC544\uB2C8\uBA74 `docs` config\uC758 `exclude`\uC5D0 \uACBD\uB85C\uB97C \uC801\uB294\uB2E4" };
   return resolveSchemaRef(workspace.root, workspace.schemas, file.json["$schema"], file.dir, "`$schema`");
 }
 function readJsonFile(full) {
@@ -11549,7 +11585,6 @@ function bullet(title, value, schema, resolver, baseDir) {
 // packs/docs/checks/src/render/generic.ts
 var SKIPPED = new Set(["$schema", "schemaVersion"]);
 var MAX_COLUMNS = 6;
-var header = (stem) => `<!-- \uC0DD\uC131\uB428: ${stem}.json\uC5D0\uC11C \`pack-docs render\`\uAC00 \uB9CC\uB4E0\uB2E4. \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uC54A\uB294\uB2E4. -->`;
 var textOf = (value) => typeof value === "string" && value !== "" ? value : typeof value === "number" ? String(value) : undefined;
 function anchorOf(prefix, item) {
   const id = isRecord2(item) ? textOf(item["id"]) : undefined;
@@ -11600,14 +11635,14 @@ function renderGeneric(input, overrides = {}) {
   const declared = resolver.properties(root);
   const props = declared.length > 0 ? declared : Object.keys(data).map((key) => [key, {}]);
   const title = typeof root["title"] === "string" && root["title"] !== "" ? root["title"] : input.stem;
-  const blocks = [[header(input.stem)], [`# ${oneLine(title)}`]];
+  const blocks = [[WORDS[input.language ?? "ko"].header(input.stem)], [`# ${oneLine(title)}`]];
   for (const [key, schema] of props) {
     if (SKIPPED.has(key) || !(key in data))
       continue;
     const value = data[key];
     blocks.push([`## ${oneLine(resolver.titleOf(schema, key))}`]);
     if (Array.isArray(value)) {
-      const context = { key, items: value, itemSchema: resolver.items(schema), resolver, ...input.baseDir === undefined ? {} : { baseDir: input.baseDir } };
+      const context = { key, items: value, itemSchema: resolver.items(schema), resolver, ...input.baseDir === undefined ? {} : { baseDir: input.baseDir }, ...input.language === undefined ? {} : { language: input.language } };
       blocks.push(...(overrides[key] ?? arrayBlocks)(context));
     } else if (isRecord2(value))
       blocks.push(...objectBlocks(value, schema, resolver, input.baseDir));
@@ -11624,7 +11659,8 @@ function renderGeneric(input, overrides = {}) {
 // packs/docs/checks/src/render/rules.ts
 var PREFIX = "rules";
 var nonEmpty = (value) => typeof value === "string" && value !== "";
-function rulesTable({ items, itemSchema, resolver, baseDir }) {
+function rulesTable({ items, itemSchema, resolver, baseDir, language }) {
+  const words = WORDS[language ?? "ko"];
   const records = items.filter(isRecord2);
   if (records.length === 0)
     return [[EMPTY]];
@@ -11635,10 +11671,10 @@ function rulesTable({ items, itemSchema, resolver, baseDir }) {
   const fix = resolver.property(itemSchema, "fix");
   const withScope = records.some((item) => nonEmpty(item["scope"]));
   const withFix = records.some((item) => nonEmpty(item["fix"]));
-  const heads = ["ID", "\uADDC\uCE59", "\uADFC\uAC70", "\uAC80\uC0AC", "\uC6B0\uC120\uC21C\uC704", ...withScope ? ["\uBC94\uC704"] : [], ...withFix ? ["\uACE0\uCE58\uB294 \uBC95"] : []];
+  const heads = ["ID", words.rules.rule, words.rules.source, words.rules.check, words.rules.priority, ...withScope ? [words.rules.scope] : [], ...withFix ? [words.rules.fix] : []];
   const lines = [`| ${heads.join(" | ")} |`, `| ${heads.map(() => "---").join(" | ")} |`];
   for (const item of records) {
-    const retired = typeof item["retired"] === "string" && item["retired"] !== "" ? ` \uD3D0\uAE30(${item["retired"]})` : "";
+    const retired = typeof item["retired"] === "string" && item["retired"] !== "" ? ` ${words.retired(item["retired"])}` : "";
     const checks = Array.isArray(item["check"]) ? item["check"].map(String).join(", ") : "";
     const cells = [
       escapeCell(String(item["id"] ?? "")),
@@ -15445,6 +15481,10 @@ function mermaidLines(graph) {
         lines.push(node(item, "    "));
     lines.push("  end");
   }
+  const named = new Set(graph.nodes.map((item) => item.id));
+  for (const id of new Set(graph.edges.flatMap((edge) => [edge.from, edge.to])))
+    if (!named.has(id) && mermaidId(id) !== id)
+      lines.push(`  ${mermaidId(id)}["${quoted(id)}"]`);
   for (const edge of graph.edges) {
     const arrow = edge.dashed ? "-.->" : "-->";
     lines.push(`  ${mermaidId(edge.from)} ${arrow}${edge.label === undefined ? "" : `|${edgeText(edge.label)}|`} ${mermaidId(edge.to)}`);
@@ -15457,7 +15497,7 @@ var MAX_UNSPLIT_NODES = 20;
 var cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var AREA_TYPE = "cloud";
 var FOLDED_TYPE = "external";
-function splitGraph(model, input, data) {
+function splitGraph(model, input, data, language = "ko") {
   if (input.split === "none" || input.split === "auto" && model.nodes.length <= MAX_UNSPLIT_NODES)
     return;
   if (input.areas === undefined) {
@@ -15538,13 +15578,13 @@ function splitGraph(model, input, data) {
       id: undefined,
       from: pair.from,
       to: pair.to,
-      label: `${pair.count}\uAC74${kinds.length === 0 ? "" : `: ${kinds.join(", ")}`}`,
+      label: `${WORDS[language].count(pair.count)}${kinds.length === 0 ? "" : `: ${kinds.join(", ")}`}`,
       dashed: false
     };
   });
   const overview = {
     id: model.id,
-    title: `${model.title} \u2014 \uC601\uC5ED \uAC1C\uC694`,
+    title: WORDS[language].overview(model.title),
     direction: model.direction,
     nodes: [...overviewAreaNodes, ...overviewOuterNodes],
     edges: overviewEdges
@@ -15657,7 +15697,7 @@ function parseSpec(json) {
   return spec;
 }
 function pivotOf(value) {
-  return isRecord2(value) ? { rowTitle: text2(value, "rowTitle") ?? "\uD589", rowLabel: text2(value, "rowLabel"), cells: need(value, "cells"), rowKey: need(value, "rowKey"), columnKey: need(value, "columnKey"), value: need(value, "value"), total: text2(value, "total") } : undefined;
+  return isRecord2(value) ? { rowTitle: text2(value, "rowTitle"), rowLabel: text2(value, "rowLabel"), cells: need(value, "cells"), rowKey: need(value, "rowKey"), columnKey: need(value, "columnKey"), value: need(value, "value"), total: text2(value, "total") } : undefined;
 }
 function areasOf(value) {
   return isRecord2(value) ? { rows: need(value, "rows"), label: need(value, "label"), members: need(value, "members") } : undefined;
@@ -15696,14 +15736,14 @@ function cellOf(column, row, columnSchema, schemaResolver, baseDir) {
   }).join("<br>");
 }
 var textOfValue = (value, baseDir) => typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : fmt(value, {}, resolver2, baseDir);
-function pivotBlocks(table, pivot, data, baseDir) {
+function pivotBlocks(table, pivot, data, language, baseDir) {
   const rows = sorted2(select(table.rows, data).filter(isRecord2), table.sort);
   if (rows.length === 0)
     return [[EMPTY]];
   const cells = select(pivot.cells, data).filter(isRecord2);
   const columns = [...new Set(cells.flatMap((cell) => typeof cell[pivot.columnKey] === "string" || typeof cell[pivot.columnKey] === "number" ? [String(cell[pivot.columnKey])] : []))];
   const prefix = table.anchor ?? lastKey(table.rows) ?? table.id;
-  const head = [pivot.rowTitle, ...columns, ...pivot.total === undefined ? [] : [pivot.total]];
+  const head = [pivot.rowTitle ?? WORDS[language].row, ...columns, ...pivot.total === undefined ? [] : [pivot.total]];
   const lines = [`| ${head.map((title) => escapeCell(title)).join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`];
   for (const row of rows) {
     const id = row["id"];
@@ -15721,9 +15761,9 @@ function pivotBlocks(table, pivot, data, baseDir) {
   }
   return [lines];
 }
-function tableBlocks(table, data, schema, baseDir) {
+function tableBlocks(table, data, schema, language, baseDir) {
   if (table.pivot !== undefined)
-    return pivotBlocks(table, table.pivot, data, baseDir);
+    return pivotBlocks(table, table.pivot, data, language, baseDir);
   const schemaResolver = new Resolver(schema);
   const rowSchema = table.columns.some((column) => column.titles) ? schemaAt(schemaResolver, schema, table.rows) : {};
   const rows = sorted2(select(table.rows, data).filter(isRecord2), table.sort);
@@ -15740,22 +15780,22 @@ function tableBlocks(table, data, schema, baseDir) {
   }
   return [lines];
 }
-function renderSpec({ stem, data, schema, spec, baseDir }) {
+function renderSpec({ stem, data, schema, spec, baseDir, language = "ko" }) {
   const title = typeof schema["title"] === "string" && schema["title"] !== "" ? schema["title"] : stem;
   const models = new Map(spec.graphs.map((graph) => [graph.id, buildGraph(graph, data)]));
-  const tableSection = (table) => [[`## ${oneLine(table.title)}`], ...tableBlocks(table, data, schema, baseDir)];
+  const tableSection = (table) => [[`## ${oneLine(table.title)}`], ...tableBlocks(table, data, schema, language, baseDir)];
   const figure = (heading, model) => [[`## ${oneLine(heading)}`], ["```mermaid", ...mermaidLines(model), "```"]];
   const graphSection = (model) => {
     const graph = spec.graphs.find((one) => one.id === model.id);
-    const split = graph === undefined ? undefined : splitGraph(model, graph, data);
-    return [...figure(model.title, model), ...split === undefined ? [] : [figure(`${model.title} \u2014 \uC601\uC5ED \uAC1C\uC694`, split.overview), ...split.areas.map((area) => figure(area.title, area.model))].flat()];
+    const split = graph === undefined ? undefined : splitGraph(model, graph, data, language);
+    return [...figure(model.title, model), ...split === undefined ? [] : [figure(split.overview.title, split.overview), ...split.areas.map((area) => figure(area.title, area.model))].flat()];
   };
   const sections = spec.sections === undefined ? [...spec.tables.map(tableSection), ...[...models.values()].map(graphSection)] : spec.sections.map((id) => {
     const table = spec.tables.find((candidate) => candidate.id === id);
     const model = models.get(id);
     return table !== undefined ? tableSection(table) : model !== undefined ? graphSection(model) : [];
   });
-  const blocks = [[header(stem)], [`# ${oneLine(title)}`], ...sections.flat()];
+  const blocks = [[WORDS[language].header(stem)], [`# ${oneLine(title)}`], ...sections.flat()];
   return `${blocks.map((block) => block.join(`
 `)).join(`
 
@@ -15800,7 +15840,7 @@ function renderFile(workspace, file) {
   if (!isRecord2(schema))
     throw new Error(`${ref.path}\uAC00 JSON \uAC1D\uCCB4\uAC00 \uC544\uB2C8\uB2E4`);
   const spec = specBeside(ref.full);
-  const input = { stem: file.stem, data: file.json, schema, baseDir: file.dir };
+  const input = { stem: file.stem, data: file.json, schema, baseDir: file.dir, language: workspace.config.language };
   return { path: genPath(file), text: spec === undefined ? renderDocument(input) : renderSpec({ ...input, spec }) };
 }
 
