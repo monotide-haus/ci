@@ -1,0 +1,162 @@
+{
+  // The shared base of the Effect TypeScript repos: `"extends": "pack-effect-ts/tsconfig.base.json"`.
+  // Strict compiler flags come from `./tsconfig.compiler.json`; the default Effect language service gate comes from here (ENF-1, ENF-3, ENF-13).
+  // NOTE: `@effect/tsgo` merges `@effect/language-service` `diagnosticSeverity` (by key) and concatenates `overrides`
+  // across `extends` (unlike plain `tsc`, a child `@effect/language-service` entry does NOT replace this block whole).
+  // Monorepos scoping Effect-native rules to a ratchet list should extend `pack-effect-ts/tsconfig.compiler.json`
+  // and declare their own `@effect/language-service` plugin block instead.
+  "extends": "./tsconfig.compiler.json",
+  "compilerOptions": {
+    // Effect language service (tsgo, `effect-tsgo patch`): its diagnostics fail `tsc`.
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "includeSuggestionsInTsc": true,
+        "ignoreEffectErrorsInTscExitCode": false,
+        "ignoreEffectWarningsInTscExitCode": false,
+        // service ids are the deterministicKeys default formula (package + path, + class when it differs from the file name)
+        "keyPatterns": [{ "target": "service", "pattern": "default", "skipLeadingPath": ["src/"] }],
+        "diagnosticSeverity": {
+          "deterministicKeys": "error",
+          "outdatedApi": "error",
+          "duplicatePackage": "error",
+          "floatingEffect": "error",
+          "missingEffectContext": "error",
+          "missingEffectError": "error",
+          "missingLayerContext": "error",
+          "missingReturnYieldStar": "error",
+          "missingStarInYieldEffectGen": "error",
+          "runEffectInsideEffect": "error",
+          "tryCatchInEffectGen": "error",
+          "globalErrorInEffectFailure": "error",
+          "globalErrorInEffectCatch": "error",
+          "unknownInEffectCatch": "error",
+          "anyUnknownInErrorContext": "error",
+          "extendsNativeError": "error",
+          "promiseAllInEffect": "error",
+          "classSelfMismatch": "error",
+          "unsafeEffectTypeAssertion": "error",
+          "effectFnIife": "error",
+          "lazyPromiseInEffectSync": "error",
+          "effectFnOpportunity": "warning",
+          "leakingRequirements": "warning",
+          "multipleEffectProvide": "warning",
+          "strictEffectProvide": "warning",
+          "catchAllToMapError": "warning",
+          "catchAllTagDispatchToCatchTag": "warning",
+          "catchIfTagToCatchTag": "warning",
+          "promiseInEffectSuccess": "warning",
+          "unstableApiUsage": "off",
+          "experimentalApiUsage": "warning",
+          // Schema.Number admits NaN and ±Infinity, which no wire number may be: Schema.Finite (or Int)
+          "schemaNumber": "error",
+          "preferTypedSchemaDecoder": "error",
+          // every flagged class is a Schema.TaggedError, nominal by its unique literal _tag (the pack's tagged-error-tags)
+          "schemaClassMissingBrand": "off"
+        },
+        // `@effect/tsgo` resolves a plain glob beside the file that declares it, which is node_modules here, so every glob starts at
+        // `${configDir}`: the directory of the tsconfig `tsc` was given. The first group is a root tsconfig's view of the repo, the
+        // `../../` group that of a package's own tsconfig (`apps/web`, `packages/domain`). `../../` globs name the workspace
+        // directory, never `**` alone: a checkout below a directory called `test` must not switch the rules off.
+        // Braces (`{ts,tsx}`) match nothing in effect-tsgo 0.78.0.
+        "overrides": [
+          {
+            // Effect application/module/package source layers: ambient capabilities and Promise/fetch/JSON/sync-schema APIs use Effect services
+            "include": [
+              "${configDir}/modules/*/src/**/*.ts",
+              "${configDir}/modules/*/src/**/*.tsx",
+              "${configDir}/packages/*/src/**/*.ts",
+              "${configDir}/packages/*/src/**/*.tsx",
+              "${configDir}/apps/*/src/**/*.ts",
+              "${configDir}/apps/*/src/**/*.tsx",
+              "${configDir}/../../modules/*/src/**/*.ts",
+              "${configDir}/../../modules/*/src/**/*.tsx",
+              "${configDir}/../../packages/*/src/**/*.ts",
+              "${configDir}/../../packages/*/src/**/*.tsx",
+              "${configDir}/../../apps/*/src/**/*.ts",
+              "${configDir}/../../apps/*/src/**/*.tsx"
+            ],
+            "exclude": [
+              "${configDir}/**/main.ts",
+              "${configDir}/**/app-layer*.ts",
+              "${configDir}/**/adapters/**",
+              "${configDir}/**/test/**",
+              "${configDir}/**/*.test.ts",
+              "${configDir}/**/*.test.tsx",
+              "${configDir}/**/*.spec.ts",
+              "${configDir}/**/*.spec.tsx",
+              "${configDir}/../../modules/**/main.ts",
+              "${configDir}/../../modules/**/app-layer*.ts",
+              "${configDir}/../../modules/**/adapters/**",
+              "${configDir}/../../modules/**/test/**",
+              "${configDir}/../../modules/**/*.test.ts",
+              "${configDir}/../../modules/**/*.test.tsx",
+              "${configDir}/../../modules/**/*.spec.ts",
+              "${configDir}/../../modules/**/*.spec.tsx",
+              "${configDir}/../../packages/**/main.ts",
+              "${configDir}/../../packages/**/app-layer*.ts",
+              "${configDir}/../../packages/**/adapters/**",
+              "${configDir}/../../packages/**/test/**",
+              "${configDir}/../../packages/**/*.test.ts",
+              "${configDir}/../../packages/**/*.test.tsx",
+              "${configDir}/../../packages/**/*.spec.ts",
+              "${configDir}/../../packages/**/*.spec.tsx",
+              "${configDir}/../../apps/**/main.ts",
+              "${configDir}/../../apps/**/app-layer*.ts",
+              "${configDir}/../../apps/**/adapters/**",
+              "${configDir}/../../apps/**/test/**",
+              "${configDir}/../../apps/**/*.test.ts",
+              "${configDir}/../../apps/**/*.test.tsx",
+              "${configDir}/../../apps/**/*.spec.ts",
+              "${configDir}/../../apps/**/*.spec.tsx"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "asyncFunction": "error",
+                "newPromise": "error",
+                "globalDate": "error",
+                "globalDateInEffect": "error",
+                "globalRandom": "error",
+                "globalRandomInEffect": "error",
+                "globalTimers": "error",
+                "globalTimersInEffect": "error",
+                "globalConsole": "error",
+                "globalConsoleInEffect": "error",
+                "globalFetch": "error",
+                "globalFetchInEffect": "error",
+                "processEnv": "error",
+                "processEnvInEffect": "error",
+                "cryptoRandomUUID": "error",
+                "cryptoRandomUUIDInEffect": "error",
+                "nodeBuiltinImport": "error",
+                "globalJson": "error",
+                "globalJsonInEffect": "error",
+                "schemaSync": "error"
+              }
+            }
+          },
+          {
+            // composition roots and tests provide layers by hand
+            "include": [
+              "${configDir}/apps/*/src/main.ts",
+              "${configDir}/apps/*/src/**/app-layer.ts",
+              "${configDir}/**/test/**/*.ts",
+              "${configDir}/../../apps/*/src/main.ts",
+              "${configDir}/../../apps/*/src/**/app-layer.ts",
+              "${configDir}/../../modules/**/test/**/*.ts",
+              "${configDir}/../../packages/**/test/**/*.ts",
+              "${configDir}/../../apps/**/test/**/*.ts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "strictEffectProvide": "off",
+                "multipleEffectProvide": "off",
+                "preferTypedSchemaDecoder": "off"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -32,4 +32,5 @@ bun -e '
 if [ -f bun.lock ]; then
   bun install --frozen-lockfile --ignore-scripts >&2 || cannot "the dependencies of pack '$pack' could not be installed"
 fi
-exec bun dist/cli.js check --root "$root"
+# --no-install: bun would otherwise download a package the checked repository names and run it
+exec bun --no-install dist/cli.js check --root "$root"

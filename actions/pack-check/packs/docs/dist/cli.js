@@ -9035,6 +9035,9 @@ class Unavailable extends Error {
   }
 }
 
+// tools/kit/src/is-record.ts
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
 // tools/kit/src/stack-waiver.ts
 var WAIVER_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 var WAIVER_ISSUE_REF = /^(?:https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/[1-9]\d*|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*|#[1-9]\d*)$/;
@@ -9060,12 +9063,13 @@ function isoToday(override) {
 var BaselineEntrySchema = strictObject({
   count: int().min(1),
   expires: date3("must be a valid YYYY-MM-DD calendar date"),
-  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL")
+  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
+  edition: string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional()
 });
 var BaselineSchema = record(string2(), record(string2(), BaselineEntrySchema));
-function parseBaselineJson(path, code) {
+function parseBaselineJson(path, code, schema) {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return schema.safeParse(JSON.parse(readFileSync(path, "utf8")));
   } catch (error) {
     throw new Unavailable(code, `${path} is not JSON: ${String(error)}`);
   }
@@ -9073,7 +9077,7 @@ function parseBaselineJson(path, code) {
 function readBaseline(path) {
   if (!existsSync(path))
     return {};
-  const result = BaselineSchema.safeParse(parseBaselineJson(path, "BASELINE_INVALID"));
+  const result = parseBaselineJson(path, "BASELINE_INVALID", BaselineSchema);
   if (!result.success) {
     const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
     throw new Unavailable("BASELINE_INVALID", `${path}: ${why}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline --expires YYYY-MM-DD --issue <ref>)`);
@@ -9144,7 +9148,7 @@ function ratchet(violations, baseline, checks) {
     check,
     checks.has(check) ? Object.fromEntries(Object.entries(entries).flatMap(([key, entry]) => {
       const count = current.get(check)?.get(key) ?? 0;
-      return count === 0 ? [] : [[key, { count: Math.min(entry.count, count), expires: entry.expires, issue: entry.issue }]];
+      return count === 0 ? [] : [[key, { ...entry, count: Math.min(entry.count, count) }]];
     })) : entries
   ]));
 }
@@ -9157,11 +9161,11 @@ function validateAdoptMeta(meta, today) {
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
 }
-function migrateBaseline(path, meta, today = isoToday()) {
+function migrateBaseline(path, meta, today = isoToday(), violations = [], countedFiles = new Set) {
   validateAdoptMeta(meta, today);
   if (!existsSync(path))
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} does not exist: nothing to migrate`);
-  const result = LegacyBaselineSchema.safeParse(parseBaselineJson(path, "BASELINE_MIGRATE_INVALID"));
+  const result = parseBaselineJson(path, "BASELINE_MIGRATE_INVALID", LegacyBaselineSchema);
   if (!result.success) {
     const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${why}): already migrated or malformed`);
@@ -9169,20 +9173,52 @@ function migrateBaseline(path, meta, today = isoToday()) {
   const hasEntries = Object.values(result.data).some((entries) => Object.keys(entries).length > 0);
   if (!hasEntries)
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} has no legacy entries to migrate`);
+  const sizes = counts(violations.filter((violation) => violation.metric !== undefined));
+  const migrated = (check, key, count) => {
+    const size = sizes.get(check)?.get(key);
+    if (size === undefined)
+      return count;
+    return count === 1 && countedFiles.has(check) ? size : Math.min(count, size);
+  };
   return Object.fromEntries(Object.entries(result.data).map(([check, entries]) => [
     check,
-    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count, expires: meta.expires, issue: meta.issue }]))
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [
+      key,
+      { count: migrated(check, key, count), expires: meta.expires, issue: meta.issue }
+    ]))
   ]));
 }
+var major = (version) => Number(version.slice(0, version.indexOf(".")));
+var sameMajor = (entries, edition) => Object.values(entries).find((entry) => entry.edition !== undefined && major(entry.edition) >= major(edition));
+var found = (violations, check, meta) => Object.fromEntries([...counts(violations).get(check) ?? []].map(([key, count]) => [
+  key,
+  { count, expires: meta.expires, issue: meta.issue, ...meta.edition === undefined ? {} : { edition: meta.edition } }
+]));
 function adopt(violations, baseline, check, meta, today = isoToday()) {
-  if (baseline[check] !== undefined)
-    throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)`);
-  validateAdoptMeta(meta, today);
-  const adopted = new Map;
-  for (const [key, count] of counts(violations).get(check) ?? new Map) {
-    adopted.set(key, { count, expires: meta.expires, issue: meta.issue });
+  const entries = baseline[check];
+  if (entries !== undefined && Object.keys(entries).length > 0) {
+    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} --expires YYYY-MM-DD --issue <ref>` : "";
+    throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)${again}`);
   }
-  return { ...baseline, [check]: Object.fromEntries(adopted) };
+  validateAdoptMeta(meta, today);
+  return { ...baseline, [check]: found(violations, check, meta) };
+}
+function readopt(violations, baseline, check, meta, today = isoToday()) {
+  const entries = baseline[check] ?? {};
+  if (Object.keys(entries).length === 0)
+    throw new Unavailable("BASELINE_CONFLICT", `the baseline has no entry of ${check}: use --adopt-baseline`);
+  const held = sameMajor(entries, meta.edition);
+  if (held !== undefined)
+    throw new Unavailable("BASELINE_CONFLICT", `${check} was adopted with ${held.edition} and this is ${meta.edition}: --readopt-baseline needs a higher major, until then it only goes down (--update-baseline)`);
+  validateAdoptMeta(meta, today);
+  const filled = Object.entries(found(violations, check, meta)).map(([key, entry]) => {
+    const old = entries[key];
+    if (old === undefined)
+      return [key, entry];
+    const expires = old.expires < entry.expires ? old.expires : entry.expires;
+    return [key, { ...entry, expires, issue: entry.count > old.count ? entry.issue : old.issue }];
+  });
+  return { ...baseline, [check]: Object.fromEntries(filled) };
 }
 // tools/kit/src/declaration.ts
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
@@ -9292,7 +9328,7 @@ function isCatchAllExcludeGlob(pattern) {
   return normalized in CATCH_ALL_EXCLUDES;
 }
 function asPlainObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
+  return isRecord(value) ? value : undefined;
 }
 function deepEqual(a, b) {
   if (Object.is(a, b))
@@ -9809,7 +9845,7 @@ function skillDir(packageRoot, skill) {
     throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
   return found;
 }
-var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
+var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--readopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (command !== "check" && command !== "seed" && command !== "guide")
@@ -9818,6 +9854,7 @@ function parseArgs(argv) {
   let json = false;
   let updateBaseline = false;
   let adoptCheck;
+  let readoptCheck;
   let migrate = false;
   let expires;
   let issue;
@@ -9839,6 +9876,8 @@ function parseArgs(argv) {
       updateBaseline = true;
     else if (arg === "--adopt-baseline" && command === "check")
       adoptCheck = value();
+    else if (arg === "--readopt-baseline" && command === "check")
+      readoptCheck = value();
     else if (arg === "--migrate-baseline" && command === "check")
       migrate = true;
     else if (arg === "--expires" && command === "check")
@@ -9852,24 +9891,27 @@ function parseArgs(argv) {
     else
       throw new Unavailable("USAGE", `${arg} is not an option of ${command}. ${USAGE}`);
   }
-  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(migrate);
+  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
   if (modeCount > 1)
-    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, and --migrate-baseline are mutually exclusive");
-  if (adoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
-    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK or --migrate-baseline");
-  let adoptBaseline;
-  if (adoptCheck !== undefined) {
+    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
+  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
+    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
+  const adoption = (flag, check) => {
+    if (check === undefined)
+      return;
     if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", "--adopt-baseline requires --expires YYYY-MM-DD and --issue <ref>");
-    adoptBaseline = { check: adoptCheck, expires, issue };
-  }
+      throw new Unavailable("USAGE", `${flag} requires --expires YYYY-MM-DD and --issue <ref>`);
+    return { check, expires, issue };
+  };
+  const adoptBaseline = adoption("--adopt-baseline", adoptCheck);
+  const readoptBaseline = adoption("--readopt-baseline", readoptCheck);
   let migrateBaselineOption;
   if (migrate) {
     if (expires === undefined || issue === undefined)
       throw new Unavailable("USAGE", "--migrate-baseline requires --expires YYYY-MM-DD and --issue <ref>");
     migrateBaselineOption = { expires, issue };
   }
-  return { command, root, json, updateBaseline, adoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
+  return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
 }
 function expandCommand(command) {
   const self = [process.execPath, process.argv[1] ?? ""];
@@ -9973,20 +10015,28 @@ function emitCheckOutput(pack, options, config, params) {
   }
   return ok ? 0 : 1;
 }
+var sizeOf = (entries = {}) => {
+  const rows = Object.values(entries);
+  return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
+};
 async function check2(pack, options, today) {
   const { config, decisions } = pack.config(options.root);
   const ids = new Set(pack.definition.checks.map((c) => c.id));
-  const nonBaselinable = new Set([
-    ...KIT_NON_BASELINABLE_CHECKS,
-    ...pack.definition.nonBaselinableChecks ?? []
-  ]);
+  const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
+  const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
+  const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
   const assertBaselinableEntries = (path, baseline) => {
     const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
     if (forbidden.length > 0) {
-      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands`);
+      const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
+      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
     }
+    for (const [check, entries] of Object.entries(baseline))
+      for (const [key, entry] of Object.entries(entries))
+        if (tooLate(check, entry.expires))
+          throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
   };
-  let adopting = options.adoptBaseline;
+  let adopting = options.adoptBaseline ?? options.readoptBaseline;
   if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
     console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
     adopting = undefined;
@@ -9997,6 +10047,9 @@ async function check2(pack, options, today) {
   if (adopting !== undefined) {
     if (nonBaselinable.has(adopting.check)) {
       throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
+    }
+    if (tooLate(adopting.check, adopting.expires)) {
+      throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
     }
     if (!ids.has(adopting.check)) {
       throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
@@ -10044,17 +10097,24 @@ async function check2(pack, options, today) {
     const path = join5(options.root, config.baseline);
     let baseline;
     if (options.migrateBaseline !== undefined) {
-      baseline = migrateBaseline(path, options.migrateBaseline, today);
+      const countedFiles = new Set(pack.definition.checks.filter((c) => c.legacyRowCountsFile === true).map((c) => c.id));
+      baseline = migrateBaseline(path, options.migrateBaseline, today, errors, countedFiles);
       assertBaselinableEntries(path, baseline);
       writeBaseline(path, baseline);
     } else {
       baseline = preloadedBaseline ?? readBaseline(path);
       assertBaselinableEntries(path, baseline);
       if (adopting !== undefined) {
-        baseline = adopt(errors, baseline, adopting.check, {
-          expires: adopting.expires,
-          issue: adopting.issue
-        }, today);
+        const meta = { expires: adopting.expires, issue: adopting.issue, edition: pack.definition.packageJson.version };
+        if (options.readoptBaseline === undefined)
+          baseline = adopt(errors, baseline, adopting.check, meta, today);
+        else {
+          const before = baseline[adopting.check];
+          baseline = readopt(errors, baseline, adopting.check, meta, today);
+          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires < today).length;
+          const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
+          console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
+        }
         writeBaseline(path, baseline);
       } else if (options.updateBaseline) {
         baseline = ratchet(errors, baseline, ids);
@@ -10171,7 +10231,7 @@ import { join as join10, posix as posix3 } from "path";
 
 // packs/docs/checks/package.json
 var name = "pack-docs";
-var version2 = "12.1.4";
+var version2 = "12.3.0";
 
 // packs/docs/checks/src/config.ts
 var PACK = "docs";
@@ -10189,7 +10249,8 @@ var CONFIG_SCHEMA = strictObject({
   public: boolean2().default(false),
   publicDeny: nonEmptyStrings2().default([]),
   requiredFiles: array(string2().min(1).refine((path) => !path.startsWith("/") && !path.split("/").includes(".."), "must be a path inside the root")).default([]),
-  uiSources: nonEmptyStrings2().default([])
+  uiSources: nonEmptyStrings2().default([]),
+  comments: strictObject({ include: nonEmptyStrings2().min(1), exclude: nonEmptyStrings2().default([]) }).optional()
 });
 function loadConfig(root) {
   const entry = readPackEntry(root, PACK);
@@ -10233,7 +10294,6 @@ function walkFiles(root, include, exclude) {
 
 // tools/kit/src/json-schema-resources.ts
 var ANONYMOUS = "urn:schema";
-var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var escapePointer = (segment) => segment.replaceAll("~", "~0").replaceAll("/", "~1");
 var unescapePointer = (segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~");
 function canonicalJson(value) {
@@ -10459,7 +10519,7 @@ function regex(source, pointer) {
   try {
     return new RegExp(source, "u");
   } catch (error) {
-    throw new Error(`${pointer}: ${error.message}`);
+    throw new Error(`${pointer}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 var pointerTo = (pointer, ...at) => [pointer, ...at.map((part) => String(part).replaceAll("~", "~0").replaceAll("/", "~1"))].join("/");
@@ -10948,7 +11008,7 @@ var pinsCheck = {
     if (existsSync6(join7(workspace.root, PINS_FILE))) {
       let parsed;
       try {
-        parsed = JSON.parse(readFileSync6(join7(workspace.root, PINS_FILE), "utf8"));
+        parsed = readJsonFile(join7(workspace.root, PINS_FILE));
       } catch (error) {
         add(PINS_FILE, `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}`);
         return out;
@@ -11196,14 +11256,15 @@ function takeSchemasFlag(argv) {
   return { argv: rest, dirs };
 }
 var isDirectory = (path) => existsSync8(path) && statSync(path).isDirectory();
+var Identified = looseObject({ $id: string2() });
 function idsIn(dir) {
   if (!isDirectory(dir))
     return [];
   return readdirSync5(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => entry.name).sort().flatMap((name) => {
     const file = join9(dir, name);
     try {
-      const json = JSON.parse(readFileSync8(file, "utf8"));
-      return isRecord2(json) && typeof json["$id"] === "string" ? [[json["$id"], file]] : [];
+      const read = Identified.safeParse(JSON.parse(readFileSync8(file, "utf8")));
+      return read.success ? [[read.data.$id, file]] : [];
     } catch {
       return [];
     }
@@ -11253,9 +11314,14 @@ var ATIP_CONTRACT_VERSION = /^\d+\.\d+(?:\.\d+)?$/;
 var isAtipContract = (path, json) => CLI_CONTRACT.test(path) && isRecord2(json) && !("$schema" in json) && !("schemaVersion" in json) && typeof json["contract"] === "string" && ATIP_CONTRACT.test(json["contract"]) && typeof json["contractVersion"] === "string" && ATIP_CONTRACT_VERSION.test(json["contractVersion"]) && isRecord2(json["tree"]) && isRecord2(json["schemas"]) && (Array.isArray(json["commands"]) || isRecord2(json["operations"]));
 var sidecarOf = (rowsPath) => rowsPath.replace(/\.jsonl$/, ".meta.json");
 var rowsOf = (sidecarPath) => sidecarPath.replace(SIDECAR, ".jsonl");
+var Json = json();
+var AnyJson = custom().superRefine((value, context) => {
+  if (!Json.safeParse(value).success)
+    context.addIssue({ code: "custom", message: "a value that is not JSON (a number out of range)" });
+});
 function parseJson(text) {
   try {
-    return { json: JSON.parse(text), parseError: undefined };
+    return { json: AnyJson.parse(JSON.parse(text)), parseError: undefined };
   } catch (error) {
     return { json: undefined, parseError: error instanceof Error ? error.message : String(error) };
   }
@@ -11298,7 +11364,7 @@ function schemaRef(workspace, file) {
   return resolveSchemaRef(workspace.root, workspace.schemas, file.json["$schema"], file.dir, "`$schema`");
 }
 function readJsonFile(full) {
-  return JSON.parse(readFileSync9(full, "utf8"));
+  return AnyJson.parse(JSON.parse(readFileSync9(full, "utf8")));
 }
 
 // packs/docs/checks/src/render-file.ts
@@ -11430,7 +11496,7 @@ var text = (value) => typeof value === "string" && value !== "" ? value : undefi
 function resolveEvidencePath(path, baseDir) {
   if (baseDir === undefined || baseDir === "" || baseDir === ".")
     return path;
-  if (path.startsWith("/") || path.startsWith("./") || path.startsWith("../") || path.includes(":"))
+  if (path.startsWith("/") || path.startsWith("./") || path.startsWith("../") || path.startsWith("~/") || path.includes(":"))
     return path;
   return posix4.relative(baseDir, path);
 }
@@ -15887,6 +15953,544 @@ import { join as join25 } from "path";
 import { existsSync as existsSync13, readFileSync as readFileSync12 } from "fs";
 import { dirname as dirname3, join as join15, posix as posix5 } from "path";
 
+// packs/docs/checks/src/comments.ts
+var lineEnd = (source, from) => {
+  const at = source.indexOf(`
+`, from);
+  return at === -1 ? source.length : at;
+};
+var sticky = (pattern, source, at) => {
+  pattern.lastIndex = at;
+  return pattern.exec(source)?.[0];
+};
+var after = (source, close, from) => {
+  const at = source.indexOf(close, from);
+  return at === -1 ? source.length : at + close.length;
+};
+function quoted2(source, at) {
+  const quote = source[at];
+  for (let i = at + 1;i < source.length; i++) {
+    if (source[i] === "\\")
+      i++;
+    else if (source[i] === quote)
+      return i + 1;
+    else if (source[i] === `
+`)
+      return i;
+  }
+  return source.length;
+}
+var blockComment = (source, at, out) => {
+  const close = source.indexOf("*/", at + 2);
+  out.push([at + 2, close === -1 ? source.length : close]);
+  return close === -1 ? source.length : close + 2;
+};
+var WORD = /[$_#\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*/uy;
+var NUMBER = /\d[\w.]*/y;
+var JSX_NAME = /[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}.:-]*/uy;
+var BEFORE_EXPRESSION = {
+  await: true,
+  case: true,
+  default: true,
+  delete: true,
+  do: true,
+  else: true,
+  extends: true,
+  in: true,
+  instanceof: true,
+  new: true,
+  of: true,
+  return: true,
+  throw: true,
+  typeof: true,
+  void: true,
+  yield: true
+};
+function ecmaScript(jsx) {
+  return (source, out) => {
+    const size = source.length;
+    const notElements = new Set;
+    const code = (at, braced) => {
+      let depth = 0;
+      let value = false;
+      while (at < size) {
+        const char = source.charAt(at);
+        const next = source[at + 1];
+        if (char === "/" && next === "/") {
+          const end = lineEnd(source, at);
+          out.push([at + 2, end]);
+          at = end;
+        } else if (char === "/" && next === "*")
+          at = blockComment(source, at, out);
+        else if (char === '"' || char === "'") {
+          at = quoted2(source, at);
+          value = true;
+        } else if (char === "`") {
+          at = template(at);
+          value = true;
+        } else if (char === "/") {
+          const end = value ? -1 : regularExpression(at);
+          value = end !== -1;
+          at = end === -1 ? at + 1 : end;
+        } else if (char === "<" && jsx && !value) {
+          const end = element(at);
+          value = end !== -1;
+          at = end === -1 ? at + 1 : end;
+        } else if (char === "}") {
+          if (depth === 0 && braced)
+            return at;
+          depth--;
+          value = false;
+          at++;
+        } else if (/\s/.test(char))
+          at++;
+        else if (char === "+" && next === "+" || char === "-" && next === "-")
+          at += 2;
+        else if (char === "!" && value && next !== "=")
+          at++;
+        else {
+          const word = sticky(WORD, source, at);
+          const taken = word ?? sticky(NUMBER, source, at);
+          if (taken !== undefined) {
+            value = word === undefined || source[at - 1] === "." || !Object.hasOwn(BEFORE_EXPRESSION, word);
+            at += taken.length;
+          } else {
+            if (char === "{")
+              depth++;
+            value = char === ")" || char === "]";
+            at++;
+          }
+        }
+      }
+      return size;
+    };
+    const template = (at) => {
+      for (let i = at + 1;i < size; i++) {
+        if (source[i] === "\\")
+          i++;
+        else if (source[i] === "`")
+          return i + 1;
+        else if (source[i] === "$" && source[i + 1] === "{")
+          i = code(i + 2, true);
+      }
+      return size;
+    };
+    const regularExpression = (at) => {
+      let inClass = false;
+      for (let i = at + 1;i < size && source[i] !== `
+`; i++) {
+        if (source[i] === "\\")
+          i++;
+        else if (source[i] === "[")
+          inClass = true;
+        else if (source[i] === "]")
+          inClass = false;
+        else if (source[i] === "/" && !inClass)
+          return i + 1;
+      }
+      return -1;
+    };
+    const trivia = (at) => {
+      for (;; ) {
+        if (/\s/.test(source[at] ?? ""))
+          at++;
+        else if (source[at] === "/" && source[at + 1] === "/") {
+          const end = lineEnd(source, at);
+          out.push([at + 2, end]);
+          at = end;
+        } else if (source[at] === "/" && source[at + 1] === "*")
+          at = blockComment(source, at, out);
+        else
+          return at;
+      }
+    };
+    const element = (at) => {
+      if (notElements.has(at))
+        return -1;
+      const mark = out.length;
+      const end = openingTag(at + 1);
+      if (end === -1) {
+        out.length = mark;
+        notElements.add(at);
+      }
+      return end;
+    };
+    const openingTag = (at) => {
+      let i = trivia(at);
+      if (source[i] === ">")
+        return children(i + 1, "");
+      const name = sticky(JSX_NAME, source, i);
+      if (name === undefined)
+        return -1;
+      i += name.length;
+      if (!/[\s/>{<]/.test(source[i] ?? "") || /^\s+extends\s+(?!=)/.test(source.slice(i, i + 40)))
+        return -1;
+      for (let depth = source[i] === "<" ? 1 : 0;depth > 0; ) {
+        i++;
+        if (i >= size)
+          return -1;
+        if (source[i] === "<")
+          depth++;
+        else if (source[i] === ">" && source[i - 1] !== "=") {
+          depth--;
+          if (depth === 0)
+            i++;
+        }
+      }
+      for (;; ) {
+        i = trivia(i);
+        if (source[i] === "/" && source[i + 1] === ">")
+          return i + 2;
+        if (source[i] === ">")
+          return children(i + 1, name);
+        if (source[i] === "{") {
+          i = code(i + 1, true) + 1;
+          if (i > size)
+            return -1;
+          continue;
+        }
+        const attribute = sticky(JSX_NAME, source, i);
+        if (attribute === undefined)
+          return -1;
+        i = trivia(i + attribute.length);
+        if (source[i] !== "=")
+          continue;
+        i = trivia(i + 1);
+        const start = source[i];
+        if (start === '"' || start === "'") {
+          const close = source.indexOf(start, i + 1);
+          if (close === -1)
+            return -1;
+          i = close + 1;
+        } else if (start === "{") {
+          i = code(i + 1, true) + 1;
+          if (i > size)
+            return -1;
+        } else {
+          i = start === "<" ? element(i) : -1;
+          if (i === -1)
+            return -1;
+        }
+      }
+    };
+    const children = (at, name) => {
+      for (let i = at;i < size; ) {
+        if (source[i] === "{") {
+          i = code(i + 1, true) + 1;
+        } else if (source[i] === "<") {
+          let close = trivia(i + 1);
+          if (source[close] === "/") {
+            close = trivia(close + 1);
+            const closing = sticky(JSX_NAME, source, close) ?? "";
+            close = trivia(close + closing.length);
+            return closing === name && source[close] === ">" ? close + 1 : -1;
+          }
+          i = element(i);
+          if (i === -1)
+            return -1;
+        } else
+          i++;
+      }
+      return -1;
+    };
+    code(0, false);
+  };
+}
+var RUST_WORD = /[_\p{ID_Start}][\p{ID_Continue}]*/uy;
+var RAW_STRING = /#*"/y;
+var rust = (source, out) => {
+  for (let at = 0;at < source.length; ) {
+    const char = source.charAt(at);
+    const next = source[at + 1];
+    if (char === "/" && next === "/") {
+      const end = lineEnd(source, at);
+      out.push([at + 2, end]);
+      at = end;
+    } else if (char === "/" && next === "*") {
+      let i = at + 2;
+      let depth = 1;
+      for (;i < source.length && depth > 0; i++) {
+        const pair = source.slice(i, i + 2);
+        if (pair === "*/" || pair === "/*") {
+          depth += pair === "/*" ? 1 : -1;
+          i++;
+        }
+      }
+      out.push([at + 2, depth === 0 ? i - 2 : i]);
+      at = i;
+    } else if (char === '"') {
+      let i = at + 1;
+      while (i < source.length && source[i] !== '"')
+        i += source[i] === "\\" ? 2 : 1;
+      at = i + 1;
+    } else if (char === "'") {
+      if (next === "\\")
+        at = after(source, "'", at + 3);
+      else {
+        const width = (source.codePointAt(at + 1) ?? 0) > 65535 ? 2 : 1;
+        at += source[at + 1 + width] === "'" ? width + 2 : 1;
+      }
+    } else {
+      const word = sticky(RUST_WORD, source, at);
+      if (word === undefined) {
+        at++;
+        continue;
+      }
+      at += word.length;
+      const raw = word === "r" || word === "br" || word === "cr" ? sticky(RAW_STRING, source, at) : undefined;
+      if (raw !== undefined)
+        at = after(source, `"${"#".repeat(raw.length - 1)}`, at + raw.length);
+    }
+  }
+};
+var toml = (source, out) => {
+  for (let at = 0;at < source.length; ) {
+    const char = source[at];
+    if (char === "#") {
+      const end = lineEnd(source, at);
+      out.push([at + 1, end]);
+      at = end;
+    } else if (source.startsWith('"""', at) || source.startsWith("'''", at)) {
+      const close = source.slice(at, at + 3);
+      let i = at + 3;
+      while (i < source.length && !source.startsWith(close, i))
+        i += close === '"""' && source[i] === "\\" ? 2 : 1;
+      i += 3;
+      while (source[i] === close[0])
+        i++;
+      at = i;
+    } else if (char === '"')
+      at = quoted2(source, at);
+    else if (char === "'") {
+      const close = source.indexOf("'", at + 1);
+      at = close === -1 ? source.length : close + 1;
+    } else
+      at++;
+  }
+};
+var HELM_COMMENT = /\{\{-?\s*\/\*/y;
+var BLOCK_SCALAR = /[|>][-+0-9]*(?=[ \t\r]*(?:#|\n|$))/y;
+var yaml = (source, out) => {
+  let block;
+  let open;
+  let flow = 0;
+  const closing = (quote, from, end) => {
+    for (let i = from;i < end; i++) {
+      if (quote === '"' && source[i] === "\\")
+        i++;
+      else if (source[i] === quote) {
+        if (quote === "'" && source[i + 1] === "'")
+          i++;
+        else
+          return i + 1;
+      }
+    }
+    return -1;
+  };
+  for (let start = 0;start < source.length; ) {
+    let end = lineEnd(source, start);
+    let at = start;
+    while (source[at] === " ")
+      at++;
+    const indent = at - start;
+    if (block !== undefined) {
+      if (indent > block || source.slice(at, end).trim() === "") {
+        start = end + 1;
+        continue;
+      }
+      block = undefined;
+    }
+    let node = true;
+    let key = indent;
+    let parent = indent - 1;
+    let afterQuote = false;
+    if (open !== undefined) {
+      const close = closing(open, start, end);
+      if (close === -1) {
+        start = end + 1;
+        continue;
+      }
+      open = undefined;
+      node = false;
+      at = close;
+    }
+    while (at < end) {
+      const char = source.charAt(at);
+      const spaceAfter = /\s/.test(source[at + 1] ?? " ");
+      if (sticky(HELM_COMMENT, source, at) !== undefined) {
+        const from = HELM_COMMENT.lastIndex;
+        const close = source.indexOf("*/", from);
+        out.push([from, close === -1 ? source.length : close]);
+        at = close === -1 ? source.length : close + 2;
+        if (at > end)
+          end = lineEnd(source, at);
+      } else if (char === "#" && (at === start || /\s/.test(source.charAt(at - 1)))) {
+        out.push([at + 1, end]);
+        break;
+      } else if (/\s/.test(char))
+        at++;
+      else if (node && (char === '"' || char === "'")) {
+        key = at - start;
+        const close = closing(char, at + 1, end);
+        if (close === -1) {
+          open = char;
+          break;
+        }
+        at = close;
+        node = false;
+        afterQuote = true;
+        continue;
+      } else if (node && (char === "|" || char === ">") && sticky(BLOCK_SCALAR, source, at) !== undefined) {
+        block = parent;
+        at = BLOCK_SCALAR.lastIndex;
+        node = false;
+      } else if (node && (char === "-" || char === "?") && spaceAfter) {
+        parent = at - start;
+        at++;
+      } else if (node && (char === "[" || char === "{")) {
+        flow++;
+        at++;
+      } else if (node && (char === "!" || char === "&")) {
+        while (at < end && !/\s/.test(source.charAt(at)))
+          at++;
+      } else if (char === ":" && (spaceAfter || afterQuote && flow > 0)) {
+        parent = key;
+        node = true;
+        at++;
+      } else if (flow > 0 && (char === "," || char === "]" || char === "}")) {
+        if (char !== ",")
+          flow--;
+        node = char === ",";
+        at++;
+      } else {
+        if (node)
+          key = at - start;
+        node = false;
+        at++;
+      }
+      afterQuote = false;
+    }
+    start = end + 1;
+  }
+};
+var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z_][\w.-]*))/y;
+var shell = (source, out) => {
+  const size = source.length;
+  const arithmetic = (at) => {
+    for (let depth = 0;at < size; at++) {
+      if (source[at] === "(")
+        depth++;
+      else if (source[at] === ")" && --depth === 0)
+        return at + 1;
+    }
+    return size;
+  };
+  const doubleQuoted = (at) => {
+    while (at < size && source[at] !== '"') {
+      if (source[at] === "\\")
+        at += 2;
+      else if (source.startsWith("$((", at))
+        at = arithmetic(at + 1);
+      else if (source.startsWith("$(", at))
+        at = commands(at + 2, true) + 1;
+      else
+        at++;
+    }
+    return at + 1;
+  };
+  const commands = (at, nested) => {
+    let depth = 0;
+    const heredocs = [];
+    while (at < size) {
+      const char = source.charAt(at);
+      if (char === "\\")
+        at += 2;
+      else if (char === "'")
+        at = after(source, "'", at + 1);
+      else if (char === "$" && source[at + 1] === "'") {
+        at += 2;
+        while (at < size && source[at] !== "'")
+          at += source[at] === "\\" ? 2 : 1;
+        at++;
+      } else if (char === '"')
+        at = doubleQuoted(at + 1);
+      else if (char === "#" && (at === 0 || /[\s;&|()<>]/.test(source.charAt(at - 1)))) {
+        const end = lineEnd(source, at);
+        out.push([at + 1, end]);
+        at = end;
+      } else if (source.startsWith("((", at))
+        at = arithmetic(at);
+      else if (source.startsWith("<<<", at))
+        at += 3;
+      else if (sticky(HEREDOC, source, at) !== undefined) {
+        HEREDOC.lastIndex = at;
+        const found = HEREDOC.exec(source);
+        heredocs.push({ end: found[2] ?? found[3] ?? found[4] ?? "", tabs: found[1] === "-" });
+        at = HEREDOC.lastIndex;
+      } else if (char === `
+` && heredocs.length > 0) {
+        at++;
+        for (const heredoc of heredocs.splice(0)) {
+          while (at < size) {
+            const end = lineEnd(source, at);
+            const line = source.slice(at, end);
+            at = end + 1;
+            if ((heredoc.tabs ? line.replace(/^\t+/, "") : line) === heredoc.end)
+              break;
+          }
+        }
+      } else if (char === ")" && depth === 0 && nested)
+        return at;
+      else {
+        if (char === "(")
+          depth++;
+        else if (char === ")")
+          depth--;
+        at++;
+      }
+    }
+    return size;
+  };
+  commands(0, false);
+};
+var SCANNERS = {
+  ts: ecmaScript(false),
+  mts: ecmaScript(false),
+  cts: ecmaScript(false),
+  tsx: ecmaScript(true),
+  js: ecmaScript(true),
+  jsx: ecmaScript(true),
+  mjs: ecmaScript(true),
+  cjs: ecmaScript(true),
+  rs: rust,
+  toml,
+  yaml,
+  yml: yaml,
+  sh: shell,
+  bash: shell,
+  zsh: shell
+};
+var COMMENT_EXTENSIONS = Object.keys(SCANNERS);
+var readsComments = (path) => Object.hasOwn(SCANNERS, path.slice(path.lastIndexOf(".") + 1));
+function commentLines(path, source) {
+  const ranges = [];
+  SCANNERS[path.slice(path.lastIndexOf(".") + 1)]?.(source, ranges);
+  ranges.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let line = 1;
+  let counted = 0;
+  for (const [from, to] of ranges) {
+    for (let at = source.indexOf(`
+`, counted);at !== -1 && at < from; at = source.indexOf(`
+`, at + 1))
+      line++;
+    counted = from;
+    source.slice(from, to).split(`
+`).forEach((text, index) => out.push({ line: line + index, text }));
+  }
+  return out;
+}
+
 // packs/docs/checks/src/markdown.ts
 var OPENING = /^\s*(`{3,}|~{3,})(.*)/;
 function fenceScanner() {
@@ -15976,6 +16580,10 @@ var ID3 = "citations";
 var INLINE = /\]\(\s*<?([^()\s<>#]*\.gen\.md)#([^()\s<>]+)/g;
 var DEFINITION = /^\s{0,3}\[[^\]]+\]:\s*<?([^\s<>#]*\.gen\.md)#([^\s<>]+)/;
 var SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+var IN_COMMENT = /([^\s"'`()[\]{}<>,;|=\u300C\u300D\u300E\u300F\uFF08\uFF09\u3001\u3002\uFF0C\u00B7\u2018\u2019\u201C\u201D]*\.md)(?:#([^\s"'`()[\]{}<>,;|\u300C\u300D\u300E\u300F\uFF08\uFF09\u3001\u3002\uFF0C\u00B7\u2026\u2014\u2013\u2018\u2019\u201C\u201D]*)|:(\d+)|(?![A-Za-z0-9_#/-]|\.[A-Za-z0-9]))/gu;
+var CHAPTER = /\/\d\d-[^/]*$/;
+var ADDRESS = /\b[a-z][a-z0-9+.-]*:\/\/\S*/gi;
+var NOT_OURS = ["node_modules", ".git", "dist"];
 var decode2 = (text) => {
   try {
     return decodeURIComponent(text);
@@ -15983,47 +16591,149 @@ var decode2 = (text) => {
     return text;
   }
 };
-var citationsCheck = {
-  info: { id: ID3, rules: ["DATA-8"], summary: "\uC11C\uC220\uC758 `<\uC885\uB958>.gen.md#<\uC575\uCEE4>` \uB9C1\uD06C\uAC00 \uC5C6\uB294 \uD30C\uC77C\uC774\uB098 \uC5C6\uB294 \uC575\uCEE4\uB97C \uAC00\uB9AC\uD0B4 (DATA-8)" },
-  run: (workspace) => {
-    const out = [];
-    const anchors = new Map;
-    const textOf = (path) => {
-      if (!anchors.has(path))
-        anchors.set(path, existsSync13(join15(workspace.root, path)) ? readFileSync12(join15(workspace.root, path), "utf8") : undefined);
-      return anchors.get(path);
-    };
-    for (const path of workspace.prose) {
-      const inFence = fenceScanner();
-      readFileSync12(join15(workspace.root, path), "utf8").split(`
+var proseViolations = (workspace, textOf) => {
+  const out = [];
+  for (const path of workspace.prose) {
+    const inFence = fenceScanner();
+    readFileSync12(join15(workspace.root, path), "utf8").split(`
 `).forEach((raw, index) => {
-        if (inFence(raw))
-          return;
-        const line = withoutCodeSpans(raw);
-        const found = [...line.matchAll(INLINE)].map((m) => [m[1] ?? "", m[2] ?? ""]);
-        const definition = DEFINITION.exec(line);
-        if (definition !== null)
-          found.push([definition[1] ?? "", definition[2] ?? ""]);
-        for (const [rawTarget, rawAnchor] of found) {
-          if (SCHEME.test(rawTarget))
-            continue;
-          const target = decode2(rawTarget);
-          const anchor = decode2(rawAnchor);
-          const resolved = target.startsWith("/") ? posix5.normalize(target.slice(1)) : posix5.normalize(posix5.join(dirname3(path), target));
-          const at = { check: ID3, path, line: index + 1 };
-          if (resolved.startsWith("../"))
-            out.push({ ...at, message: `${rawTarget}#${rawAnchor}: \uC800\uC7A5\uC18C \uBC16\uC758 \uD30C\uC77C\uC744 \uC778\uC6A9\uD55C\uB2E4` });
-          else {
-            const text = textOf(resolved);
-            if (text === undefined)
-              out.push({ ...at, message: `${rawTarget}#${rawAnchor}: ${resolved}\uAC00 \uC5C6\uB2E4` });
-            else if (!text.includes(`id="${anchor}"`))
-              out.push({ ...at, message: `${rawTarget}#${rawAnchor}: ${resolved}\uC5D0 \uC575\uCEE4 ${anchor}\uAC00 \uC5C6\uB2E4` });
-          }
+      if (inFence(raw))
+        return;
+      const line = withoutCodeSpans(raw);
+      const found = [...line.matchAll(INLINE)].map((m) => [m[1] ?? "", m[2] ?? ""]);
+      const definition = DEFINITION.exec(line);
+      if (definition !== null)
+        found.push([definition[1] ?? "", definition[2] ?? ""]);
+      for (const [rawTarget, rawAnchor] of found) {
+        if (SCHEME.test(rawTarget))
+          continue;
+        const target = decode2(rawTarget);
+        const anchor = decode2(rawAnchor);
+        const resolved = target.startsWith("/") ? posix5.normalize(target.slice(1)) : posix5.normalize(posix5.join(dirname3(path), target));
+        const at = { check: ID3, path, line: index + 1 };
+        if (resolved.startsWith("../"))
+          out.push({ ...at, message: `${rawTarget}#${rawAnchor}: \uC800\uC7A5\uC18C \uBC16\uC758 \uD30C\uC77C\uC744 \uC778\uC6A9\uD55C\uB2E4` });
+        else {
+          const text = textOf(resolved);
+          if (text === undefined)
+            out.push({ ...at, message: `${rawTarget}#${rawAnchor}: ${resolved}\uAC00 \uC5C6\uB2E4` });
+          else if (!text.includes(`id="${anchor}"`))
+            out.push({ ...at, message: `${rawTarget}#${rawAnchor}: ${resolved}\uC5D0 \uC575\uCEE4 ${anchor}\uAC00 \uC5C6\uB2E4` });
         }
-      });
+      }
+    });
+  }
+  return out;
+};
+function commentSources(workspace) {
+  const { comments, exclude } = workspace.config;
+  if (comments === undefined)
+    return [];
+  const sources = walkFiles(workspace.root, comments.include, [...NOT_OURS, ...exclude, ...comments.exclude]);
+  const unread = sources.find((path) => !readsComments(path));
+  if (unread !== undefined)
+    throw new Unavailable("CONFIG_INVALID", `packs.docs.config.comments.include: ${unread}\uC758 \uC8FC\uC11D\uC740 \uC77D\uC9C0 \uBABB\uD55C\uB2E4. \uC77D\uB294 \uD655\uC7A5\uC790(${COMMENT_EXTENSIONS.join(", ")})\uB9CC glob\uC5D0 \uC801\uAC70\uB098 \`comments.exclude\`\uB85C \uBE80\uB2E4`);
+  return sources;
+}
+function resolver3(root) {
+  let named;
+  const documentsNamed = (name) => {
+    if (named === undefined) {
+      named = new Map;
+      for (const path of walkFiles(root, ["**/*.md"], NOT_OURS)) {
+        const base = posix5.basename(path);
+        const same = named.get(base);
+        if (same === undefined)
+          named.set(base, [path]);
+        else
+          same.push(path);
+      }
     }
-    return out;
+    return named.get(name) ?? [];
+  };
+  return (source, target) => {
+    if (!target.includes("/")) {
+      const found = documentsNamed(target);
+      return found.length === 0 ? undefined : found;
+    }
+    const absolute = target.startsWith("/");
+    const beside = posix5.normalize(absolute ? target.slice(1) : posix5.join(dirname3(source), target));
+    const fromRoot = posix5.normalize(absolute ? target.slice(1) : target);
+    const direct = [...new Set([fromRoot, beside])].filter((path) => !path.startsWith("../") && isFile(join15(root, path)));
+    if (direct.length > 0)
+      return direct;
+    if (absolute || beside.startsWith("../"))
+      return;
+    return documentsNamed(posix5.basename(fromRoot)).filter((path) => `/${path}`.endsWith(`/${fromRoot}`));
+  };
+}
+var holds = (text, anchor) => text.includes(`id="${anchor}"`) || text.includes(`{#${anchor}}`) || text.includes(`{#${anchor} `);
+var which = (target, documents) => documents.length <= 3 ? documents.join(", ") : `${posix5.basename(target)}(\uAC19\uC740 \uC774\uB984\uC758 \uBB38\uC11C ${documents.length}\uAC1C)`;
+function commentViolations(workspace, textOf) {
+  const out = [];
+  const documentsOf = resolver3(workspace.root);
+  for (const path of commentSources(workspace)) {
+    const source = readFileSync12(join15(workspace.root, path), "utf8");
+    if (!source.includes(".md"))
+      continue;
+    for (const { line, text } of commentLines(path, source)) {
+      if (!text.includes(".md"))
+        continue;
+      const said = text.replace(ADDRESS, " ");
+      for (const match of said.matchAll(IN_COMMENT)) {
+        const [, written = "", rawAnchor, number] = match;
+        if (/[>}\])]/.test(said[match.index - 1] ?? ""))
+          continue;
+        const rawTarget = written.replace(/^\*+(?![*/])/, "");
+        if (/[:*$\u2026\\]|^~/.test(rawTarget) || posix5.basename(rawTarget) === ".md")
+          continue;
+        const mention = rawAnchor === undefined && number === undefined;
+        if (mention && !CHAPTER.test(rawTarget))
+          continue;
+        const documents = documentsOf(path, decode2(rawTarget));
+        if (documents === undefined)
+          continue;
+        const at = { check: ID3, path, line };
+        const missing = `${rawTarget}\uB77C\uB294 \uBB38\uC11C\uAC00 \uC5C6\uB2E4`;
+        if (number !== undefined) {
+          const cited = `${rawTarget}:${number}`;
+          out.push({ ...at, message: documents.length === 0 ? `${cited}: ${missing}` : `${cited}: ${which(rawTarget, documents)}\uB97C \uC904 \uBC88\uD638\uB85C \uC778\uC6A9\uD55C\uB2E4(\uC904\uC740 \uC62E\uACA8 \uAC04\uB2E4). \`#<\uC575\uCEE4>\`\uB85C \uC778\uC6A9\uD55C\uB2E4` });
+          continue;
+        }
+        if (mention) {
+          if (documents.length === 0)
+            out.push({ ...at, message: `${rawTarget}: ${missing}` });
+          continue;
+        }
+        const cited = (rawAnchor ?? "").replace(/[.:!?*~\\/]+$/, "");
+        if (cited === "" || cited.includes("$"))
+          continue;
+        const anchor = decode2(cited);
+        const bare = anchor.replace(/(?<=[A-Za-z0-9])[\uAC00-\uD7A3]+$/, "");
+        const citation = `${rawTarget}#${cited}`;
+        if (documents.length === 0)
+          out.push({ ...at, message: `${citation}: ${missing}` });
+        else if (!documents.some((document) => holds(textOf(document) ?? "", anchor) || holds(textOf(document) ?? "", bare)))
+          out.push({ ...at, message: `${citation}: ${which(rawTarget, documents)}\uC5D0 \uC575\uCEE4 ${anchor}\uAC00 \uC5C6\uB2E4` });
+      }
+    }
+  }
+  return out;
+}
+var citationsCheck = {
+  info: {
+    id: ID3,
+    rules: ["DATA-8"],
+    summary: "\uC11C\uC220\uC758 `<\uC885\uB958>.gen.md#<\uC575\uCEE4>` \uB9C1\uD06C\uC640 `comments`\uC5D0 \uC801\uC740 \uC18C\uC2A4\uC758 \uC8FC\uC11D \uC778\uC6A9\uC774 \uC5C6\uB294 \uBB38\uC11C\xB7\uC575\uCEE4\uB97C \uAC00\uB9AC\uD0A4\uAC70\uB098 \uBB38\uC11C\uB97C \uC904 \uBC88\uD638\uB85C \uC778\uC6A9\uD568 (DATA-8)"
+  },
+  run: (workspace) => {
+    const texts = new Map;
+    const textOf = (path) => {
+      if (!texts.has(path))
+        texts.set(path, existsSync13(join15(workspace.root, path)) ? readFileSync12(join15(workspace.root, path), "utf8") : undefined);
+      return texts.get(path);
+    };
+    return [...proseViolations(workspace, textOf), ...commentViolations(workspace, textOf)];
   }
 };
 
@@ -17594,7 +18304,7 @@ function checkRows(workspace, rows, validatorFor, add) {
     const problems = [];
     let row;
     try {
-      row = JSON.parse(text);
+      row = AnyJson.parse(JSON.parse(text));
     } catch (error) {
       problems.push(`JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}`);
     }

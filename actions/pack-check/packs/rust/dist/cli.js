@@ -3626,6 +3626,10 @@ function _isoDuration(Class, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
+function _number(Class, params) {
+  return new Class(snapshotChecks({ type: "number", checks: [], ...normalizeParams(params) }));
+}
+// @__NO_SIDE_EFFECTS__
 function _int(Class, params) {
   return new Class({
     type: "number",
@@ -5442,6 +5446,9 @@ var ZodNumber = /* @__PURE__ */ $constructor("ZodNumber", (inst, def) => {
     return this;
   }
 }));
+function number2(params) {
+  return _number(ZodNumber, params);
+}
 var ZodNumberFormat = /* @__PURE__ */ $constructor("ZodNumberFormat", (inst, def) => {
   $ZodNumberFormat.init(inst, def);
   ZodNumber.init(inst, def);
@@ -5562,6 +5569,14 @@ function strictObject(shape, params) {
     type: "object",
     shape,
     catchall: never(),
+    ...normalizeParams(params)
+  });
+}
+function looseObject(shape, params) {
+  return new ZodObject({
+    type: "object",
+    shape,
+    catchall: unknown(),
     ...normalizeParams(params)
   });
 }
@@ -5869,6 +5884,9 @@ class Unavailable extends Error {
   }
 }
 
+// tools/kit/src/is-record.ts
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
 // tools/kit/src/stack-waiver.ts
 var WAIVER_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 var WAIVER_ISSUE_REF = /^(?:https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/[1-9]\d*|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*|#[1-9]\d*)$/;
@@ -5919,7 +5937,7 @@ function matchWaiverPackage(pattern, pkg) {
   return trimmed.endsWith("*") ? pkg.startsWith(trimmed.slice(0, -1)) : trimmed === pkg;
 }
 function validateWaiverRecord(waiver, today, subjectPkg) {
-  if (!waiver || typeof waiver !== "object" || Array.isArray(waiver)) {
+  if (!isRecord(waiver)) {
     return "waiver entry must be an object { package, scope?, reason, issue, expires, observed, rawFailures }";
   }
   const record = waiver;
@@ -5986,12 +6004,13 @@ function validateWaiverRecord(waiver, today, subjectPkg) {
 var BaselineEntrySchema = strictObject({
   count: int().min(1),
   expires: date2("must be a valid YYYY-MM-DD calendar date"),
-  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL")
+  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
+  edition: string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional()
 });
 var BaselineSchema = record(string2(), record(string2(), BaselineEntrySchema));
-function parseBaselineJson(path, code) {
+function parseBaselineJson(path, code, schema) {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return schema.safeParse(JSON.parse(readFileSync(path, "utf8")));
   } catch (error) {
     throw new Unavailable(code, `${path} is not JSON: ${String(error)}`);
   }
@@ -5999,7 +6018,7 @@ function parseBaselineJson(path, code) {
 function readBaseline(path) {
   if (!existsSync(path))
     return {};
-  const result = BaselineSchema.safeParse(parseBaselineJson(path, "BASELINE_INVALID"));
+  const result = parseBaselineJson(path, "BASELINE_INVALID", BaselineSchema);
   if (!result.success) {
     const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
     throw new Unavailable("BASELINE_INVALID", `${path}: ${why}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline --expires YYYY-MM-DD --issue <ref>)`);
@@ -6070,7 +6089,7 @@ function ratchet(violations, baseline, checks) {
     check,
     checks.has(check) ? Object.fromEntries(Object.entries(entries).flatMap(([key, entry]) => {
       const count = current.get(check)?.get(key) ?? 0;
-      return count === 0 ? [] : [[key, { count: Math.min(entry.count, count), expires: entry.expires, issue: entry.issue }]];
+      return count === 0 ? [] : [[key, { ...entry, count: Math.min(entry.count, count) }]];
     })) : entries
   ]));
 }
@@ -6083,11 +6102,11 @@ function validateAdoptMeta(meta, today) {
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
 }
-function migrateBaseline(path, meta, today = isoToday()) {
+function migrateBaseline(path, meta, today = isoToday(), violations = [], countedFiles = new Set) {
   validateAdoptMeta(meta, today);
   if (!existsSync(path))
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} does not exist: nothing to migrate`);
-  const result = LegacyBaselineSchema.safeParse(parseBaselineJson(path, "BASELINE_MIGRATE_INVALID"));
+  const result = parseBaselineJson(path, "BASELINE_MIGRATE_INVALID", LegacyBaselineSchema);
   if (!result.success) {
     const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${why}): already migrated or malformed`);
@@ -6095,20 +6114,52 @@ function migrateBaseline(path, meta, today = isoToday()) {
   const hasEntries = Object.values(result.data).some((entries) => Object.keys(entries).length > 0);
   if (!hasEntries)
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} has no legacy entries to migrate`);
+  const sizes = counts(violations.filter((violation) => violation.metric !== undefined));
+  const migrated = (check, key, count) => {
+    const size = sizes.get(check)?.get(key);
+    if (size === undefined)
+      return count;
+    return count === 1 && countedFiles.has(check) ? size : Math.min(count, size);
+  };
   return Object.fromEntries(Object.entries(result.data).map(([check, entries]) => [
     check,
-    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count, expires: meta.expires, issue: meta.issue }]))
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [
+      key,
+      { count: migrated(check, key, count), expires: meta.expires, issue: meta.issue }
+    ]))
   ]));
 }
+var major = (version) => Number(version.slice(0, version.indexOf(".")));
+var sameMajor = (entries, edition) => Object.values(entries).find((entry) => entry.edition !== undefined && major(entry.edition) >= major(edition));
+var found = (violations, check, meta) => Object.fromEntries([...counts(violations).get(check) ?? []].map(([key, count]) => [
+  key,
+  { count, expires: meta.expires, issue: meta.issue, ...meta.edition === undefined ? {} : { edition: meta.edition } }
+]));
 function adopt(violations, baseline, check, meta, today = isoToday()) {
-  if (baseline[check] !== undefined)
-    throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)`);
-  validateAdoptMeta(meta, today);
-  const adopted = new Map;
-  for (const [key, count] of counts(violations).get(check) ?? new Map) {
-    adopted.set(key, { count, expires: meta.expires, issue: meta.issue });
+  const entries = baseline[check];
+  if (entries !== undefined && Object.keys(entries).length > 0) {
+    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} --expires YYYY-MM-DD --issue <ref>` : "";
+    throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)${again}`);
   }
-  return { ...baseline, [check]: Object.fromEntries(adopted) };
+  validateAdoptMeta(meta, today);
+  return { ...baseline, [check]: found(violations, check, meta) };
+}
+function readopt(violations, baseline, check, meta, today = isoToday()) {
+  const entries = baseline[check] ?? {};
+  if (Object.keys(entries).length === 0)
+    throw new Unavailable("BASELINE_CONFLICT", `the baseline has no entry of ${check}: use --adopt-baseline`);
+  const held = sameMajor(entries, meta.edition);
+  if (held !== undefined)
+    throw new Unavailable("BASELINE_CONFLICT", `${check} was adopted with ${held.edition} and this is ${meta.edition}: --readopt-baseline needs a higher major, until then it only goes down (--update-baseline)`);
+  validateAdoptMeta(meta, today);
+  const filled = Object.entries(found(violations, check, meta)).map(([key, entry]) => {
+    const old = entries[key];
+    if (old === undefined)
+      return [key, entry];
+    const expires = old.expires < entry.expires ? old.expires : entry.expires;
+    return [key, { ...entry, expires, issue: entry.count > old.count ? entry.issue : old.issue }];
+  });
+  return { ...baseline, [check]: Object.fromEntries(filled) };
 }
 // tools/kit/src/declaration.ts
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
@@ -6742,7 +6793,7 @@ var SUMMARIES = {
 };
 var stdCheckInfo = (id, rules) => ({ id, rules, summary: SUMMARIES[id] });
 var SHA = /^[0-9a-f]{40}$/;
-var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var codeLines = (script) => script.split(`
 `).filter((line) => !line.trim().startsWith("#"));
 var commandPattern = (command) => new RegExp(`(^|[^\\w-])${command.trim().split(/\s+/).map(escape).join("\\s+")}(?![\\w-])`);
@@ -6761,9 +6812,9 @@ function ciWorkflow(root, input) {
     } catch (error) {
       throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
     }
-    const jobs = isRecord(parsed) && isRecord(parsed["jobs"]) ? parsed["jobs"] : {};
+    const jobs = isRecord2(parsed) && isRecord2(parsed["jobs"]) ? parsed["jobs"] : {};
     for (const [name, job] of Object.entries(jobs)) {
-      if (!isRecord(job))
+      if (!isRecord2(job))
         continue;
       const at = lineMatching(text, new RegExp(`^\\s+["']?${escape(name)}["']?\\s*:`));
       const uses = job["uses"];
@@ -6781,7 +6832,7 @@ function ciWorkflow(root, input) {
       const steps = Array.isArray(job["steps"]) ? job["steps"] : [];
       const copied = new Set;
       for (const step of steps) {
-        const run = isRecord(step) ? step["run"] : undefined;
+        const run = isRecord2(step) ? step["run"] : undefined;
         if (typeof run !== "string")
           continue;
         for (const line of codeLines(run))
@@ -6816,7 +6867,7 @@ function renovatePreset(root, config) {
   } catch (error) {
     throw new Unavailable("JSON_INVALID", `${path} is not JSON: ${String(error)}`);
   }
-  const extendsList = isRecord(parsed) && Array.isArray(parsed["extends"]) ? parsed["extends"] : [];
+  const extendsList = isRecord2(parsed) && Array.isArray(parsed["extends"]) ? parsed["extends"] : [];
   const has = extendsList.some((entry) => typeof entry === "string" && (entry === RENOVATE_PRESET || entry.startsWith(`${RENOVATE_PRESET}#`)));
   return has ? [] : [{ check, path, line: lineMatching(text, /"?extends"?\s*:/), message: `extends does not contain ${RENOVATE_PRESET}: add it to \`extends\`` }];
 }
@@ -7158,7 +7209,7 @@ function walkFirstPartyFiles(root, predicate, exclude = []) {
   visit(root);
   return out.sort(compareCodePoints);
 }
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function collectManifestDeps(root, exclude = []) {
@@ -7179,11 +7230,11 @@ function collectManifestDeps(root, exclude = []) {
     } catch {
       continue;
     }
-    if (!isRecord2(parsed))
+    if (!isRecord3(parsed))
       continue;
     for (const section of sections) {
       const table = parsed[section];
-      if (!isRecord2(table))
+      if (!isRecord3(table))
         continue;
       for (const [name, spec] of Object.entries(table)) {
         if (typeof spec === "string")
@@ -7191,7 +7242,7 @@ function collectManifestDeps(root, exclude = []) {
       }
     }
     const pushCatalog = (table, label) => {
-      if (!isRecord2(table))
+      if (!isRecord3(table))
         return;
       for (const [name, spec] of Object.entries(table)) {
         if (typeof spec === "string")
@@ -7199,13 +7250,13 @@ function collectManifestDeps(root, exclude = []) {
       }
     };
     pushCatalog(parsed["catalog"], "catalog");
-    if (isRecord2(parsed["catalogs"])) {
+    if (isRecord3(parsed["catalogs"])) {
       for (const [group, table] of Object.entries(parsed["catalogs"]))
         pushCatalog(table, `catalogs.${group}`);
     }
-    if (isRecord2(parsed["workspaces"])) {
+    if (isRecord3(parsed["workspaces"])) {
       pushCatalog(parsed["workspaces"]["catalog"], "workspaces.catalog");
-      if (isRecord2(parsed["workspaces"]["catalogs"])) {
+      if (isRecord3(parsed["workspaces"]["catalogs"])) {
         for (const [group, table] of Object.entries(parsed["workspaces"]["catalogs"]))
           pushCatalog(table, `workspaces.catalogs.${group}`);
       }
@@ -7412,18 +7463,18 @@ function scanRustBannedCrates(root, exclude, policy, session) {
     } catch {
       continue;
     }
-    if (!isRecord2(data))
+    if (!isRecord3(data))
       continue;
     const depTables = [
       ["dependencies", data["dependencies"]],
       ["dev-dependencies", data["dev-dependencies"]],
       ["build-dependencies", data["build-dependencies"]]
     ];
-    if (isRecord2(data["workspace"])) {
+    if (isRecord3(data["workspace"])) {
       depTables.push(["workspace.dependencies", data["workspace"]["dependencies"]]);
     }
     for (const [section, table] of depTables) {
-      if (!isRecord2(table))
+      if (!isRecord3(table))
         continue;
       for (const crateName of Object.keys(table)) {
         const rule = byName.get(crateName);
@@ -7493,7 +7544,7 @@ function isCatchAllExcludeGlob(pattern) {
   return normalized in CATCH_ALL_EXCLUDES;
 }
 function asPlainObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
+  return isRecord(value) ? value : undefined;
 }
 function deepEqual(a, b) {
   if (Object.is(a, b))
@@ -8010,7 +8061,7 @@ function skillDir(packageRoot, skill) {
     throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
   return found;
 }
-var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
+var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--readopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (command !== "check" && command !== "seed" && command !== "guide")
@@ -8019,6 +8070,7 @@ function parseArgs(argv) {
   let json = false;
   let updateBaseline = false;
   let adoptCheck;
+  let readoptCheck;
   let migrate = false;
   let expires;
   let issue;
@@ -8040,6 +8092,8 @@ function parseArgs(argv) {
       updateBaseline = true;
     else if (arg === "--adopt-baseline" && command === "check")
       adoptCheck = value();
+    else if (arg === "--readopt-baseline" && command === "check")
+      readoptCheck = value();
     else if (arg === "--migrate-baseline" && command === "check")
       migrate = true;
     else if (arg === "--expires" && command === "check")
@@ -8053,24 +8107,27 @@ function parseArgs(argv) {
     else
       throw new Unavailable("USAGE", `${arg} is not an option of ${command}. ${USAGE}`);
   }
-  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(migrate);
+  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
   if (modeCount > 1)
-    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, and --migrate-baseline are mutually exclusive");
-  if (adoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
-    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK or --migrate-baseline");
-  let adoptBaseline;
-  if (adoptCheck !== undefined) {
+    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
+  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
+    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
+  const adoption = (flag, check) => {
+    if (check === undefined)
+      return;
     if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", "--adopt-baseline requires --expires YYYY-MM-DD and --issue <ref>");
-    adoptBaseline = { check: adoptCheck, expires, issue };
-  }
+      throw new Unavailable("USAGE", `${flag} requires --expires YYYY-MM-DD and --issue <ref>`);
+    return { check, expires, issue };
+  };
+  const adoptBaseline = adoption("--adopt-baseline", adoptCheck);
+  const readoptBaseline = adoption("--readopt-baseline", readoptCheck);
   let migrateBaselineOption;
   if (migrate) {
     if (expires === undefined || issue === undefined)
       throw new Unavailable("USAGE", "--migrate-baseline requires --expires YYYY-MM-DD and --issue <ref>");
     migrateBaselineOption = { expires, issue };
   }
-  return { command, root, json, updateBaseline, adoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
+  return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
 }
 function expandCommand(command) {
   const self = [process.execPath, process.argv[1] ?? ""];
@@ -8174,20 +8231,28 @@ function emitCheckOutput(pack, options, config, params) {
   }
   return ok ? 0 : 1;
 }
+var sizeOf = (entries = {}) => {
+  const rows = Object.values(entries);
+  return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
+};
 async function check(pack, options, today) {
   const { config, decisions } = pack.config(options.root);
   const ids = new Set(pack.definition.checks.map((c) => c.id));
-  const nonBaselinable = new Set([
-    ...KIT_NON_BASELINABLE_CHECKS,
-    ...pack.definition.nonBaselinableChecks ?? []
-  ]);
+  const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
+  const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
+  const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
   const assertBaselinableEntries = (path, baseline) => {
     const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
     if (forbidden.length > 0) {
-      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands`);
+      const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
+      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
     }
+    for (const [check, entries] of Object.entries(baseline))
+      for (const [key, entry] of Object.entries(entries))
+        if (tooLate(check, entry.expires))
+          throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
   };
-  let adopting = options.adoptBaseline;
+  let adopting = options.adoptBaseline ?? options.readoptBaseline;
   if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
     console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
     adopting = undefined;
@@ -8198,6 +8263,9 @@ async function check(pack, options, today) {
   if (adopting !== undefined) {
     if (nonBaselinable.has(adopting.check)) {
       throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
+    }
+    if (tooLate(adopting.check, adopting.expires)) {
+      throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
     }
     if (!ids.has(adopting.check)) {
       throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
@@ -8245,17 +8313,24 @@ async function check(pack, options, today) {
     const path = join7(options.root, config.baseline);
     let baseline;
     if (options.migrateBaseline !== undefined) {
-      baseline = migrateBaseline(path, options.migrateBaseline, today);
+      const countedFiles = new Set(pack.definition.checks.filter((c) => c.legacyRowCountsFile === true).map((c) => c.id));
+      baseline = migrateBaseline(path, options.migrateBaseline, today, errors, countedFiles);
       assertBaselinableEntries(path, baseline);
       writeBaseline(path, baseline);
     } else {
       baseline = preloadedBaseline ?? readBaseline(path);
       assertBaselinableEntries(path, baseline);
       if (adopting !== undefined) {
-        baseline = adopt(errors, baseline, adopting.check, {
-          expires: adopting.expires,
-          issue: adopting.issue
-        }, today);
+        const meta = { expires: adopting.expires, issue: adopting.issue, edition: pack.definition.packageJson.version };
+        if (options.readoptBaseline === undefined)
+          baseline = adopt(errors, baseline, adopting.check, meta, today);
+        else {
+          const before = baseline[adopting.check];
+          baseline = readopt(errors, baseline, adopting.check, meta, today);
+          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires < today).length;
+          const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
+          console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
+        }
         writeBaseline(path, baseline);
       } else if (options.updateBaseline) {
         baseline = ratchet(errors, baseline, ids);
@@ -8410,7 +8485,7 @@ import { dirname as dirname3, join as join11 } from "path";
 
 // packs/rust/checks/package.json
 var name = "pack-rust";
-var version2 = "8.1.7";
+var version2 = "8.2.0";
 
 // packs/rust/checks/src/config.ts
 var DEFAULT_MAX_FILE_LINES = 1500;
@@ -8450,7 +8525,8 @@ var CONFIG_SCHEMA = strictObject({
 });
 
 // packs/rust/checks/src/rules/code.ts
-var isMatch = (value) => typeof value === "object" && value !== null && typeof Reflect.get(value, "file") === "string" && typeof Reflect.get(value, "text") === "string";
+var Position = looseObject({ line: number2() });
+var Matches = array(looseObject({ file: string2(), text: string2(), range: looseObject({ start: Position, end: Position }) }));
 function scan(context, rule, paths) {
   if (paths.length === 0)
     return [];
@@ -8464,12 +8540,12 @@ function scan(context, rule, paths) {
 `)[0] ?? ""}`);
   let parsed;
   try {
-    parsed = JSON.parse(result.stdout.toString());
+    parsed = Matches.parse(JSON.parse(result.stdout.toString()));
   } catch {
     throw new Unavailable("TOOL_UNAVAILABLE", `ast-grep printed no JSON: ${result.stderr.toString().trim().split(`
 `)[0] ?? ""}`);
   }
-  return Array.isArray(parsed) ? parsed.filter(isMatch).map((m) => ({ ...m, file: m.file.split("\\").join("/") })) : [];
+  return parsed.map((m) => ({ ...m, file: m.file.split("\\").join("/") }));
 }
 var CFG_TEST_ATTR_REGEX = "cfg\\s*\\(\\s*(?:test\\b|all\\s*\\(\\s*(?:(?:[^(),]|\\([^()]*\\))*,\\s*)*test\\b)";
 var NOT_IN_TESTS = `
@@ -8535,7 +8611,7 @@ function markPrecedingAttributes(lines, startLine, covered) {
   }
 }
 var maxFileLines = {
-  info: { id: "max-file-lines", rules: ["ARCH-2"], summary: "\uBE44\uD14C\uC2A4\uD2B8\xB7\uBE44\uC0DD\uC131 Rust \uC18C\uC2A4 \uD30C\uC77C\uC774 \uC124\uC815\uB41C \uC904 \uC218 \uC0C1\uD55C(\uAE30\uBCF8 1500\uC904)\uC744 \uB118\uAE40" },
+  info: { id: "max-file-lines", legacyRowCountsFile: true, rules: ["ARCH-2"], summary: "\uBE44\uD14C\uC2A4\uD2B8\xB7\uBE44\uC0DD\uC131 Rust \uC18C\uC2A4 \uD30C\uC77C\uC774 \uC124\uC815\uB41C \uC904 \uC218 \uC0C1\uD55C(\uAE30\uBCF8 1500\uC904)\uC744 \uB118\uAE40" },
   run: (context) => {
     const candidates = [];
     for (const path of context.sources) {
@@ -8639,13 +8715,11 @@ var osCodeInPlatformModule = {
   }
 };
 var isDiagnostic = (value) => typeof value === "object" && value !== null && typeof Reflect.get(value, "level") === "string" && typeof Reflect.get(value, "message") === "string" && Array.isArray(Reflect.get(value, "spans"));
+var CompilerMessage = looseObject({ reason: literal("compiler-message"), message: unknown().optional() });
 var diagnosticOf = (line) => {
   try {
-    const parsed = JSON.parse(line);
-    if (typeof parsed !== "object" || parsed === null || Reflect.get(parsed, "reason") !== "compiler-message")
-      return;
-    const message = Reflect.get(parsed, "message");
-    return isDiagnostic(message) ? message : undefined;
+    const read = CompilerMessage.safeParse(JSON.parse(line));
+    return read.success && isDiagnostic(read.data.message) ? read.data.message : undefined;
   } catch {
     return;
   }
@@ -8919,18 +8993,18 @@ var toolchainPinned = {
 import { posix as posix2 } from "path";
 var isDependency = (value) => typeof value === "object" && value !== null && typeof Reflect.get(value, "name") === "string" && (Reflect.get(value, "kind") === null || typeof Reflect.get(value, "kind") === "string");
 var isPackage = (value) => typeof value === "object" && value !== null && typeof Reflect.get(value, "name") === "string" && typeof Reflect.get(value, "manifest_path") === "string" && Array.isArray(Reflect.get(value, "dependencies")) && Reflect.get(value, "dependencies").every(isDependency);
+var CargoMetadata = looseObject({ workspace_root: string2(), packages: array(unknown()) });
 function parseMetadata(text) {
-  let parsed;
+  let read;
   try {
-    parsed = JSON.parse(text);
+    read = CargoMetadata.safeParse(JSON.parse(text));
   } catch {
     throw new Unavailable("TOOL_UNAVAILABLE", "cargo metadata printed no JSON");
   }
-  const root = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "workspace_root") : undefined;
-  const packages = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "packages") : undefined;
-  if (typeof root !== "string" || !Array.isArray(packages) || !packages.every(isPackage))
+  const packages = read.data?.packages;
+  if (!read.success || !packages?.every(isPackage))
     throw new Unavailable("TOOL_UNAVAILABLE", "cargo metadata printed JSON without workspace_root and packages");
-  return { workspace_root: root, packages };
+  return { workspace_root: read.data.workspace_root, packages };
 }
 function cargoMetadata(root) {
   let result;

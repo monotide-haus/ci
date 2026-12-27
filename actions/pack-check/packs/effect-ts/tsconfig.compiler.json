@@ -1,0 +1,22 @@
+{
+  // Strict compiler flag set of the Effect TypeScript repos without `@effect/language-service` plugins (ENF-13).
+  // Use `"extends": "pack-effect-ts/tsconfig.base.json"` for the default repo-wide Effect gate, or extend
+  // this file and declare a scoped `@effect/language-service` plugin block when ratcheting a subset of workspace packages
+  // (because `@effect/tsgo` merges `diagnosticSeverity` and concatenates `overrides` across `extends`).
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  }
+}

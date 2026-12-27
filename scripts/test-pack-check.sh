@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The exit codes of actions/pack-check on throwaway repositories. Needs bun, jq and, for the rust pack's dependency, the
-# public npm registry.
+# The exit codes of actions/pack-check on throwaway repositories. Needs bun, jq and, for the dependency of the rust and
+# effect-ts packs, the public npm registry.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -77,6 +77,31 @@ rust_repo rust-violation "" '//! Demo.\n#![deny(unused)]'
 expect 1 rust rust-violation
 rust_repo rust-other-version 0.0.0
 expect 2 rust rust-other-version
+
+# ---- effect-ts: the tsconfig starts from the two the pack ships
+effect_repo() {
+  repo "$1" effect-ts "${2:-}" '    config:\n      roots: ["src"]\n'
+  file "$1" package.json '{"name":"demo","private":true,"packageManager":"bun@1.5.0","dependencies":{"effect":"^4.2.1"}}'
+  cp "$packs/effect-ts/tsconfig.compiler.json" "$packs/effect-ts/tsconfig.base.json" "$tmp/$1/"
+  file "$1" tsconfig.json '{"extends":"./tsconfig.base.json","include":["src"]}'
+  file "$1" src/size.ts "${3:-export const size = (text: string): number => text.length;}"
+}
+effect_repo effect-clean
+expect 0 effect-ts effect-clean
+# found by oxc-parser, the dependency check.sh installs
+effect_repo effect-violation "" 'export const size = (text: string): number => text as unknown as number;'
+expect 1 effect-ts effect-violation
+# types are read with the repository's own TypeScript, which nothing downloads when it is not installed
+effect_repo effect-no-typescript "" 'export type K = "a" | "b" | "c";\nexport const f = (k: K): number => {\n  switch (k) {\n    case "a": return 1;\n    case "b": return 2;\n    case "c": return 3;\n    default: return 4;\n  }\n};'
+file effect-no-typescript package.json '{"name":"demo","private":true,"packageManager":"bun@1.5.0","dependencies":{"effect":"^4.2.1"},"devDependencies":{"typescript":"7.1.2"}}'
+expect 2 effect-ts effect-no-typescript 2>"$tmp/no-typescript.log"
+cat "$tmp/no-typescript.log" >&2
+if ! grep -q 'none resolves from' "$tmp/no-typescript.log"; then
+  echo "::error::effect-ts effect-no-typescript: the check found a TypeScript the repository has not installed" >&2
+  fail=1
+fi
+effect_repo effect-other-version 0.0.0
+expect 2 effect-ts effect-other-version
 
 # ---- docs
 docs_repo() {

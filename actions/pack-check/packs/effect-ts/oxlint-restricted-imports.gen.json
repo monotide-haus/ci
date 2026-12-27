@@ -1,0 +1,477 @@
+[
+  "error",
+  {
+    "paths": [
+      {
+        "name": "@biomejs/biome",
+        "message": "TypeScript 린트·포맷 정본은 oxlint·oxfmt(vite-plus) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "name": "@effect/language-service",
+        "message": "@effect/language-service npm 패키지는 deprecated다(Effect-TS/language-service). hint: @effect/tsgo를 사용한다(tsconfig compilerOptions.plugins[].name 문자열만 '@effect/language-service' 유지)"
+      },
+      {
+        "name": "@prisma/client",
+        "message": "비표준 ORM 클라이언트다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "name": "@sinclair/typebox",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "ajv",
+        "message": "표준 스키마 도구가 아니다(schema/no-ajv-dependency). hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "ajv-formats",
+        "message": "ajv 보조 패키지는 표준 스키마 도구가 아니다(schema/no-ajv-dependency). hint: Effect Schema 필터 또는 zod@^4 내장 format 검증을 사용한다"
+      },
+      {
+        "name": "ajv-keywords",
+        "message": "ajv 보조 패키지는 표준 스키마 도구가 아니다(schema/no-ajv-dependency). hint: Effect Schema 또는 zod@^4를 사용한다"
+      },
+      {
+        "name": "arktype",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "ava",
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "name": "axios",
+        "message": "비표준 HTTP 클라이언트다. hint: Effect 저장소는 effect/unstable/http(HttpClient), 비-Effect는 내장 fetch를 사용한다"
+      },
+      {
+        "name": "biome",
+        "message": "TypeScript 린트·포맷 정본은 oxlint·oxfmt(vite-plus) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "name": "browserify",
+        "message": "폐기된 번들러다. hint: vite-plus(vite) 또는 bun build를 사용한다"
+      },
+      {
+        "name": "chai",
+        "message": "비표준 단언 라이브러리다. hint: bun:test의 expect를 사용한다"
+      },
+      {
+        "name": "class-validator",
+        "message": "비표준 데코레이터 기반 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "cross-fetch",
+        "message": "표준 fetch가 내장되어 있다. hint: 전역 fetch 또는 Effect HttpClient를 사용한다"
+      },
+      {
+        "name": "dayjs",
+        "message": "비표준 날짜 라이브러리다. hint: 사람에게 보이는 날짜 표시·달력 계산은 date-fns, 서버 도메인 시각은 Effect DateTime"
+      },
+      {
+        "name": "drizzle-orm",
+        "message": "신규 서비스 표준 DB 계층은 @effect/sql-pg다(기존 저장소는 기한부 waiver로 전환한다). hint: @effect/sql-pg를 사용한다"
+      },
+      {
+        "name": "eslint",
+        "message": "TypeScript 린터 정본은 oxlint(vp lint) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp lint(oxlint)를 사용한다"
+      },
+      {
+        "name": "got",
+        "message": "비표준 HTTP 클라이언트다. hint: Effect HttpClient 또는 내장 fetch를 사용한다"
+      },
+      {
+        "name": "grunt",
+        "message": "폐기된 태스크 러너다. hint: package.json 스크립트와 bun을 사용한다"
+      },
+      {
+        "name": "gulp",
+        "message": "폐기된 태스크 러너다. hint: package.json 스크립트와 bun을 사용한다"
+      },
+      {
+        "name": "io-ts",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "isomorphic-fetch",
+        "message": "표준 fetch가 내장되어 있다. hint: 전역 fetch 또는 Effect HttpClient를 사용한다"
+      },
+      {
+        "name": "jasmine",
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "name": "jest",
+        "message": "TypeScript 테스트 러너 정본은 bun test(React 라이브러리만 vitest)다. hint: bun test(React 라이브러리 패키지만 vitest)를 사용한다"
+      },
+      {
+        "name": "joi",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "knex",
+        "message": "비표준 쿼리 빌더다. hint: @effect/sql-pg를 사용한다"
+      },
+      {
+        "name": "lodash",
+        "message": "비표준 범용 유틸리티 패키지다. hint: 표준 JS/TS 컬렉션 연산 또는 Effect Array/Record 모듈을 사용한다"
+      },
+      {
+        "name": "lodash-es",
+        "message": "비표준 범용 유틸리티 패키지다. hint: 표준 JS/TS 컬렉션 연산 또는 Effect Array/Record 모듈을 사용한다"
+      },
+      {
+        "name": "mikro-orm",
+        "message": "비표준 ORM이다. hint: @effect/sql-pg를 사용한다"
+      },
+      {
+        "name": "mocha",
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "name": "moment",
+        "message": "폐기된 날짜 라이브러리다. hint: 사람에게 보이는 날짜 표시·달력 계산은 date-fns, 서버 도메인 시각은 Effect DateTime"
+      },
+      {
+        "name": "mongoose",
+        "message": "비표준 ODM이다. hint: PostgreSQL + @effect/sql-pg를 사용한다"
+      },
+      {
+        "name": "node-fetch",
+        "message": "Bun·Node에 표준 fetch가 내장되어 있다. hint: 전역 fetch 또는 Effect HttpClient를 사용한다"
+      },
+      {
+        "name": "parcel",
+        "message": "비표준 번들러다. hint: vite-plus(vite) 또는 bun build를 사용한다"
+      },
+      {
+        "name": "prettier",
+        "message": "TypeScript 포맷터 정본은 oxfmt(vp fmt) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp fmt(oxfmt)를 사용한다"
+      },
+      {
+        "name": "prisma",
+        "message": "비표준 ORM이다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "name": "ramda",
+        "message": "비표준 함수형 유틸리티 패키지다. hint: Effect pipe·Array·Record 모듈을 사용한다"
+      },
+      {
+        "name": "request",
+        "message": "폐기된 비표준 HTTP 클라이언트다. hint: Effect HttpClient 또는 내장 fetch를 사용한다"
+      },
+      {
+        "name": "rome",
+        "message": "폐기된 비표준 린터·포맷터다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "name": "sequelize",
+        "message": "비표준 ORM이다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "name": "standard",
+        "message": "비표준 두 번째 린터다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "name": "stylelint",
+        "message": "비표준 두 번째 린터다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "name": "superagent",
+        "message": "비표준 HTTP 클라이언트다. hint: Effect HttpClient 또는 내장 fetch를 사용한다"
+      },
+      {
+        "name": "superstruct",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "tap",
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "name": "ts-jest",
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "name": "ts-node",
+        "message": "Bun이 TypeScript를 직접 실행한다. hint: bun을 직접 사용한다"
+      },
+      {
+        "name": "tslint",
+        "message": "폐기된 비표준 린터다(lint-format/no-second-tool). hint: vite-plus의 vp lint(oxlint)를 사용한다"
+      },
+      {
+        "name": "tsx",
+        "message": "Bun이 TypeScript를 직접 실행한다. hint: bun을 직접 사용한다"
+      },
+      {
+        "name": "typebox",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "typeorm",
+        "message": "비표준 ORM이다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "name": "underscore",
+        "message": "비표준 범용 유틸리티 패키지다. hint: 표준 JS/TS 컬렉션 연산 또는 Effect 모듈을 사용한다"
+      },
+      {
+        "name": "valibot",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "webpack",
+        "message": "비표준 번들러다. hint: vite-plus(vite) 또는 bun build를 사용한다"
+      },
+      {
+        "name": "yup",
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "name": "zod",
+        "message": "Effect repository allows only one schema tool (effect@^4 (Effect Schema)). hint: replace zod with Effect Schema"
+      },
+      {
+        "name": "zod-to-json-schema",
+        "message": "Zod v4에 z.toJSONSchema()가 내장되어 별도 패키지가 불필요하다. hint: zod@^4의 z.toJSONSchema() 또는 Effect Schema.toJsonSchemaDocument()를 사용한다"
+      }
+    ],
+    "patterns": [
+      {
+        "group": ["@biomejs/biome/*"],
+        "message": "TypeScript 린트·포맷 정본은 oxlint·oxfmt(vite-plus) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "group": ["@effect/language-service/*"],
+        "message": "@effect/language-service npm 패키지는 deprecated다(Effect-TS/language-service). hint: @effect/tsgo를 사용한다(tsconfig compilerOptions.plugins[].name 문자열만 '@effect/language-service' 유지)"
+      },
+      {
+        "group": ["@journeykit/*"],
+        "message": "공개 패키지는 @rhodeve/* 또는 @monotide/*로 이전을 마쳐 옛 스코프를 쓰지 않는다(규칙 dependencies/no-deprecated-scope). hint: @rhodeve/* 또는 @monotide/* 공식 스코프 패키지로 교체한다"
+      },
+      {
+        "group": ["@prisma/client/*"],
+        "message": "비표준 ORM 클라이언트다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "group": ["@sinclair/typebox/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["ajv-formats/*"],
+        "message": "ajv 보조 패키지는 표준 스키마 도구가 아니다(schema/no-ajv-dependency). hint: Effect Schema 필터 또는 zod@^4 내장 format 검증을 사용한다"
+      },
+      {
+        "group": ["ajv-keywords/*"],
+        "message": "ajv 보조 패키지는 표준 스키마 도구가 아니다(schema/no-ajv-dependency). hint: Effect Schema 또는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["ajv/*"],
+        "message": "표준 스키마 도구가 아니다(schema/no-ajv-dependency). hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["arktype/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["ava/*"],
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "group": ["axios/*"],
+        "message": "비표준 HTTP 클라이언트다. hint: Effect 저장소는 effect/unstable/http(HttpClient), 비-Effect는 내장 fetch를 사용한다"
+      },
+      {
+        "group": ["biome/*"],
+        "message": "TypeScript 린트·포맷 정본은 oxlint·oxfmt(vite-plus) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "group": ["browserify/*"],
+        "message": "폐기된 번들러다. hint: vite-plus(vite) 또는 bun build를 사용한다"
+      },
+      {
+        "group": ["chai/*"],
+        "message": "비표준 단언 라이브러리다. hint: bun:test의 expect를 사용한다"
+      },
+      {
+        "group": ["class-validator/*"],
+        "message": "비표준 데코레이터 기반 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["cross-fetch/*"],
+        "message": "표준 fetch가 내장되어 있다. hint: 전역 fetch 또는 Effect HttpClient를 사용한다"
+      },
+      {
+        "group": ["dayjs/*"],
+        "message": "비표준 날짜 라이브러리다. hint: 사람에게 보이는 날짜 표시·달력 계산은 date-fns, 서버 도메인 시각은 Effect DateTime"
+      },
+      {
+        "group": ["drizzle-orm/*"],
+        "message": "신규 서비스 표준 DB 계층은 @effect/sql-pg다(기존 저장소는 기한부 waiver로 전환한다). hint: @effect/sql-pg를 사용한다"
+      },
+      {
+        "group": ["eslint/*"],
+        "message": "TypeScript 린터 정본은 oxlint(vp lint) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp lint(oxlint)를 사용한다"
+      },
+      {
+        "group": ["got/*"],
+        "message": "비표준 HTTP 클라이언트다. hint: Effect HttpClient 또는 내장 fetch를 사용한다"
+      },
+      {
+        "group": ["grunt/*"],
+        "message": "폐기된 태스크 러너다. hint: package.json 스크립트와 bun을 사용한다"
+      },
+      {
+        "group": ["gulp/*"],
+        "message": "폐기된 태스크 러너다. hint: package.json 스크립트와 bun을 사용한다"
+      },
+      {
+        "group": ["io-ts/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["isomorphic-fetch/*"],
+        "message": "표준 fetch가 내장되어 있다. hint: 전역 fetch 또는 Effect HttpClient를 사용한다"
+      },
+      {
+        "group": ["jasmine/*"],
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "group": ["jest/*"],
+        "message": "TypeScript 테스트 러너 정본은 bun test(React 라이브러리만 vitest)다. hint: bun test(React 라이브러리 패키지만 vitest)를 사용한다"
+      },
+      {
+        "group": ["joi/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["knex/*"],
+        "message": "비표준 쿼리 빌더다. hint: @effect/sql-pg를 사용한다"
+      },
+      {
+        "group": ["lodash-es/*"],
+        "message": "비표준 범용 유틸리티 패키지다. hint: 표준 JS/TS 컬렉션 연산 또는 Effect Array/Record 모듈을 사용한다"
+      },
+      {
+        "group": ["lodash/*"],
+        "message": "비표준 범용 유틸리티 패키지다. hint: 표준 JS/TS 컬렉션 연산 또는 Effect Array/Record 모듈을 사용한다"
+      },
+      {
+        "group": ["mikro-orm/*"],
+        "message": "비표준 ORM이다. hint: @effect/sql-pg를 사용한다"
+      },
+      {
+        "group": ["mocha/*"],
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "group": ["moment/*"],
+        "message": "폐기된 날짜 라이브러리다. hint: 사람에게 보이는 날짜 표시·달력 계산은 date-fns, 서버 도메인 시각은 Effect DateTime"
+      },
+      {
+        "group": ["mongoose/*"],
+        "message": "비표준 ODM이다. hint: PostgreSQL + @effect/sql-pg를 사용한다"
+      },
+      {
+        "group": ["node-fetch/*"],
+        "message": "Bun·Node에 표준 fetch가 내장되어 있다. hint: 전역 fetch 또는 Effect HttpClient를 사용한다"
+      },
+      {
+        "group": ["parcel/*"],
+        "message": "비표준 번들러다. hint: vite-plus(vite) 또는 bun build를 사용한다"
+      },
+      {
+        "group": ["prettier/*"],
+        "message": "TypeScript 포맷터 정본은 oxfmt(vp fmt) 하나다(lint-format/no-second-tool). hint: vite-plus의 vp fmt(oxfmt)를 사용한다"
+      },
+      {
+        "group": ["prisma/*"],
+        "message": "비표준 ORM이다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "group": ["ramda/*"],
+        "message": "비표준 함수형 유틸리티 패키지다. hint: Effect pipe·Array·Record 모듈을 사용한다"
+      },
+      {
+        "group": ["request/*"],
+        "message": "폐기된 비표준 HTTP 클라이언트다. hint: Effect HttpClient 또는 내장 fetch를 사용한다"
+      },
+      {
+        "group": ["rome/*"],
+        "message": "폐기된 비표준 린터·포맷터다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "group": ["sequelize/*"],
+        "message": "비표준 ORM이다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "group": ["standard/*"],
+        "message": "비표준 두 번째 린터다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "group": ["stylelint/*"],
+        "message": "비표준 두 번째 린터다(lint-format/no-second-tool). hint: vite-plus의 vp lint·vp fmt를 사용한다"
+      },
+      {
+        "group": ["superagent/*"],
+        "message": "비표준 HTTP 클라이언트다. hint: Effect HttpClient 또는 내장 fetch를 사용한다"
+      },
+      {
+        "group": ["superstruct/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["tap/*"],
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "group": ["ts-jest/*"],
+        "message": "비표준 테스트 러너다. hint: bun test를 사용한다"
+      },
+      {
+        "group": ["ts-node/*"],
+        "message": "Bun이 TypeScript를 직접 실행한다. hint: bun을 직접 사용한다"
+      },
+      {
+        "group": ["tslint/*"],
+        "message": "폐기된 비표준 린터다(lint-format/no-second-tool). hint: vite-plus의 vp lint(oxlint)를 사용한다"
+      },
+      {
+        "group": ["tsx/*"],
+        "message": "Bun이 TypeScript를 직접 실행한다. hint: bun을 직접 사용한다"
+      },
+      {
+        "group": ["typebox/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["typeorm/*"],
+        "message": "비표준 ORM이다. hint: @effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다"
+      },
+      {
+        "group": ["underscore/*"],
+        "message": "비표준 범용 유틸리티 패키지다. hint: 표준 JS/TS 컬렉션 연산 또는 Effect 모듈을 사용한다"
+      },
+      {
+        "group": ["valibot/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["webpack/*"],
+        "message": "비표준 번들러다. hint: vite-plus(vite) 또는 bun build를 사용한다"
+      },
+      {
+        "group": ["yup/*"],
+        "message": "비표준 스키마 검증 도구다. hint: Effect 저장소는 effect(Schema), 비-Effect TypeScript 저장소는 zod@^4를 사용한다"
+      },
+      {
+        "group": ["zod-to-json-schema/*"],
+        "message": "Zod v4에 z.toJSONSchema()가 내장되어 별도 패키지가 불필요하다. hint: zod@^4의 z.toJSONSchema() 또는 Effect Schema.toJsonSchemaDocument()를 사용한다"
+      },
+      {
+        "group": ["zod/*"],
+        "message": "Effect repository allows only one schema tool (effect@^4 (Effect Schema)). hint: replace zod with Effect Schema"
+      }
+    ]
+  }
+]
