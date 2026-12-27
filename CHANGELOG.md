@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.9.0 - 2026-12-27
+
+### Added
+
+- `actions/pack-check` carries the `effect-ts` 27.1.0 pack: rules for Effect code, layers, the root tsconfig and where
+  dependency versions are written. It installs `oxc-parser` from the public npm registry with the lock committed beside
+  it, and prints at each `check` what the public build does not check. `tsconfig.base.json`, `tsconfig.compiler.json`
+  and `vite-preset.js` sit beside the program for a repository to copy.
+
+### Changed
+
+- `actions/pack-check`: `stack-standard` 8.5.1 to 8.6.0, `docs` 12.1.4 to 12.3.0, `rust` 8.1.7 to 8.2.0, `writing` 2.4.6
+  to 2.5.0 and `cli-design` 3.1.6 to 3.2.0. A repository that declares the earlier version stops with exit 2 until it
+  declares the new one in `.agent-packs.yaml`, in the pull request that moves it to this commit.
+- Every pack takes `--readopt-baseline <check> --expires <date> --issue <ref>`: after a new major version it records again
+  what one check finds now. An entry that was already there keeps the earlier of the two dates. A baseline file it writes
+  carries `edition`, which the earlier versions cannot read.
+- `docs`: with `comments: { include, exclude }` in its config, `citations` also reads the documents that code comments
+  name. Without it nothing changes.
+
 ## v1.8.0 - 2026-12-26
 
 ### Added

@@ -1,0 +1,15 @@
+{
+  "name": "effect-ts",
+  "version": "27.1.0",
+  "sha256": {
+    "dist/cli.js": "e5ab0f98a94c22834232b4ee41504a7b432dddd27089f95dcb7f758485b45d39",
+    "skill/effect-dev-guide/SKILL.md": "914b48d308de488cbf300fc423b18abdfa2b65e44dd5b94d1493a631cc4ce050",
+    "tsconfig.compiler.json": "1ab4a365f0f55c1dcb3e093ce068d21b54a0773dda6a646f23d92de3fcdf702f",
+    "tsconfig.base.json": "2686db64622b5692f04e21deed694783138feed80d82da1459804f07c2bb9ecf",
+    "vite-preset.js": "1025edcc5ccc11ecc3d89cf3e78750e6c8b387f4b734f81f0741b42edc95d8f6",
+    "vite-preset.d.ts": "0f6251b9914e3ee9602302c0e0c552dd3cd01b7faf938e51deb0443fc0f94d21",
+    "oxlint-restricted-imports.gen.json": "995dc54ce281ad6395a7fdabe1aee842445e0e4f7ecc7b486c54ec9c1271dd85",
+    "package.json": "4c691ce5cd43c03ef96966631243839fb87285b66521b47beb9044144cf5525a",
+    "bun.lock": "fd11729d7812950ffbae4369b5436b2fa9c8094fc2f116f7797edb7c8b0b4dd4"
+  }
+}
