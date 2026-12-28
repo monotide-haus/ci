@@ -1,0 +1,79 @@
+name: Show the structure numbers of a large pull request
+description: >-
+  Shows, on a large pull request, what it changes in the numbers the repository counts about its own structure. The
+  caller counts both commits with its own tool into two `structure-counts/1` files. `mode: size` (before counting)
+  answers `large` and the two commits to count; `mode: report` writes the table into one pull request comment and the job
+  summary. It never fails the job: a failure of its own is a warning. No checkout of its own; needs gh and jq. The caller
+  needs `contents: read` and `pull-requests: write`; without the second the job summary is all.
+
+inputs:
+  mode:
+    description: "`size` or `report`."
+    required: false
+    default: report
+  before-file:
+    description: "`report`: the counts of the merge base."
+    required: false
+    default: ""
+  after-file:
+    description: "`report`: the counts of the head."
+    required: false
+    default: ""
+  before-sha:
+    description: "`report`: the commit `before-file` was counted at."
+    required: false
+    default: ""
+  after-sha:
+    description: "`report`: the commit `after-file` was counted at."
+    required: false
+    default: ""
+  min-files:
+    description: A pull request that changes at least this many files is large.
+    required: false
+    default: "100"
+  min-lines:
+    description: A pull request that adds and deletes at least this many lines together is large.
+    required: false
+    default: "5000"
+  github-token:
+    description: "Token that reads the commits and writes the comment."
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  large:
+    description: >-
+      `size` only: `true` when there is something to count, that is when the pull request is large or already carries the
+      comment.
+    value: ${{ steps.delta.outputs.large }}
+  before-sha:
+    description: "`size` only, with `large`: the merge base."
+    value: ${{ steps.delta.outputs.before-sha }}
+  after-sha:
+    description: "`size` only, with `large`: the head of the pull request."
+    value: ${{ steps.delta.outputs.after-sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Structure numbers
+      id: delta
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        BEFORE_FILE: ${{ inputs.before-file }}
+        AFTER_FILE: ${{ inputs.after-file }}
+        BEFORE_SHA: ${{ inputs.before-sha }}
+        AFTER_SHA: ${{ inputs.after-sha }}
+        MIN_FILES: ${{ inputs.min-files }}
+        MIN_LINES: ${{ inputs.min-lines }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        EVENT: ${{ github.event_name }}
+        NUMBER: ${{ github.event.pull_request.number }}
+        CHANGED: ${{ github.event.pull_request.changed_files }}
+        ADDED: ${{ github.event.pull_request.additions }}
+        DELETED: ${{ github.event.pull_request.deletions }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: bash "$GITHUB_ACTION_PATH/delta.sh" || echo "::warning::structure-delta가 끝까지 돌지 못했어요. 로그를 봐 주세요."

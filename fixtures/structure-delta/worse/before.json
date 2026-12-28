@@ -1,0 +1,25 @@
+{
+  "schema": "structure-counts/1",
+  "counts": [
+    {
+      "id": "events-unsubscribed",
+      "title": "받는 곳 없는 이벤트",
+      "count": 80,
+      "of": 164,
+      "better": "lower"
+    },
+    {
+      "id": "ports-wrapped",
+      "title": "감싼 모듈 포트",
+      "count": 40,
+      "of": 258,
+      "better": "higher"
+    },
+    {
+      "id": "requires-empty",
+      "title": "빈 requires",
+      "count": 3,
+      "better": "lower"
+    }
+  ]
+}

@@ -2,6 +2,13 @@
 
 ## v1.11.0 - 2026-12-28
 
+### Added
+
+- `actions/structure-delta`: on a large pull request, shows what it changes in the numbers the repository counts about its
+  own structure, from two `structure-counts/1` files the caller counts. `mode: size` answers whether to count and which two
+  commits; `report` keeps one comment and writes the job summary. It needs `pull-requests: write` to comment and never
+  fails the job.
+
 ### Changed
 
 - `ts.yml`: `fetch-depth` defaults to 2 (was 1). A check that compares a file with the base branch, such as a baseline that
