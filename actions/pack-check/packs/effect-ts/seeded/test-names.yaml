@@ -1,0 +1,26 @@
+{
+  "check": "test-names",
+  "rules": [
+    "TST-13"
+  ],
+  "seeds": [
+    {
+      "scope": "tests",
+      "file": "__seeded_round3.test.ts",
+      "content": "// seed: a test file named after a review round\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tests",
+      "file": "__seeded_20261205.test.ts",
+      "content": "// seed: a test file named after a date\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tests",
+      "file": "__seeded_parses_input.test.ts",
+      "content": "// seed: a test file named after behavior\n",
+      "expect": "pass"
+    }
+  ]
+}

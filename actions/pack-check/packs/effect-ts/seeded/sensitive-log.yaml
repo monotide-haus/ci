@@ -1,0 +1,68 @@
+{
+  "check": "sensitive-log",
+  "rules": [
+    "OBS-7"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_key.ts",
+      "content": "import { Effect } from \"effect\";\nexport const seen = (password: string) => Effect.logInfo(\"login\", { password });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_annotation.ts",
+      "content": "import { Effect } from \"effect\";\nexport const tagged = (header: string) => Effect.annotateLogs(\"authorization\", header);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_ids.ts",
+      "content": "import { Effect } from \"effect\";\nexport const counted = (tokenCount: number, sessionId: string) =>\n  Effect.logInfo(\"usage\", { tokenCount, sessionId }).pipe(Effect.annotateLogs(\"note\", \"cookie\"));\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_wrapped.ts",
+      "content": "import { Effect } from \"effect\";\nexport const traced = (verify: (input: object) => Effect.Effect<void>, password: string) =>\n  Effect.withSpan(verify({ password }), \"auth.verify\");\nexport const scoped = (use: (input: object) => Effect.Effect<void>, token: string, userId: string) =>\n  Effect.annotateLogs(use({ token }), { userId });\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_span.ts",
+      "content": "import { Effect } from \"effect\";\nexport const traced = (work: Effect.Effect<void>, token: string) =>\n  Effect.withSpan(work, \"auth\", { attributes: { token } });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_fields.ts",
+      "content": "import { Effect } from \"effect\";\nexport const tagged = (work: Effect.Effect<void>, password: string) => Effect.annotateLogs(work, { password });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_spans.ts",
+      "content": "import { Effect } from \"effect\";\nexport const tagged = (work: Effect.Effect<void>, cookie: string) => Effect.annotateSpans(work, { cookie });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_scoped.ts",
+      "content": "import { Effect } from \"effect\";\nexport const tagged = (secret: string) => Effect.annotateLogsScoped({ secret });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_fn.ts",
+      "content": "import { Effect } from \"effect\";\nexport const signIn = (password: string) => Effect.fn(\"signIn\", { attributes: { password } })(function* () {});\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_leak_fn_ids.ts",
+      "content": "import { Effect } from \"effect\";\nexport const signIn = (userId: string) => Effect.fn(\"signIn\", { attributes: { userId } })(function* () {});\nexport const seen = (userId: string) => Effect.annotateSpans({ userId });\nexport const held = (userId: string) => Effect.annotateLogsScoped({ userId });\n",
+      "expect": "pass"
+    }
+  ]
+}

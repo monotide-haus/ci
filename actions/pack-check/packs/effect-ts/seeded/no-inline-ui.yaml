@@ -1,0 +1,44 @@
+{
+  "check": "no-inline-ui",
+  "rules": [
+    "architecture-review/api-no-inline-ui"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_content_type.ts",
+      "content": "export const page = (body: string): Response => new Response(body, { headers: { \"content-type\": \"text/html; charset=utf-8\" } });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_helper.ts",
+      "content": "export const page = (c: { html: (body: string) => Response }, body: string): Response => c.html(body);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_markup.ts",
+      "content": "export const page = (): string => `<!DOCTYPE html><html><body><form><input name=\"q\"></form></body></html>`;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_marked.ts",
+      "content": "// inline-ui: the seed proves the documented exception\nexport const viewer = (): string => \"<body>sandboxed untrusted document</body>\";\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_plain.ts",
+      "content": "export const less = (a: number, b: number): boolean => a < b;\nexport const arrow = \"<\";\nexport const note = \"Use a < b, then see the *form* of the **input**.\";\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_passthrough.ts",
+      "content": "export const serve = (bytes: Uint8Array, contentType: string): Response => new Response(bytes, { headers: { \"content-type\": contentType } });\n",
+      "expect": "pass"
+    }
+  ]
+}

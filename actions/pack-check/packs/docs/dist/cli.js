@@ -6828,6 +6828,7 @@ var initializer2 = (inst, issues) => {
     }
   });
 };
+var ZodError = /* @__PURE__ */ $constructor("ZodError", initializer2);
 var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, undefined, {
   Parent: Error
 });
@@ -9035,6 +9036,28 @@ class Unavailable extends Error {
   }
 }
 
+// tools/kit/src/ruling-schema.ts
+var RULING_ID = /^(?:dir_[0-9a-f]{12}|GT-[1-9]\d*)$/;
+var RULING_ID_MESSAGE = "must be dir_ and 12 hex digits, or GT-<number>";
+var checkId = string2().regex(/^[a-z][a-z0-9-]*$/);
+var allowance = {
+  count: int().min(1),
+  until: date3("must be a valid YYYY-MM-DD calendar date").optional()
+};
+var ExemptionRulingsSchema = array(strictObject({
+  id: string2().regex(RULING_ID, RULING_ID_MESSAGE),
+  words: string2().min(1),
+  saidOn: date3("must be a valid YYYY-MM-DD calendar date"),
+  repo: string2().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/name"),
+  packs: record(string2().regex(/^[a-z][a-z0-9-]*$/), union([
+    strictObject({
+      checks: union([literal("all"), array(checkId).min(1)]),
+      ...allowance
+    }),
+    strictObject({ checks: record(checkId, strictObject(allowance)) })
+  ]))
+}));
+
 // tools/kit/src/is-record.ts
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -9060,12 +9083,17 @@ function isoToday(override) {
 }
 
 // tools/kit/src/baseline.ts
-var BaselineEntrySchema = strictObject({
-  count: int().min(1),
-  expires: date3("must be a valid YYYY-MM-DD calendar date"),
-  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
-  edition: string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional()
-});
+var count = int().min(1);
+var edition = string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional();
+var BaselineEntrySchema = union([
+  strictObject({
+    count,
+    expires: date3("must be a valid YYYY-MM-DD calendar date"),
+    issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
+    edition
+  }),
+  strictObject({ count, ruling: string2().regex(RULING_ID, RULING_ID_MESSAGE), edition })
+]);
 var BaselineSchema = record(string2(), record(string2(), BaselineEntrySchema));
 function parseBaselineJson(path, code, schema) {
   try {
@@ -9074,13 +9102,13 @@ function parseBaselineJson(path, code, schema) {
     throw new Unavailable(code, `${path} is not JSON: ${String(error)}`);
   }
 }
+var issuesOf = (error) => error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
 function readBaseline(path) {
   if (!existsSync(path))
     return {};
   const result = parseBaselineJson(path, "BASELINE_INVALID", BaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_INVALID", `${path}: ${why}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline --expires YYYY-MM-DD --issue <ref>)`);
+    throw new Unavailable("BASELINE_INVALID", `${path}: ${issuesOf(result.error)}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } or, for an exemption the operator allowed, { "count": <int>=1, "ruling": "<dir_... or GT-N>" }, never both (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline)`);
   }
   return result.data;
 }
@@ -9112,7 +9140,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
     const count = current.get(violation.check)?.get(keyOf(violation)) ?? 0;
     if (entry === undefined)
       failures.push(violation);
-    else if (entry.expires < today)
+    else if (entry.expires !== undefined && entry.expires < today)
       failures.push({
         ...violation,
         message: `${violation.message} [baseline expired on ${entry.expires} (${entry.issue}): fix the violation and remove it from the baseline]`
@@ -9134,7 +9162,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
       const count = current.get(check)?.get(key) ?? 0;
       if (entry.count <= slack(check, key))
         continue;
-      if (entry.expires < today)
+      if (entry.expires !== undefined && entry.expires < today)
         expired.push({ check, key, count: entry.count, current: count, expires: entry.expires, issue: entry.issue });
       else if (count < entry.count)
         stale.push({ check, key, baseline: entry.count, current: count });
@@ -9153,7 +9181,31 @@ function ratchet(violations, baseline, checks) {
   ]));
 }
 var LegacyBaselineSchema = record(string2(), record(string2(), int().min(1)));
+var BaseBaselineSchema = union([
+  BaselineSchema,
+  LegacyBaselineSchema.transform((document) => Object.fromEntries(Object.entries(document).map(([check, entries]) => [
+    check,
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count, counted: true }]))
+  ])))
+]);
+function parseBaseBaseline(text) {
+  try {
+    const result = BaseBaselineSchema.safeParse(JSON.parse(text));
+    return result.success ? { rows: result.data } : { unread: issuesOf(result.error) };
+  } catch (error) {
+    return { unread: String(error) };
+  }
+}
 function validateAdoptMeta(meta, today) {
+  if (meta.ruling !== undefined && !RULING_ID.test(meta.ruling))
+    throw new Unavailable("USAGE", `--ruling ${RULING_ID_MESSAGE} (got ${JSON.stringify(meta.ruling)})`);
+  if (meta.expires === undefined !== (meta.issue === undefined))
+    throw new Unavailable("USAGE", "--expires and --issue go together");
+  if (meta.expires === undefined || meta.issue === undefined) {
+    if (meta.ruling === undefined)
+      throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+    return;
+  }
   if (!isValidIsoDate(meta.expires))
     throw new Unavailable("USAGE", `--expires must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(meta.expires)})`);
   if (meta.expires < today)
@@ -9161,14 +9213,22 @@ function validateAdoptMeta(meta, today) {
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
 }
-function migrateBaseline(path, meta, today = isoToday(), violations = [], countedFiles = new Set) {
+function term(meta, check) {
+  const { ruling, expires, issue } = meta;
+  const dated = expires === undefined || issue === undefined ? undefined : { expires, issue };
+  if (ruling !== undefined && (dated === undefined || meta.covers?.(check) === true))
+    return { ruling };
+  if (dated === undefined)
+    throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+  return dated;
+}
+function migrateBaseline(path, meta, today = isoToday(), violations = [], sized = new Set) {
   validateAdoptMeta(meta, today);
   if (!existsSync(path))
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} does not exist: nothing to migrate`);
   const result = parseBaselineJson(path, "BASELINE_MIGRATE_INVALID", LegacyBaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${why}): already migrated or malformed`);
+    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${issuesOf(result.error)}): already migrated or malformed`);
   }
   const hasEntries = Object.values(result.data).some((entries) => Object.keys(entries).length > 0);
   if (!hasEntries)
@@ -9178,26 +9238,23 @@ function migrateBaseline(path, meta, today = isoToday(), violations = [], counte
     const size = sizes.get(check)?.get(key);
     if (size === undefined)
       return count;
-    return count === 1 && countedFiles.has(check) ? size : Math.min(count, size);
+    return count === 1 && sized.has(check) ? size : Math.min(count, size);
   };
   return Object.fromEntries(Object.entries(result.data).map(([check, entries]) => [
     check,
-    Object.fromEntries(Object.entries(entries).map(([key, count]) => [
-      key,
-      { count: migrated(check, key, count), expires: meta.expires, issue: meta.issue }
-    ]))
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count: migrated(check, key, count), ...term(meta, check) }]))
   ]));
 }
 var major = (version) => Number(version.slice(0, version.indexOf(".")));
 var sameMajor = (entries, edition) => Object.values(entries).find((entry) => entry.edition !== undefined && major(entry.edition) >= major(edition));
 var found = (violations, check, meta) => Object.fromEntries([...counts(violations).get(check) ?? []].map(([key, count]) => [
   key,
-  { count, expires: meta.expires, issue: meta.issue, ...meta.edition === undefined ? {} : { edition: meta.edition } }
+  { count, ...term(meta, check), ...meta.edition === undefined ? {} : { edition: meta.edition } }
 ]));
 function adopt(violations, baseline, check, meta, today = isoToday()) {
   const entries = baseline[check];
   if (entries !== undefined && Object.keys(entries).length > 0) {
-    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} --expires YYYY-MM-DD --issue <ref>` : "";
+    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} with --ruling NUMBER or --expires YYYY-MM-DD --issue <ref>` : "";
     throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)${again}`);
   }
   validateAdoptMeta(meta, today);
@@ -9213,8 +9270,10 @@ function readopt(violations, baseline, check, meta, today = isoToday()) {
   validateAdoptMeta(meta, today);
   const filled = Object.entries(found(violations, check, meta)).map(([key, entry]) => {
     const old = entries[key];
-    if (old === undefined)
+    if (old === undefined || entry.ruling !== undefined)
       return [key, entry];
+    if (old.ruling !== undefined)
+      return [key, { count: entry.count, ruling: old.ruling, edition: meta.edition }];
     const expires = old.expires < entry.expires ? old.expires : entry.expires;
     return [key, { ...entry, expires, issue: entry.count > old.count ? entry.issue : old.issue }];
   });
@@ -9238,9 +9297,12 @@ function readPackEntry(root, pack) {
   const path = join(root, DECLARATION_FILE);
   if (!existsSync2(path))
     throw new Unavailable("DECLARATION_REQUIRED", `${path} does not exist: declare the pack there first`);
+  return parsePackEntry(readFileSync2(path, "utf8"), path, pack);
+}
+function parsePackEntry(text, path, pack) {
   let parsed;
   try {
-    parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
+    parsed = Bun.YAML.parse(text);
   } catch (error) {
     throw new Unavailable("DECLARATION_INVALID", `${path} is not YAML: ${String(error)}`);
   }
@@ -9262,60 +9324,15 @@ function readPackEntry(root, pack) {
     return { version: entry, config: undefined, decisions: undefined };
   return { version: entry.version, config: entry.config, decisions: entry.decisions };
 }
+// tools/kit/src/walk.ts
+var compiled = new Map;
+function compareCodePoints(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 // tools/kit/src/negative-control.ts
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join as join2 } from "path";
-// tools/kit/src/std.ts
-var nonEmptyStrings = () => array(string2().min(1));
-var STD_CONFIG_PROPERTIES = {
-  ciWorkflow: strictObject({
-    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
-    commands: nonEmptyStrings().min(1).optional()
-  }).optional(),
-  renovatePreset: strictObject({
-    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
-  }).optional(),
-  testNames: strictObject({
-    globs: nonEmptyStrings().min(1).optional(),
-    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
-  }).optional()
-};
-var globs = () => array(string2().min(1)).default([]);
-var LAYERS_CONFIG_SCHEMA = array(strictObject({
-  name: string2().regex(/^[a-z][a-z0-9-]*$/),
-  paths: array(string2().min(1)).min(1),
-  packages: globs(),
-  mayImport: globs(),
-  externals: strictObject({
-    allow: array(string2().min(1)).optional(),
-    deny: globs()
-  }).prefault({}),
-  allowTypeImports: boolean2().default(false),
-  isolated: boolean2().default(false),
-  empty: boolean2().default(false)
-})).default([]);
-
-// tools/kit/src/stack-policy.ts
-var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
-var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
-var STACK_POLICY_CONFIG_SCHEMA = strictObject({
-  waivers: array(strictObject({
-    package: singleLineNonEmpty,
-    scope: singleLineOptional,
-    reason: singleLineNonEmpty,
-    issue: singleLineNonEmpty,
-    expires: singleLineNonEmpty,
-    observed: singleLineNonEmpty,
-    rawFailures: int().min(1)
-  })).optional(),
-  exclude: array(string2().min(1)).optional()
-}).optional();
-function compareCodePoints(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-// tools/kit/src/negative-control.ts
 var CATCH_ALL_EXCLUDES = {
   "*": true,
   "**": true,
@@ -9362,28 +9379,28 @@ function frozenFieldsOf(config) {
   };
 }
 function normalizeProbeConfig(config, probe) {
-  const normalized = Object.fromEntries(Object.entries(config));
-  delete normalized["baseline"];
-  delete normalized["seed"];
-  delete normalized["minFiles"];
-  delete normalized["clippy"];
-  const sp = asPlainObject(normalized["stackPolicy"]);
+  const normalized = { ...config };
+  for (const key of ["baseline", "seed", "minFiles", "clippy"])
+    Reflect.deleteProperty(normalized, key);
+  const fields = asPlainObject(normalized);
+  const patch = {};
+  const sp = asPlainObject(fields?.["stackPolicy"]);
   if (sp !== undefined) {
     const nextSp = { ...sp };
     delete nextSp["waivers"];
-    normalized["stackPolicy"] = nextSp;
+    patch["stackPolicy"] = nextSp;
   }
-  if (Array.isArray(normalized["roots"])) {
-    normalized["roots"] = ["."];
+  if (Array.isArray(fields?.["roots"])) {
+    patch["roots"] = ["."];
   }
-  if (Array.isArray(normalized["sources"])) {
-    normalized["sources"] = ["**/*.rs"];
+  if (Array.isArray(fields?.["sources"])) {
+    patch["sources"] = ["**/*.rs"];
   }
-  if (Array.isArray(normalized["tsconfigs"])) {
+  if (Array.isArray(fields?.["tsconfigs"])) {
     const probeTsconfigs = Object.keys(probe.files).filter((rel) => /^tsconfig(?:\.[^/]+)?\.json$/.test(basename(rel))).sort(compareCodePoints);
-    normalized["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
+    patch["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
   }
-  return normalized;
+  return Object.assign(normalized, patch);
 }
 function matchesExpectedMessage(actual, expected) {
   return expected instanceof RegExp ? expected.test(actual) : actual.includes(expected);
@@ -9621,6 +9638,20 @@ async function runNegativeControls(packName, definition, config, context, resolv
     violations
   };
 }
+// tools/kit/src/pack-version.ts
+var compatible = (version) => {
+  const [major, minor] = version.split(".");
+  return major === "0" ? `0.${minor}` : `${major}`;
+};
+function holdVersion(pack, declared, version) {
+  if (declared === version)
+    return;
+  if (!/^\d+\.\d+\.\d+$/.test(declared))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${JSON.stringify(declared)}, which is no x.y.z version: this is pack-${pack} ${version}`);
+  if (compatible(declared) !== compatible(version))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, this is pack-${pack} ${version}: another major does not run`);
+  console.error(`pack-${pack}: running ${version}, .agent-packs.yaml declares ${declared}`);
+}
 // tools/kit/src/output.ts
 function formatViolation(pack, violation, rules, guide, severity = "error") {
   const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
@@ -9631,13 +9662,292 @@ function formatViolation(pack, violation, rules, guide, severity = "error") {
 function envelope(meta, ok, body) {
   return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
 }
+function formatRead(read) {
+  const groups = new Map;
+  for (const [check, count] of Object.entries(read))
+    groups.set(count, [...groups.get(count) ?? [], check]);
+  const ordered = [...groups].sort(([a], [b]) => a === 0 || b === 0 ? a - b : b - a);
+  return `files read: ${ordered.map(([count, checks]) => `${count} by ${checks.join(", ")}`).join("; ")}`;
+}
 // tools/kit/src/program.ts
-import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
-import { isAbsolute, join as join5, normalize, resolve } from "path";
+import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
+import { isAbsolute, join as join6, normalize, resolve } from "path";
+
+// tools/kit/src/exemptions.ts
+import { readFileSync as readFileSync4, statSync } from "fs";
+import { join as join3, posix } from "path";
+
+// tools/kit/src/git.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
+function askGit(root, args) {
+  const run = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  if (run.exitCode === 0)
+    return { out: run.stdout.toString().trim() };
+  const why = run.stderr.toString().trim().split(`
+`)[0] ?? "";
+  return { unread: `git ${args.join(" ")}: ${why === "" ? `exit ${run.exitCode}` : why}` };
+}
+function repositoryName(root, env) {
+  if (env["GITHUB_REPOSITORY"])
+    return env["GITHUB_REPOSITORY"];
+  const remote = askGit(root, ["remote", "get-url", "origin"]);
+  if ("unread" in remote)
+    return;
+  return /(?:^|[@/.])github\.com(?::\d+)?[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(remote.out)?.[1];
+}
+var Event = object({
+  before: string2().regex(/^[0-9a-f]+$/).optional(),
+  repository: object({ default_branch: string2().optional() }).optional()
+});
+function eventOf(env) {
+  const path = env["GITHUB_EVENT_PATH"];
+  return path && existsSync3(path) ? Event.parse(JSON.parse(readFileSync3(path, "utf8"))) : {};
+}
+function pushedFrom(root, before) {
+  if (before === undefined || /^0+$/.test(before))
+    return;
+  if (!("unread" in askGit(root, ["cat-file", "-e", `${before}^{commit}`])))
+    return { rev: before };
+  const fetched = askGit(root, ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", before]);
+  if (!("unread" in fetched))
+    return { rev: before };
+  return fetched.unread.includes("not our ref") ? undefined : fetched;
+}
+function baseRevision(root, env) {
+  let spec = "HEAD^1";
+  const head = askGit(root, ["rev-parse", "HEAD"]);
+  if ("unread" in head)
+    return head;
+  if (!(env["GITHUB_EVENT_NAME"] === "pull_request" && head.out === env["GITHUB_SHA"])) {
+    const event = eventOf(env);
+    const main = event.repository?.default_branch ?? "main";
+    const branch = env["GITHUB_BASE_REF"] || (env["GITHUB_REF"] === `refs/heads/${main}` ? undefined : main);
+    if (branch !== undefined) {
+      const merge = askGit(root, ["merge-base", `origin/${branch}`, "HEAD"]);
+      if ("unread" in merge)
+        return merge;
+      spec = merge.out;
+    } else if (env["GITHUB_EVENT_NAME"] === "push") {
+      const from = pushedFrom(root, event.before);
+      if (from !== undefined)
+        return from;
+    }
+  }
+  const commit = askGit(root, ["rev-parse", "--verify", `${spec}^{commit}`]);
+  return "unread" in commit ? commit : { rev: commit.out };
+}
+
+// tools/kit/src/exemptions.ts
+var EXEMPTION_CHECK = "baseline-ruling";
+var rulingOf = (rulings, id, repo) => rulings.find((ruling) => ruling.id === id && ruling.repo.toLowerCase() === repo.toLowerCase());
+function rulingTerms(ruling, pack, check) {
+  const listed = ruling?.packs[pack];
+  if (listed === undefined)
+    return;
+  if ("count" in listed)
+    return listed.checks === "all" || listed.checks.includes(check) ? { count: listed.count, until: listed.until, of: undefined } : undefined;
+  const own = listed.checks[check];
+  return own === undefined ? undefined : { count: own.count, until: own.until, of: check };
+}
+function fileAt(root, rev, path) {
+  const there = askGit(root, ["ls-tree", "--name-only", rev, "--", path]);
+  if ("unread" in there)
+    return there;
+  if (there.out === "")
+    return { text: undefined };
+  const blob = askGit(root, ["cat-file", "blob", `${rev}:./${posix.normalize(path)}`]);
+  return "unread" in blob ? blob : { text: blob.out };
+}
+var DeclaredBaseline = object({ baseline: string2().optional() });
+function renamedSince(root, rev) {
+  const diff = askGit(root, [
+    "diff",
+    "--relative",
+    "--name-status",
+    "-z",
+    "-M",
+    "--diff-filter=R",
+    rev
+  ]);
+  if ("unread" in diff)
+    return [];
+  const fields = diff.out.split("\x00");
+  const pairs = [];
+  for (let at = 0;at + 2 < fields.length; at += 3)
+    pairs.push([fields[at + 1] ?? "", fields[at + 2] ?? ""]);
+  return pairs;
+}
+var isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+function namesAfter(key, renamed) {
+  return renamed.flatMap(([from, to]) => {
+    if (from === key)
+      return [to];
+    if (!from.startsWith(`${key}/`))
+      return [];
+    const rest = from.slice(key.length);
+    if (to.endsWith(rest))
+      return [to.slice(0, -rest.length)];
+    return posix.dirname(from) === key ? [posix.dirname(to)] : [];
+  });
+}
+function baseRows(root, env, pack) {
+  const base = baseRevision(root, env);
+  if ("unread" in base)
+    return base;
+  const at = base.rev.slice(0, 8);
+  const declaration = fileAt(root, base.rev, DECLARATION_FILE);
+  if ("unread" in declaration)
+    return declaration;
+  const empty = {};
+  const none = { rows: empty, rev: base.rev };
+  if (declaration.text === undefined)
+    return none;
+  let file;
+  try {
+    file = DeclaredBaseline.parse(parsePackEntry(declaration.text, DECLARATION_FILE, pack).config ?? {}).baseline;
+  } catch (error) {
+    if (error instanceof Unavailable && error.code === "PACK_NOT_DECLARED")
+      return none;
+    return { unread: `${DECLARATION_FILE} on ${at}: ${String(error)}` };
+  }
+  if (file === undefined)
+    return none;
+  const baseline = fileAt(root, base.rev, file);
+  if ("unread" in baseline)
+    return baseline;
+  if (baseline.text === undefined)
+    return none;
+  const parsed = parseBaseBaseline(baseline.text);
+  return "unread" in parsed ? { unread: `${file} on ${at} is not a baseline: ${parsed.unread}` } : { ...parsed, rev: base.rev };
+}
+function judgeExemptions(input) {
+  const { root, env, pack, file, sized, rulings } = input;
+  const rows = Object.entries(input.baseline).flatMap(([check, entries]) => input.checks.has(check) ? Object.entries(entries).flatMap(([key, entry]) => entry.count > input.slack(check, key) ? [{ check, key, entry }] : []) : []);
+  const violations = [];
+  const notices = [];
+  let lines;
+  const say = ({ check, key }, message) => {
+    lines ??= readFileSync4(join3(root, file), "utf8").split(`
+`);
+    const from = lines.findIndex((line) => line.includes(`${JSON.stringify(check)}:`));
+    const at = from < 0 ? -1 : lines.findIndex((line, index) => index > from && line.includes(`${JSON.stringify(key)}:`));
+    violations.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: at + 1,
+      message: `${check} "${key}" ${message}`
+    });
+  };
+  const ruled = rows.filter((row) => row.entry.ruling !== undefined);
+  const totals = new Map;
+  if (ruled.length > 0) {
+    const repo = repositoryName(root, env);
+    if (repo === undefined)
+      throw new Unavailable("REPOSITORY_UNKNOWN", `${file} holds ${ruled.length} ruled row(s), and neither GITHUB_REPOSITORY nor a GitHub origin remote says which repository this is`);
+    for (const row of ruled) {
+      const id = row.entry.ruling ?? "";
+      const here = rulingOf(rulings, id, repo);
+      const terms = rulingTerms(here, pack, row.check);
+      if (here === undefined)
+        say(row, rulings.some((ruling) => ruling.id === id) ? `names ruling ${id}, which is not one of ${repo}` : `names ruling ${id}, which is not listed`);
+      else if (terms === undefined)
+        say(row, `names ruling ${id}, which does not cover ${row.check} of pack-${pack} in ${repo}`);
+      else {
+        if (terms.until !== undefined && input.today > terms.until)
+          say(row, `names ruling ${id}, whose day ${terms.until} has passed: its rows had to be gone by then, fix them`);
+        const allowance = terms.of === undefined ? id : `${id} ${terms.of}`;
+        const total = totals.get(allowance) ?? { id, terms, held: 0 };
+        total.held += sized.has(row.check) ? 1 : row.entry.count;
+        totals.set(allowance, total);
+      }
+    }
+    for (const { id, terms, held } of totals.values())
+      if (held > terms.count)
+        violations.push({
+          check: EXEMPTION_CHECK,
+          path: file,
+          line: 0,
+          message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, and it allows ${terms.count} in ${repo}: fix findings until they fit`
+        });
+  }
+  if (rows.length === 0)
+    return { violations, notices };
+  const base = baseRows(root, env, pack);
+  if ("unread" in base) {
+    const unread = `the base of this change cannot be read (${base.unread}), and ${rows.length} row(s) of ${file} are compared with it`;
+    const depth = "write fetch-depth: 2 on the actions/checkout of a pull request or a push to main (0 for any other ref)";
+    if (env["GITHUB_ACTIONS"])
+      throw new Unavailable("BASE_UNREADABLE", `${unread}: ${depth}`);
+    notices.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: 0,
+      message: `${unread}: a new or prolonged exemption is not seen here; in a workflow this stops the run (${depth})`
+    });
+    return { violations, notices };
+  }
+  for (const { id, terms, held } of totals.values()) {
+    let before = 0;
+    for (const [check, entries] of Object.entries(base.rows))
+      if (input.checks.has(check) && (terms.of === undefined || terms.of === check)) {
+        for (const [key, row] of Object.entries(entries))
+          if (row.ruling === id && row.count > input.slack(check, key))
+            before += sized.has(check) ? 1 : row.count;
+      }
+    if (before > 0 && held > before)
+      violations.push({
+        check: EXEMPTION_CHECK,
+        path: file,
+        line: 0,
+        message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, ${before} on the base: room a fix freed is not filled again`
+      });
+  }
+  let renamed;
+  const continued = new Set;
+  const carried = (check, key) => {
+    renamed ??= renamedSince(root, base.rev);
+    if (renamed.length === 0)
+      return;
+    const members = input.members(check, key);
+    const names = new Set([key, ...members]);
+    const moved = renamed.some(([, to]) => names.has(to));
+    for (const [from, row] of Object.entries(base.rows[check] ?? {})) {
+      const id = `${check} ${from}`;
+      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join3(root, from)))
+        continue;
+      if (namesAfter(from, renamed).some((name) => names.has(name)) || moved && members.includes(from)) {
+        continued.add(id);
+        return row;
+      }
+    }
+    return;
+  };
+  for (const row of rows) {
+    const { check, key, entry } = row;
+    const was = base.rows[check]?.[key] ?? (entry.ruling === undefined ? carried(check, key) : undefined);
+    const grown = was !== undefined && entry.count > was.count && !(sized.has(check) && was.counted && was.count === 1);
+    if (entry.ruling !== undefined) {
+      if (grown && (was.ruling !== undefined || sized.has(check)))
+        say(row, `counts ${entry.count}, ${was.count} on the base: the count of a ruled row only goes down`);
+      continue;
+    }
+    if (was?.ruling !== undefined) {
+      say(row, `names no ruling, and it names ${was.ruling} on the base: a ruled row keeps it until the finding is fixed and the row taken out`);
+      continue;
+    }
+    const why = was === undefined ? `is new (count ${entry.count})` : grown ? `counts ${entry.count}, ${was.count} on the base` : was.expires !== undefined && entry.expires > was.expires ? `expires ${entry.expires}, ${was.expires} on the base` : undefined;
+    if (why !== undefined)
+      say(row, `${why}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+  }
+  return { violations, notices };
+}
+
+// tools/kit/src/rulings.ts
+var exemptionRulings = () => [];
 
 // tools/kit/src/rules.ts
-import { existsSync as existsSync3, readdirSync, readFileSync as readFileSync3 } from "fs";
-import { join as join3, relative, sep } from "path";
+import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync5 } from "fs";
+import { join as join4, relative, sep } from "path";
 var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
 function cells(line) {
   const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -9664,9 +9974,9 @@ function titleOf(cell) {
   return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
 }
 function ruleFiles(skillDir) {
-  const reference = join3(skillDir, "reference");
-  const nested = existsSync3(reference) ? readdirSync(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join3(reference, entry)) : [];
-  return [join3(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync3(file));
+  const reference = join4(skillDir, "reference");
+  const nested = existsSync4(reference) ? readdirSync(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join4(reference, entry)) : [];
+  return [join4(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
 }
 function parseRuleTables(skillDir) {
   const rules = [];
@@ -9674,7 +9984,7 @@ function parseRuleTables(skillDir) {
   const seen = new Map;
   for (const full of ruleFiles(skillDir)) {
     const file = relative(skillDir, full).split(sep).join("/");
-    const lines = readFileSync3(full, "utf8").split(`
+    const lines = readFileSync5(full, "utf8").split(`
 `);
     let fenced = false;
     let inTable = false;
@@ -9719,8 +10029,8 @@ function parseRuleTables(skillDir) {
 }
 
 // tools/kit/src/seed.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join4, posix } from "path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { join as join5, posix as posix2 } from "path";
 var SEED_CONFIG_SCHEMA = strictObject({
   command: array(string2()).min(1).optional(),
   dirs: record(string2(), string2()).optional()
@@ -9747,17 +10057,17 @@ var SeedFileSchema = strictObject({
   seeds: array(SeedSchema).min(1)
 });
 function readSeedFiles(dir) {
-  if (!existsSync4(dir))
+  if (!existsSync5(dir))
     return [];
   return readdirSync2(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
-    const parsed = Bun.YAML.parse(readFileSync4(join4(dir, name), "utf8"));
+    const parsed = Bun.YAML.parse(readFileSync6(join5(dir, name), "utf8"));
     const result = SeedFileSchema.safeParse(parsed);
     if (!result.success) {
       const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("SEED_INVALID", `${join4(dir, name)}: ${why}`);
+      throw new Unavailable("SEED_INVALID", `${join5(dir, name)}: ${why}`);
     }
     if (`${result.data.check}.yaml` !== name)
-      throw new Unavailable("SEED_INVALID", `${join4(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
+      throw new Unavailable("SEED_INVALID", `${join5(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
     return result.data;
   });
 }
@@ -9766,15 +10076,15 @@ function runSeed(run, check, seed, rules = []) {
   const dir = run.dirs[seed.scope];
   if (dir === undefined)
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
-  const relative = posix.join(dir, seed.file);
-  const full = join4(run.root, relative);
-  if (posix.isAbsolute(dir) || posix.normalize(dir).startsWith(".."))
+  const relative = posix2.join(dir, seed.file);
+  const full = join5(run.root, relative);
+  if (posix2.isAbsolute(dir) || posix2.normalize(dir).startsWith(".."))
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
   let created;
-  for (let current = posix.normalize(dir);current !== "." && current !== ""; current = posix.dirname(current))
-    if (!existsSync4(join4(run.root, current)))
+  for (let current = posix2.normalize(dir);current !== "." && current !== ""; current = posix2.dirname(current))
+    if (!existsSync5(join5(run.root, current)))
       created = current;
-  const original = existsSync4(full) ? readFileSync4(full) : undefined;
+  const original = existsSync5(full) ? readFileSync6(full) : undefined;
   if (seed.replaces === true && original === undefined)
     throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
   if (seed.replaces !== true && original !== undefined)
@@ -9784,7 +10094,7 @@ function runSeed(run, check, seed, rules = []) {
   process.on("SIGTERM", hold);
   try {
     if (created !== undefined)
-      mkdirSync2(join4(run.root, dir), { recursive: true });
+      mkdirSync2(join5(run.root, dir), { recursive: true });
     writeFileSync3(full, seed.content);
     const [program, ...args] = run.command;
     if (program === undefined)
@@ -9811,7 +10121,7 @@ function runSeed(run, check, seed, rules = []) {
     else
       writeFileSync3(full, original);
     if (created !== undefined)
-      rmSync2(join4(run.root, created), { recursive: true, force: true });
+      rmSync2(join5(run.root, created), { recursive: true, force: true });
     process.off("SIGINT", hold);
     process.off("SIGTERM", hold);
   }
@@ -9826,11 +10136,16 @@ var KIT_BUILTIN_CHECKS = {
   "waiver-observed-match": {
     rules: ["checks/waiver-observed-and-raw-total"],
     guide: "stack-standard reference/rules.gen.md checks/waiver-observed-and-raw-total"
+  },
+  [EXEMPTION_CHECK]: {
+    rules: ["layers/baseline-only-shrinks"],
+    guide: "stack-standard reference/rules.gen.md layers/baseline-only-shrinks"
   }
 };
 var KIT_NON_BASELINABLE_CHECKS = [
   "inline-negative-control",
-  "waiver-observed-match"
+  "waiver-observed-match",
+  EXEMPTION_CHECK
 ];
 var PACKAGE_PREFIX = "pack-";
 function packName(packageName) {
@@ -9839,13 +10154,15 @@ function packName(packageName) {
   return packageName.slice(PACKAGE_PREFIX.length);
 }
 function skillDir(packageRoot, skill) {
-  const candidates = [join5(packageRoot, "skill", skill), join5(packageRoot, "..", "skills", skill)];
-  const found = candidates.find((dir) => existsSync5(join5(dir, "SKILL.md")));
+  const candidates = [join6(packageRoot, "skill", skill), join6(packageRoot, "..", "skills", skill)];
+  const found = candidates.find((dir) => existsSync6(join6(dir, "SKILL.md")));
   if (found === undefined)
     throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
   return found;
 }
-var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--readopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
+var USAGE = `usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK EXEMPTION] [--readopt-baseline CHECK EXEMPTION] [--migrate-baseline EXEMPTION] [--catalog] [--path PATH]
+EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date).
+check refuses (${EXEMPTION_CHECK}): a row without a ruling that is new, counts more or expires later than on the base of the change, so a row adopted with --expires fails until its finding is fixed; a ruled row whose ruling is not listed for this repository, pack and check or is past its until day, or whose ruling's total is passed: the listed one, and the base's once it holds rows of the ruling. In Actions a base that cannot be read stops the run (fetch-depth: 2).`;
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (command !== "check" && command !== "seed" && command !== "guide")
@@ -9858,6 +10175,7 @@ function parseArgs(argv) {
   let migrate = false;
   let expires;
   let issue;
+  let ruling;
   let path = "SKILL.md";
   let catalog = false;
   for (let i = 0;i < rest.length; i++) {
@@ -9884,6 +10202,8 @@ function parseArgs(argv) {
       expires = value();
     else if (arg === "--issue" && command === "check")
       issue = value();
+    else if (arg === "--ruling" && command === "check")
+      ruling = value();
     else if (arg === "--path" && command === "guide")
       path = value();
     else if (arg === "--catalog" && command === "seed")
@@ -9894,23 +10214,17 @@ function parseArgs(argv) {
   const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
   if (modeCount > 1)
     throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
-  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
-    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
-  const adoption = (flag, check) => {
-    if (check === undefined)
-      return;
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", `${flag} requires --expires YYYY-MM-DD and --issue <ref>`);
-    return { check, expires, issue };
+  const given = expires !== undefined || issue !== undefined || ruling !== undefined;
+  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && given)
+    throw new Unavailable("USAGE", "--expires, --issue and --ruling require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
+  const meta = (flag) => {
+    if (expires === undefined !== (issue === undefined) || ruling === undefined && expires === undefined)
+      throw new Unavailable("USAGE", `${flag} requires --ruling NUMBER, or --expires YYYY-MM-DD and --issue <ref>. ${USAGE}`);
+    return { ruling, expires, issue };
   };
-  const adoptBaseline = adoption("--adopt-baseline", adoptCheck);
-  const readoptBaseline = adoption("--readopt-baseline", readoptCheck);
-  let migrateBaselineOption;
-  if (migrate) {
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", "--migrate-baseline requires --expires YYYY-MM-DD and --issue <ref>");
-    migrateBaselineOption = { expires, issue };
-  }
+  const adoptBaseline = adoptCheck === undefined ? undefined : { check: adoptCheck, ...meta("--adopt-baseline") };
+  const readoptBaseline = readoptCheck === undefined ? undefined : { check: readoptCheck, ...meta("--readopt-baseline") };
+  const migrateBaselineOption = migrate ? meta("--migrate-baseline") : undefined;
   return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
 }
 function expandCommand(command) {
@@ -9923,6 +10237,7 @@ class Pack {
   name;
   meta;
   rulesById;
+  warning = new Set;
   constructor(definition) {
     this.definition = definition;
     this.name = packName(definition.packageJson.name);
@@ -9931,13 +10246,13 @@ class Pack {
   config(root) {
     const entry = readPackEntry(root, this.name);
     const version = this.definition.packageJson.version;
-    if (entry.version !== version)
-      throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${this.name} ${entry.version}, this is pack-${this.name} ${version}: pin the declared version`);
+    holdVersion(this.name, entry.version, version);
     const parsed = this.definition.configSchema.safeParse(entry.config ?? {});
     if (!parsed.success) {
       const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
       throw new Unavailable("CONFIG_INVALID", `packs.${this.name}.config: ${why}`);
     }
+    this.warning = new Set(this.definition.warningChecks?.(parsed.data) ?? []);
     return { config: parsed.data, decisions: entry.decisions };
   }
   rules() {
@@ -9945,14 +10260,15 @@ class Pack {
     return this.rulesById;
   }
   severity(check) {
+    if (this.warning.has(check))
+      return "warning";
     return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
   }
-  line(violation) {
-    const severity = this.severity(violation.check);
+  line(violation, severity = this.severity(violation.check)) {
     const builtin = KIT_BUILTIN_CHECKS[violation.check];
     if (builtin !== undefined) {
       return {
-        text: formatViolation(this.name, violation, builtin.rules, builtin.guide),
+        text: formatViolation(this.name, violation, builtin.rules, builtin.guide, severity),
         rules: builtin.rules,
         guide: builtin.guide,
         severity
@@ -9968,8 +10284,9 @@ function emitCheckOutput(pack, options, config, params) {
   const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
   const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
   const rawFailures = unsuppressedRuleViolations + known + waived;
-  const described = (violations) => violations.map((violation) => ({ violation, ...pack.line(violation) })).sort((a, b) => a.text.localeCompare(b.text));
-  const lines = [...described(warnings), ...described(failures)];
+  const described = (violations, severity) => violations.map((violation) => ({ violation, ...pack.line(violation, severity) })).sort((a, b) => a.text.localeCompare(b.text));
+  const notices = params.notices ?? [];
+  const lines = [...described(warnings), ...described(notices, "warning"), ...described(failures)];
   const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
   if (options.json) {
     const data = {
@@ -9988,7 +10305,8 @@ function emitCheckOutput(pack, options, config, params) {
       waiverAudits,
       ...probes !== undefined ? { probes } : {},
       analysed,
-      ...params.marked !== undefined ? { marked: params.marked } : {}
+      ...params.marked !== undefined ? { marked: params.marked } : {},
+      ...params.read !== undefined ? { read: params.read } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -10005,11 +10323,14 @@ function emitCheckOutput(pack, options, config, params) {
       console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
     for (const entry of stale)
       console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
-    const warningPart = warnings.length > 0 ? `, ${warnings.length} warning(s)` : "";
+    const warned = warnings.length + notices.length;
+    const warningPart = warned > 0 ? `, ${warned} warning(s)` : "";
     const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
     const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
     const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
     console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
+    if (params.read !== undefined)
+      console.error(`pack-${pack.name} ${formatRead(params.read)}`);
     for (const [check, count] of Object.entries(params.marked ?? {}))
       console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
   }
@@ -10019,21 +10340,22 @@ var sizeOf = (entries = {}) => {
   const rows = Object.values(entries);
   return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
 };
-async function check2(pack, options, today) {
+async function check2(pack, options, { today, env, rulings }) {
   const { config, decisions } = pack.config(options.root);
   const ids = new Set(pack.definition.checks.map((c) => c.id));
+  const sized = new Set(pack.definition.checks.filter((c) => c.rowIsSize === true).map((c) => c.id));
   const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
   const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
   const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
   const assertBaselinableEntries = (path, baseline) => {
-    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
+    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.values(entries).some((entry) => entry.ruling === undefined || !until.has(check))).map(([check]) => check);
     if (forbidden.length > 0) {
       const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
       throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
     }
     for (const [check, entries] of Object.entries(baseline))
       for (const [key, entry] of Object.entries(entries))
-        if (tooLate(check, entry.expires))
+        if (entry.expires !== undefined && tooLate(check, entry.expires))
           throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
   };
   let adopting = options.adoptBaseline ?? options.readoptBaseline;
@@ -10044,11 +10366,17 @@ async function check2(pack, options, today) {
   if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
     throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
   }
+  const covers = (ruling) => {
+    const repo = ruling === undefined ? undefined : repositoryName(options.root, env);
+    const listed = repo === undefined ? undefined : rulingOf(rulings, ruling ?? "", repo);
+    return (id) => rulingTerms(listed, pack.name, id) !== undefined;
+  };
   if (adopting !== undefined) {
-    if (nonBaselinable.has(adopting.check)) {
+    const ruled = adopting.ruling !== undefined && (adopting.expires === undefined || covers(adopting.ruling)(adopting.check));
+    if (nonBaselinable.has(adopting.check) && !(ruled && until.has(adopting.check))) {
       throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
     }
-    if (tooLate(adopting.check, adopting.expires)) {
+    if (!ruled && adopting.expires !== undefined && tooLate(adopting.check, adopting.expires)) {
       throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
     }
     if (!ids.has(adopting.check)) {
@@ -10057,7 +10385,7 @@ async function check2(pack, options, today) {
   }
   let preloadedBaseline;
   if (config.baseline !== undefined && options.migrateBaseline === undefined) {
-    const baselinePath = join5(options.root, config.baseline);
+    const baselinePath = join6(options.root, config.baseline);
     preloadedBaseline = readBaseline(baselinePath);
     assertBaselinableEntries(baselinePath, preloadedBaseline);
   }
@@ -10093,25 +10421,27 @@ async function check2(pack, options, today) {
   let stale = [];
   let expired = [];
   let known = 0;
+  let notices = [];
   if (config.baseline !== undefined) {
-    const path = join5(options.root, config.baseline);
+    const path = join6(options.root, config.baseline);
     let baseline;
     if (options.migrateBaseline !== undefined) {
-      const countedFiles = new Set(pack.definition.checks.filter((c) => c.legacyRowCountsFile === true).map((c) => c.id));
-      baseline = migrateBaseline(path, options.migrateBaseline, today, errors, countedFiles);
+      const meta = { ...options.migrateBaseline, covers: covers(options.migrateBaseline.ruling) };
+      baseline = migrateBaseline(path, meta, today, errors, sized);
       assertBaselinableEntries(path, baseline);
       writeBaseline(path, baseline);
     } else {
       baseline = preloadedBaseline ?? readBaseline(path);
       assertBaselinableEntries(path, baseline);
       if (adopting !== undefined) {
-        const meta = { expires: adopting.expires, issue: adopting.issue, edition: pack.definition.packageJson.version };
+        const { check: _check, ...exemption } = adopting;
+        const meta = { ...exemption, covers: covers(adopting.ruling), edition: pack.definition.packageJson.version };
         if (options.readoptBaseline === undefined)
           baseline = adopt(errors, baseline, adopting.check, meta, today);
         else {
           const before = baseline[adopting.check];
           baseline = readopt(errors, baseline, adopting.check, meta, today);
-          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires < today).length;
+          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires !== undefined && entry.expires < today).length;
           const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
           console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
         }
@@ -10123,10 +10453,26 @@ async function check2(pack, options, today) {
     }
     const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
     ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
+    const exemptions = judgeExemptions({
+      root: options.root,
+      env,
+      pack: pack.name,
+      file: config.baseline,
+      baseline,
+      checks: failing,
+      sized,
+      slack: result.slack ?? (() => 0),
+      members: (check, key) => errors.find((violation) => violation.check === check && (violation.key ?? violation.path) === key)?.members ?? [],
+      rulings,
+      today
+    });
+    failures = [...failures, ...exemptions.violations];
+    notices = exemptions.notices;
   }
   return emitCheckOutput(pack, options, config, {
     failures,
     warnings,
+    notices,
     stale,
     expired,
     known,
@@ -10134,13 +10480,14 @@ async function check2(pack, options, today) {
     waiverAudits: result.waiverAudits ?? [],
     probes,
     analysed: result.analysed,
-    marked: result.marked
+    marked: result.marked,
+    read: result.read
   });
 }
 function seed(pack, options) {
   const { config } = pack.config(options.root);
   const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
-  const files = readSeedFiles(join5(pack.definition.packageRoot, "seeded"));
+  const files = readSeedFiles(join6(pack.definition.packageRoot, "seeded"));
   if (files.length === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
   const outcomes = [];
@@ -10153,8 +10500,10 @@ function seed(pack, options) {
         catalogOnly++;
       else if (offChecks.includes(file.check))
         off++;
-      else
-        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, one, file.rules));
+      else {
+        const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
+        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, expected, file.rules));
+      }
     }
   if (!outcomes.some((outcome) => outcome.expect !== "pass"))
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
@@ -10177,10 +10526,10 @@ function guide(pack, options) {
   const relativePath = normalize(options.path);
   if (isAbsolute(relativePath) || relativePath.startsWith(".."))
     throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
-  const file = join5(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
-  if (!existsSync5(file))
+  const file = join6(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
+  if (!existsSync6(file))
     throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
-  process.stdout.write(readFileSync5(file));
+  process.stdout.write(readFileSync7(file));
   return 0;
 }
 async function runPack(definition, argv, runtime) {
@@ -10188,11 +10537,11 @@ async function runPack(definition, argv, runtime) {
   const json = argv.includes("--json");
   try {
     const options = parseArgs(argv);
-    const today = runtime?.today ?? isoToday();
+    const today = runtime.today ?? isoToday();
     if (!isValidIsoDate(today))
       throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
     if (options.command === "check")
-      return await check2(pack, options, today);
+      return await check2(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings() });
     if (options.command === "seed")
       return seed(pack, options);
     return guide(pack, options);
@@ -10208,6 +10557,549 @@ async function runPack(definition, argv, runtime) {
     return 2;
   }
 }
+// tools/kit/src/std.ts
+var nonEmptyStrings = () => array(string2().min(1));
+var STD_CONFIG_PROPERTIES = {
+  ciWorkflow: strictObject({
+    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
+    commands: nonEmptyStrings().min(1).optional()
+  }).optional(),
+  renovatePreset: strictObject({
+    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
+  }).optional(),
+  testNames: strictObject({
+    globs: nonEmptyStrings().min(1).optional(),
+    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
+  }).optional()
+};
+var globs = () => array(string2().min(1)).default([]);
+var LAYERS_CONFIG_SCHEMA = array(strictObject({
+  name: string2().regex(/^[a-z][a-z0-9-]*$/),
+  paths: array(string2().min(1)).min(1),
+  packages: globs(),
+  mayImport: globs(),
+  externals: strictObject({
+    allow: array(string2().min(1)).optional(),
+    deny: globs()
+  }).prefault({}),
+  allowTypeImports: boolean2().default(false),
+  isolated: boolean2().default(false),
+  empty: boolean2().default(false)
+})).default([]);
+// packs/stack-standard/skills/stack-standard/reference/stack-policy.json
+var stack_policy_default = {
+  schemaVersion: 1,
+  updatedAt: "2026-12-17",
+  schema: {
+    effectStandard: {
+      package: "effect",
+      minMajor: 4,
+      replacement: "effect@^4 (Effect Schema)"
+    },
+    nonEffectStandard: {
+      package: "zod",
+      minMajor: 4,
+      replacement: "zod@^4"
+    },
+    banned: [
+      {
+        package: "ajv",
+        category: "schema",
+        reason: "\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uB3C4\uAD6C\uAC00 \uC544\uB2C8\uB2E4(schema/no-ajv-dependency)",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "ajv-formats",
+        category: "schema",
+        reason: "ajv \uBCF4\uC870 \uD328\uD0A4\uC9C0\uB294 \uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uB3C4\uAD6C\uAC00 \uC544\uB2C8\uB2E4(schema/no-ajv-dependency)",
+        replacement: "Effect Schema \uD544\uD130 \uB610\uB294 zod@^4 \uB0B4\uC7A5 format \uAC80\uC99D\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "ajv-keywords",
+        category: "schema",
+        reason: "ajv \uBCF4\uC870 \uD328\uD0A4\uC9C0\uB294 \uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uB3C4\uAD6C\uAC00 \uC544\uB2C8\uB2E4(schema/no-ajv-dependency)",
+        replacement: "Effect Schema \uB610\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "yup",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "joi",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "valibot",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "arktype",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "typebox",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "@sinclair/typebox",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "superstruct",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "io-ts",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "class-validator",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uB370\uCF54\uB808\uC774\uD130 \uAE30\uBC18 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "zod-to-json-schema",
+        category: "schema",
+        reason: "Zod v4\uC5D0 z.toJSONSchema()\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uBCC4\uB3C4 \uD328\uD0A4\uC9C0\uAC00 \uBD88\uD544\uC694\uD558\uB2E4",
+        replacement: "zod@^4\uC758 z.toJSONSchema() \uB610\uB294 Effect Schema.toJsonSchemaDocument()\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      }
+    ]
+  },
+  lintFormat: {
+    banned: [
+      {
+        package: "eslint",
+        category: "lint-format",
+        reason: "TypeScript \uB9B0\uD130 \uC815\uBCF8\uC740 oxlint(vp lint) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint(oxlint)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "prettier",
+        category: "lint-format",
+        reason: "TypeScript \uD3EC\uB9F7\uD130 \uC815\uBCF8\uC740 oxfmt(vp fmt) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp fmt(oxfmt)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "@biomejs/biome",
+        category: "lint-format",
+        reason: "TypeScript \uB9B0\uD2B8\xB7\uD3EC\uB9F7 \uC815\uBCF8\uC740 oxlint\xB7oxfmt(vite-plus) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "biome",
+        category: "lint-format",
+        reason: "TypeScript \uB9B0\uD2B8\xB7\uD3EC\uB9F7 \uC815\uBCF8\uC740 oxlint\xB7oxfmt(vite-plus) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "rome",
+        category: "lint-format",
+        reason: "\uD3D0\uAE30\uB41C \uBE44\uD45C\uC900 \uB9B0\uD130\xB7\uD3EC\uB9F7\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "tslint",
+        category: "lint-format",
+        reason: "\uD3D0\uAE30\uB41C \uBE44\uD45C\uC900 \uB9B0\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint(oxlint)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "stylelint",
+        category: "lint-format",
+        reason: "\uBE44\uD45C\uC900 \uB450 \uBC88\uC9F8 \uB9B0\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "standard",
+        category: "lint-format",
+        reason: "\uBE44\uD45C\uC900 \uB450 \uBC88\uC9F8 \uB9B0\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      }
+    ],
+    bannedConfigFiles: [
+      ".eslintrc",
+      ".eslintrc.js",
+      ".eslintrc.cjs",
+      ".eslintrc.json",
+      ".eslintrc.yaml",
+      ".eslintrc.yml",
+      "eslint.config.js",
+      "eslint.config.mjs",
+      "eslint.config.cjs",
+      "eslint.config.ts",
+      ".prettierrc",
+      ".prettierrc.js",
+      ".prettierrc.cjs",
+      ".prettierrc.json",
+      ".prettierrc.yaml",
+      ".prettierrc.yml",
+      "prettier.config.js",
+      "prettier.config.mjs",
+      "prettier.config.cjs",
+      "biome.json",
+      "biome.jsonc"
+    ]
+  },
+  banned: [
+    {
+      package: "jest",
+      category: "test",
+      reason: "TypeScript \uD14C\uC2A4\uD2B8 \uB7EC\uB108 \uC815\uBCF8\uC740 bun test(React \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB9CC vitest)\uB2E4",
+      replacement: "bun test(React \uB77C\uC774\uBE0C\uB7EC\uB9AC \uD328\uD0A4\uC9C0\uB9CC vitest)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ts-jest",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "mocha",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "chai",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uB2E8\uC5B8 \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB2E4",
+      replacement: "bun:test\uC758 expect\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ava",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "jasmine",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "tap",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "axios",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect/unstable/http(HttpClient), \uBE44-Effect\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "got",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect HttpClient \uB610\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "node-fetch",
+      category: "http-util",
+      reason: "Bun\xB7Node\uC5D0 \uD45C\uC900 fetch\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uC788\uB2E4",
+      replacement: "\uC804\uC5ED fetch \uB610\uB294 Effect HttpClient\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "isomorphic-fetch",
+      category: "http-util",
+      reason: "\uD45C\uC900 fetch\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uC788\uB2E4",
+      replacement: "\uC804\uC5ED fetch \uB610\uB294 Effect HttpClient\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "cross-fetch",
+      category: "http-util",
+      reason: "\uD45C\uC900 fetch\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uC788\uB2E4",
+      replacement: "\uC804\uC5ED fetch \uB610\uB294 Effect HttpClient\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "superagent",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect HttpClient \uB610\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "request",
+      category: "http-util",
+      reason: "\uD3D0\uAE30\uB41C \uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect HttpClient \uB610\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "lodash",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uBC94\uC6A9 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "\uD45C\uC900 JS/TS \uCEEC\uB809\uC158 \uC5F0\uC0B0 \uB610\uB294 Effect Array/Record \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "lodash-es",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uBC94\uC6A9 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "\uD45C\uC900 JS/TS \uCEEC\uB809\uC158 \uC5F0\uC0B0 \uB610\uB294 Effect Array/Record \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "underscore",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uBC94\uC6A9 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "\uD45C\uC900 JS/TS \uCEEC\uB809\uC158 \uC5F0\uC0B0 \uB610\uB294 Effect \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ramda",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uD568\uC218\uD615 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "Effect pipe\xB7Array\xB7Record \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "moment",
+      category: "http-util",
+      reason: "\uD3D0\uAE30\uB41C \uB0A0\uC9DC \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB2E4",
+      replacement: "\uC0AC\uB78C\uC5D0\uAC8C \uBCF4\uC774\uB294 \uB0A0\uC9DC \uD45C\uC2DC\xB7\uB2EC\uB825 \uACC4\uC0B0\uC740 date-fns, \uC11C\uBC84 \uB3C4\uBA54\uC778 \uC2DC\uAC01\uC740 Effect DateTime",
+      severity: "error"
+    },
+    {
+      package: "dayjs",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uB0A0\uC9DC \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB2E4",
+      replacement: "\uC0AC\uB78C\uC5D0\uAC8C \uBCF4\uC774\uB294 \uB0A0\uC9DC \uD45C\uC2DC\xB7\uB2EC\uB825 \uACC4\uC0B0\uC740 date-fns, \uC11C\uBC84 \uB3C4\uBA54\uC778 \uC2DC\uAC01\uC740 Effect DateTime",
+      severity: "error"
+    },
+    {
+      package: "prisma",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "@prisma/client",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "typeorm",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "sequelize",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "mongoose",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ODM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "knex",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 \uCFFC\uB9AC \uBE4C\uB354\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "mikro-orm",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "webpack",
+      category: "bundler-runtime",
+      reason: "\uBE44\uD45C\uC900 \uBC88\uB4E4\uB7EC\uB2E4",
+      replacement: "vite-plus(vite) \uB610\uB294 bun build\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "parcel",
+      category: "bundler-runtime",
+      reason: "\uBE44\uD45C\uC900 \uBC88\uB4E4\uB7EC\uB2E4",
+      replacement: "vite-plus(vite) \uB610\uB294 bun build\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "gulp",
+      category: "bundler-runtime",
+      reason: "\uD3D0\uAE30\uB41C \uD0DC\uC2A4\uD06C \uB7EC\uB108\uB2E4",
+      replacement: "package.json \uC2A4\uD06C\uB9BD\uD2B8\uC640 bun\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "grunt",
+      category: "bundler-runtime",
+      reason: "\uD3D0\uAE30\uB41C \uD0DC\uC2A4\uD06C \uB7EC\uB108\uB2E4",
+      replacement: "package.json \uC2A4\uD06C\uB9BD\uD2B8\uC640 bun\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "browserify",
+      category: "bundler-runtime",
+      reason: "\uD3D0\uAE30\uB41C \uBC88\uB4E4\uB7EC\uB2E4",
+      replacement: "vite-plus(vite) \uB610\uB294 bun build\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ts-node",
+      category: "bundler-runtime",
+      reason: "Bun\uC774 TypeScript\uB97C \uC9C1\uC811 \uC2E4\uD589\uD55C\uB2E4",
+      replacement: "bun\uC744 \uC9C1\uC811 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "tsx",
+      category: "bundler-runtime",
+      reason: "Bun\uC774 TypeScript\uB97C \uC9C1\uC811 \uC2E4\uD589\uD55C\uB2E4",
+      replacement: "bun\uC744 \uC9C1\uC811 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "@effect/language-service",
+      category: "type-check",
+      reason: "@effect/language-service npm \uD328\uD0A4\uC9C0\uB294 deprecated\uB2E4(Effect-TS/language-service)",
+      replacement: "@effect/tsgo\uB97C \uC0AC\uC6A9\uD55C\uB2E4(tsconfig compilerOptions.plugins[].name \uBB38\uC790\uC5F4\uB9CC '@effect/language-service' \uC720\uC9C0)",
+      severity: "error"
+    }
+  ],
+  deprecatedScopes: [
+    {
+      prefix: "@journeykit/",
+      reason: "\uACF5\uAC1C \uD328\uD0A4\uC9C0\uB294 @rhodeve/* \uB610\uB294 @monotide/*\uB85C \uC774\uC804\uC744 \uB9C8\uCCD0 \uC61B \uC2A4\uCF54\uD504\uB97C \uC4F0\uC9C0 \uC54A\uB294\uB2E4(\uADDC\uCE59 dependencies/no-deprecated-scope)",
+      replacements: {
+        "@journeykit/vivid-ui": "@rhodeve/rhei-ui",
+        "@journeykit/atip": "@monotide/atip",
+        "@journeykit/atip-check": "@monotide/atip-check",
+        "@journeykit/canon": "@monotide/canon"
+      },
+      defaultReplacement: "@rhodeve/* \uB610\uB294 @monotide/* \uACF5\uC2DD \uC2A4\uCF54\uD504 \uD328\uD0A4\uC9C0\uB85C \uAD50\uCCB4\uD55C\uB2E4"
+    }
+  ],
+  rustCrates: {
+    banned: [
+      {
+        crate: "openssl",
+        category: "rust-crates",
+        reason: "TLS\uB294 pure-Rust rustls\uB97C \uD45C\uC900\uC73C\uB85C \uC0AC\uC6A9\uD55C\uB2E4",
+        replacement: "rustls",
+        severity: "error"
+      },
+      {
+        crate: "lazy_static",
+        category: "rust-crates",
+        reason: "\uD45C\uC900 \uB77C\uC774\uBE0C\uB7EC\uB9AC std::sync::LazyLock\uC73C\uB85C \uB300\uCCB4\uB418\uC5C8\uB2E4",
+        replacement: "std::sync::LazyLock",
+        severity: "error"
+      },
+      {
+        crate: "once_cell",
+        category: "rust-crates",
+        reason: "\uD45C\uC900 \uB77C\uC774\uBE0C\uB7EC\uB9AC std::sync::OnceLock\xB7LazyLock\uC73C\uB85C \uB300\uCCB4\uB418\uC5C8\uB2E4",
+        replacement: "std::sync::OnceLock \uB610\uB294 std::sync::LazyLock",
+        severity: "error"
+      }
+    ]
+  }
+};
+
+// tools/kit/src/stack-oxlint.ts
+function errorRules(rules) {
+  const isError = (rule) => rule.severity === "error";
+  if (!rules.every(isError))
+    throw new Error('stack-policy.json: the severity of a banned rule must be "error"');
+  return rules;
+}
+var DEFAULT_STACK_POLICY = {
+  ...stack_policy_default,
+  schema: { ...stack_policy_default.schema, banned: errorRules(stack_policy_default.schema.banned) },
+  lintFormat: {
+    ...stack_policy_default.lintFormat,
+    banned: errorRules(stack_policy_default.lintFormat.banned)
+  },
+  banned: errorRules(stack_policy_default.banned),
+  rustCrates: {
+    ...stack_policy_default.rustCrates,
+    banned: errorRules(stack_policy_default.rustCrates.banned)
+  }
+};
+// tools/kit/src/stack-config.ts
+var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
+var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
+var STACK_POLICY_CONFIG_SCHEMA = strictObject({
+  waivers: array(strictObject({
+    package: singleLineNonEmpty,
+    scope: singleLineOptional,
+    reason: singleLineNonEmpty,
+    issue: singleLineNonEmpty,
+    expires: singleLineNonEmpty,
+    observed: singleLineNonEmpty,
+    rawFailures: int().min(1)
+  })).optional(),
+  exclude: array(string2().min(1)).optional()
+}).optional();
 // tools/kit/src/test-path.ts
 var TEST_PATH = /(?:^|\/)(?:tests?|__tests__|fixtures|__fixtures__)\/|\.test\.[^/]+$/;
 var isTestPath = (path) => TEST_PATH.test(path);
@@ -10218,16 +11110,16 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/docs/checks/src/commands/render.ts
-import { existsSync as existsSync12, readFileSync as readFileSync11, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
-import { join as join14, resolve as resolve4 } from "path";
+import { existsSync as existsSync13, readFileSync as readFileSync13, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
+import { join as join15, resolve as resolve4 } from "path";
 
 // packs/docs/checks/src/checks/generated.ts
-import { existsSync as existsSync11, readFileSync as readFileSync10 } from "fs";
-import { join as join12 } from "path";
+import { existsSync as existsSync12, readFileSync as readFileSync12 } from "fs";
+import { join as join13 } from "path";
 
 // packs/docs/checks/src/data.ts
-import { existsSync as existsSync9, readFileSync as readFileSync9, statSync as statSync2 } from "fs";
-import { join as join10, posix as posix3 } from "path";
+import { existsSync as existsSync10, readFileSync as readFileSync11, statSync as statSync3 } from "fs";
+import { join as join11, posix as posix4 } from "path";
 
 // packs/docs/checks/src/render/words.ts
 var LANGUAGES = ["ko", "en"];
@@ -10266,7 +11158,7 @@ var WORDS = {
 
 // packs/docs/checks/package.json
 var name = "pack-docs";
-var version2 = "12.4.0";
+var version2 = "13.0.2";
 
 // packs/docs/checks/src/config.ts
 var PACK = "docs";
@@ -10290,8 +11182,7 @@ var CONFIG_SCHEMA = strictObject({
 });
 function loadConfig(root) {
   const entry = readPackEntry(root, PACK);
-  if (entry.version !== version2)
-    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${PACK} ${entry.version}, this is pack-${PACK} ${version2}: pin the declared version`);
+  holdVersion(PACK, entry.version, version2);
   const parsed = CONFIG_SCHEMA.safeParse(entry.config ?? {});
   if (!parsed.success) {
     const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
@@ -10302,7 +11193,7 @@ function loadConfig(root) {
 
 // packs/docs/checks/src/files.ts
 import { readdirSync as readdirSync3 } from "fs";
-import { join as join6 } from "path";
+import { join as join7 } from "path";
 var GLOB_CHARS = /[*?[\]{}]/;
 function excludes(entry, path) {
   const trimmed = entry.replace(/\/+$/, "");
@@ -10314,7 +11205,7 @@ function walkFiles(root, include, exclude) {
   const globs = include.map((glob) => new Bun.Glob(glob));
   const out = [];
   const walk = (relative) => {
-    for (const entry of readdirSync3(join6(root, relative), { withFileTypes: true })) {
+    for (const entry of readdirSync3(join7(root, relative), { withFileTypes: true })) {
       const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
       if (exclude.some((ex) => excludes(ex, path)))
         continue;
@@ -10491,7 +11382,7 @@ var TYPES = {
   object: looseObject({})
 };
 var type = _enum(["string", "number", "integer", "boolean", "null", "array", "object"]);
-var count = int().nonnegative();
+var count2 = int().nonnegative();
 var branches = array(unknown()).min(1);
 var named = record(string2(), unknown());
 var names = array(string2());
@@ -10510,15 +11401,15 @@ var KEYWORDS = object({
   dependentSchemas: named,
   dependentRequired: record(string2(), names),
   required: names,
-  minProperties: count,
-  maxProperties: count,
-  minItems: count,
-  maxItems: count,
-  minContains: count,
-  maxContains: count,
+  minProperties: count2,
+  maxProperties: count2,
+  minItems: count2,
+  maxItems: count2,
+  minContains: count2,
+  maxContains: count2,
   uniqueItems: boolean2(),
-  minLength: count,
-  maxLength: count,
+  minLength: count2,
+  maxLength: count2,
   pattern: string2(),
   format: string2(),
   minimum: number2(),
@@ -10563,6 +11454,19 @@ var shownBranch = (node, pointer) => {
   const text = JSON.stringify(node);
   return text.length <= 80 ? text : pointer;
 };
+function built(slot) {
+  if (slot.known === undefined)
+    throw new Error(`${slot.pointer}: \uC2A4\uD0A4\uB9C8\uB97C \uB2E4 \uC77D\uAE30 \uC804\uC5D0 \uD310\uC815\uD588\uB2E4`);
+  return slot.known;
+}
+function assertKeywords(node, pointer) {
+  const shape = KEYWORDS.safeParse(node);
+  if (shape.success)
+    return;
+  const issue = shape.error.issues[0];
+  const keyword = String(issue?.path[0]);
+  throw new Error(`${pointer}/${keyword}: \`${keyword}\` \uAC12\uC774 JSON Schema \uD615\uC2DD\uC774 \uC544\uB2C8\uB2E4 (${issue?.message})`);
+}
 function refuseEndlessRefs(slots) {
   const done = new Set;
   const walk = (slot, trail) => {
@@ -10596,7 +11500,7 @@ function createCompiler(follow) {
     const slot = found ?? { resource, pointer, sameValue: [] };
     holder?.sameValue.push(slot);
     if (found !== undefined)
-      return found.known ?? lazy(() => found.known);
+      return found.known ?? lazy(() => built(found));
     compiled.set(node, [...slots, slot]);
     made.push(slot);
     slot.known = build(node, slot);
@@ -10608,12 +11512,7 @@ function createCompiler(follow) {
       if (Object.hasOwn(node, keyword))
         throw new Error(`${pointer}/${keyword}: \`${keyword}\` \uD0A4\uC6CC\uB4DC\uB294 \uC77D\uC9C0 \uBABB\uD55C\uB2E4`);
     }
-    const shape = KEYWORDS.safeParse(node);
-    if (!shape.success) {
-      const issue = shape.error.issues[0];
-      const keyword = String(issue?.path[0]);
-      throw new Error(`${pointer}/${keyword}: \`${keyword}\` \uAC12\uC774 JSON Schema \uD615\uC2DD\uC774 \uC544\uB2C8\uB2E4 (${issue?.message})`);
-    }
+    assertKeywords(node, pointer);
     const words = node;
     for (const [exclusive, limit] of EXCLUSIVE)
       if (typeof words[exclusive] === "boolean" && words[limit] === undefined)
@@ -10728,11 +11627,7 @@ function createCompiler(follow) {
       const report = (message, ...path) => void context.issues.push({ code: "custom", message, path: [...path], input: value });
       const apply = (schema, inner, ...path) => {
         for (const issue of schema.safeParse(inner).error?.issues ?? [])
-          context.issues.push({
-            ...issue,
-            path: [...path, ...issue.path],
-            input: inner
-          });
+          context.issues.push(Object.assign({ ...issue }, { path: [...path, ...issue.path], input: inner }));
       };
       const forward = (error, name) => {
         for (const issue of error?.issues ?? [])
@@ -10870,61 +11765,23 @@ function objectRules(pointer, words, part, same, optional, rules) {
 }
 
 // packs/docs/checks/src/pinned.ts
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "fs";
-import { join as join8 } from "path";
+import { existsSync as existsSync8, readFileSync as readFileSync9 } from "fs";
+import { join as join9 } from "path";
 
-// packs/docs/checks/src/checks/pins.ts
+// packs/docs/checks/src/copies.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync6, readdirSync as readdirSync4, readFileSync as readFileSync6 } from "fs";
-import { join as join7 } from "path";
-
-// packs/docs/checks/src/schemas/ids.ts
-var META_SCHEMA_ID = "urn:pack-docs:meta";
-var PINS_SCHEMA_ID = "urn:pack-docs:pins";
-var RENDER_SCHEMA_ID = "urn:pack-docs:render";
-var INVARIANTS_SCHEMA_ID = "urn:pack-docs:invariants";
-
-// packs/docs/checks/src/schemas/pins.ts
-var pin = strictObject({
-  id: string2().regex(/^[a-z][a-z0-9.-]*$/).meta({
-    title: "id",
-    description: "\uC0AC\uBCF8 \uD30C\uC77C \uC774\uB984\uC5D0\uC11C `.schema.json`, `.invariants.json`, `.render.json`, `.openapi.json`, `.asyncapi.json`\uC744 \uB5BC\uACE0, \uADF8 \uBC16\uC758 \uC815\uBCF8 \uB370\uC774\uD130 \uC0AC\uBCF8\uC740 `.json`\uC774\uB098 `.yaml`\uC744 \uB5C0 id. \uC810\uC774 \uB4E0 \uC774\uB984(`atip.cli`)\uB3C4 \uB41C\uB2E4. \uBAA9\uB85D \uC548\uC5D0\uC11C \uACB9\uCE60 \uC218 \uC788\uB2E4(`kinds.schema.json`\uACFC `kinds.json`). \uAE30\uB85D\uC744 \uAD6C\uBCC4\uD558\uB294 \uAC12\uC740 `file`\uC774\uB2E4."
-  }),
-  file: string2().regex(/^(?!pins\.json$)[a-z][a-z0-9.-]*\.(json|yaml)$/).meta({
-    title: "\uC0AC\uBCF8",
-    description: "`docs/schemas/` \uC548\uC758 \uC0AC\uBCF8 \uD30C\uC77C \uC774\uB984. \uC815\uBCF8 \uB370\uC774\uD130 \uC0AC\uBCF8\uC740 \uC6D0\uBCF8 \uD30C\uC77C \uC774\uB984(`kinds.json`)\uC774\uACE0, `pin --as`\uB85C \uB2E4\uB978 \uC774\uB984(`writing-standard.rules.json`)\uC744 \uC904 \uC218 \uC788\uB2E4. YAML \uC815\uBCF8 \uB370\uC774\uD130 \uC0AC\uBCF8\uC740 `<\uC774\uB984>.yaml`\uC774\uB2E4. \uBAA9\uB85D \uD30C\uC77C \uC774\uB984\uC778 `pins.json`\uC740 \uC0AC\uBCF8 \uC774\uB984\uC774 \uB420 \uC218 \uC5C6\uB2E4. \uBAA9\uB85D \uC548\uC5D0\uC11C \uACB9\uCE58\uC9C0 \uC54A\uB294\uB2E4."
-  }),
-  repo: string2().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/).meta({ title: "\uC815\uBCF8 \uC800\uC7A5\uC18C" }),
-  path: string2().min(1).meta({ title: "\uC815\uBCF8 \uACBD\uB85C" }),
-  commit: string2().regex(/^[0-9a-f]{40}$/).meta({ title: "\uCEE4\uBC0B" }),
-  sha256: string2().regex(/^[0-9a-f]{64}$/).meta({ title: "sha256" })
-});
-var PinsSchema = strictObject({
-  $schema: string2(),
-  schemaVersion: literal(1),
-  pins: array(pin).meta({ title: "\uC0AC\uBCF8" })
-}).meta({
-  $id: PINS_SCHEMA_ID,
-  title: "\uACE0\uC815 \uC0AC\uBCF8 \uAE30\uB85D",
-  description: "\uC81C\uD488 \uC800\uC7A5\uC18C\uC758 `docs/schemas/pins.json`. \uB2E4\uB978 \uC800\uC7A5\uC18C\uAC00 \uC815\uBCF8\uC778 \uC2A4\uD0A4\uB9C8, \uBD88\uBCC0\uC2DD, \uB80C\uB354 \uBA85\uC138, OpenAPI, AsyncAPI, \uC815\uBCF8 \uB370\uC774\uD130(JSON, YAML)\uC758 \uC0AC\uBCF8\uB9C8\uB2E4 \uCD9C\uCC98\uC640 \uD574\uC2DC\uB97C \uC801\uB294\uB2E4. `pack-docs pin`\uB9CC \uC774 \uD30C\uC77C\uACFC \uC0AC\uBCF8\uC744 \uC4F4\uB2E4."
-});
-
-// packs/docs/checks/src/internal-marks.ts
-var DATA_REF = /^(?:[a-z][a-z0-9+.-]*:\S+|[A-Z]{2}-[1-9][0-9]*)$/i;
-var INTERNAL_REF = /^(?:(?!(?:git|https?):)[a-z][a-z0-9+.-]*:\S|[a-z]{2}-[1-9][0-9]*$)/i;
-var MESSAGE_REF = /(?!)/g;
-var PUBLIC_SUMMARY = "\uACF5\uAC1C \uC800\uC7A5\uC18C(config `public: true`)\uC758 \uB370\uC774\uD130\uC5D0 \uC788\uB294 \uBE44\uACF5\uAC1C \uCD9C\uCC98(`sources`\uC758 `visibility: internal`, `git:`\xB7`http:`\xB7`https:`\uAC00 \uC544\uB2CC `ref`), \uC0AC\uC124\uB9DD \uC8FC\uC18C(`*.intranet.*`), \uB85C\uCEEC \uACBD\uB85C(`/Users/<\uC774\uB984>`, `/Volumes/`, `/home/<\uC774\uB984>`), \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C, config `publicDeny`\uC5D0 \uC801\uC740 \uB9D0 (DATA-18)";
-var STORAGE_REF = /(?<![A-Za-z0-9+.-])s3:\/\/[A-Za-z0-9._-]+/i;
-var STORAGE_CODE_REF = /(s3:\/\/|\/Volumes\/(?:<[^<>`]*>|[^/\s`<>]+)\/)((?:<[^<>`]*>|[^\s`<>)"'])*)/g;
-var MOUNT_MESSAGE = "\uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C(`/Volumes/<\uC774\uB984>/`)\uB294 \uBCF8\uBB38, \uAC01\uC8FC, front matter \uC5B4\uB514\uC5D0\uB3C4 \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC758 \uC0C1\uB300 \uACBD\uB85C\uB098 \uACF5\uAC1C URI\uB97C \uC4F4\uB2E4";
-var STORAGE_MESSAGE = "\uC124\uACC4\uC11C \uBCF8\uBB38\uC5D0 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uB97C \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC5D0\uC11C \uC790\uAE30\uC644\uACB0\uB85C \uC4F0\uACE0 \uCD9C\uCC98\uB294 \uAC01\uC8FC\uB098 sources[].ref\uB85C \uB0A8\uAE34\uB2E4";
-var SELF_CONTAINED_SUMMARY = "\uC124\uACC4\uC11C \uD310 \uD3F4\uB354(spec/, product/) \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C (DATA-19)";
-var LAYOUT_SUMMARY = "\uC124\uACC4\uC11C(design) \uC7A5 \uD30C\uC77C \uBC88\uD638(00\uBD80\uD130 1\uC529 \uC5F0\uC18D)\uC640 \uC808 \uBC88\uD638, \uC190 status \uBB38\uC11C \uAE08\uC9C0; spec/\xB7product/ \uBC16\uC758 \uC7A5\uC740 \uACE0\uC815 \uC704\uACC4, \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C \uAE08\uC9C0 (DATA-19)";
-var PIN_MISSING = "\uC6D0\uBCF8\uC744 \uADF8 \uC774\uB984\uC73C\uB85C \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uAC70\uB098, \uC4F0\uC9C0 \uC54A\uB294 \uC0AC\uBCF8\uC774\uBA74 pins.json\uC5D0\uC11C \uADF8 \uAE30\uB85D\uC744 \uC9C0\uC6B4\uB2E4";
-var PIN_CHANGED = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD55C \uB4A4 pins.json\uC758 commit\uACFC sha256\uC744 \uACE0\uCE5C\uB2E4";
-var PIN_UNRECORDED = 'pins.json\uC5D0 \uAE30\uB85D\uC744 \uC190\uC73C\uB85C \uC801\uB294\uB2E4. \uD30C\uC77C \uBAA8\uC591\uC740 {"$schema": "pins.schema.json", "schemaVersion": 1, "pins": [{"id", "file", "repo", "path", "commit", "sha256"}]}\uC774\uB2E4. file\uC740 \uC0AC\uBCF8\uC758 \uD30C\uC77C \uC774\uB984, id\uB294 file\uC5D0\uC11C \uB05D\uC758 `.json`\uC774\uB098 `.yaml`(`.schema.json`, `.invariants.json`, `.render.json`, `.openapi.json`, `.asyncapi.json`\uC740 \uD1B5\uC9F8\uB85C)\uC744 \uB5C0 \uC774\uB984, repo\uB294 \uC6D0\uBCF8 \uC800\uC7A5\uC18C(owner/name), path\uB294 \uADF8 \uC548\uC758 \uACBD\uB85C, commit\uC740 40\uC790 \uCEE4\uBC0B, sha256\uC740 \uC0AC\uBCF8 \uD30C\uC77C\uC758 \uAC12(`shasum -a 256`)';
-var PIN_UNREGISTRABLE = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC6D0\uBCF8\uC744 \uACE0\uCCD0 \uB2E4\uC2DC \uBCF5\uC0AC\uD55C \uB4A4 pins.json\uC758 commit\uACFC sha256\uC744 \uACE0\uCE5C\uB2E4";
-var PIN_OLD_SPEC = "\uBCF5\uC0AC\uD574 \uC628 \uBA85\uC138\uBA74 \uC0C8 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uACE0, \uC9C1\uC811 \uC4F4 \uBA85\uC138\uBA74 \uADF8 \uD0A4\uB97C \uC9C0\uC6B4\uB2E4";
+import { existsSync as existsSync7, readdirSync as readdirSync4 } from "fs";
+import { join as join8 } from "path";
+var SCHEMAS_DIR = "docs/schemas";
+var PINS_FILE = `${SCHEMAS_DIR}/pins.json`;
+var PINS_NAME = "pins.json";
+var COPY_NAME = /^(?!pins\.json$)[a-z][a-z0-9.-]*\.(json|yaml)$/;
+var GEN_COPY = /\.gen\.(?:json|yaml)$/;
+var copiesIn = (root) => {
+  const dir = join8(root, SCHEMAS_DIR);
+  return existsSync7(dir) ? readdirSync4(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /\.(?:json|ya?ml)$/.test(entry.name) && entry.name !== PINS_NAME).map((entry) => entry.name).sort() : [];
+};
+var sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 // packs/docs/checks/src/render/schema.ts
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -11021,75 +11878,24 @@ class Resolver {
   }
 }
 
-// packs/docs/checks/src/checks/pins.ts
-var ID = "pins";
-var SCHEMAS_DIR = "docs/schemas";
-var PINS_FILE = `${SCHEMAS_DIR}/pins.json`;
-var PINS_NAME = "pins.json";
-var COPY_NAME = /^(?!pins\.json$)[a-z][a-z0-9.-]*\.(json|yaml)$/;
-var GEN_COPY = /\.gen\.(?:json|yaml)$/;
-var copiesIn = (root) => {
-  const dir = join7(root, SCHEMAS_DIR);
-  return existsSync6(dir) ? readdirSync4(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /\.(?:json|ya?ml)$/.test(entry.name) && entry.name !== PINS_NAME).map((entry) => entry.name).sort() : [];
-};
-var sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-var pinsCheck = {
-  info: { id: ID, rules: ["DATA-9"], summary: "`docs/schemas/pins.json`\uC774 \uD2C0\uB838\uAC70\uB098, \uC2A4\uD0A4\uB9C8\xB7\uBD88\uBCC0\uC2DD\xB7\uB80C\uB354 \uBA85\uC138\xB7OpenAPI\xB7AsyncAPI\xB7\uC815\uBCF8 \uB370\uC774\uD130(JSON\xB7YAML) \uC0AC\uBCF8\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uAC70\uB098, \uAE30\uB85D \uC5C6\uB294 \uC0AC\uBCF8 (DATA-9)" },
-  run: (workspace) => {
-    const out = [];
-    const dir = join7(workspace.root, SCHEMAS_DIR);
-    const copies = copiesIn(workspace.root);
-    const add = (path, message) => void out.push({ check: ID, path, line: 0, message });
-    const recorded = new Set;
-    if (existsSync6(join7(workspace.root, PINS_FILE))) {
-      let parsed;
-      try {
-        parsed = readJsonFile(join7(workspace.root, PINS_FILE));
-      } catch (error) {
-        add(PINS_FILE, `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}`);
-        return out;
-      }
-      const errors = validateWithZod(PinsSchema, parsed);
-      if (errors.length > 0) {
-        for (const line of errors)
-          add(PINS_FILE, line);
-        return out;
-      }
-      const pins = isRecord2(parsed) && Array.isArray(parsed["pins"]) ? parsed["pins"] : [];
-      for (const pin of pins) {
-        if (!isRecord2(pin))
-          continue;
-        const file = String(pin["file"]);
-        if (recorded.has(file))
-          add(PINS_FILE, `${file}\uC758 \uAE30\uB85D\uC774 \uB450 \uBC88 \uC774\uC0C1 \uC788\uB2E4: \uC0AC\uBCF8\uB9C8\uB2E4 \uAE30\uB85D \uD558\uB098\uB9CC \uB454\uB2E4`);
-        recorded.add(file);
-        const full = join7(dir, file);
-        if (!existsSync6(full))
-          add(PINS_FILE, `\uAE30\uB85D\uD55C \uC0AC\uBCF8 ${SCHEMAS_DIR}/${file}\uAC00 \uC5C6\uB2E4: ${PIN_MISSING}`);
-        else if (sha256(readFileSync6(full)) !== pin["sha256"])
-          add(PINS_FILE, `${SCHEMAS_DIR}/${file}\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uB2E4: ${PIN_CHANGED}`);
-      }
-    }
-    const byId = groupById(workspace.pinned);
-    for (const [id, same] of byId)
-      if (same.length > 1)
-        add(PINS_FILE, `${same.map((copy) => copy.shown).join(", ")}\uAC00 \uAC19\uC740 \`$id\` ${id}\uB97C \uAC00\uC9C4\uB2E4: \`$id\`\uB85C \uCC38\uC870\uD560 \uC0AC\uBCF8\uC740 \uD558\uB098\uC5EC\uC57C \uD55C\uB2E4. \uD558\uB098\uB294 \`$id\`\uB97C \uBC14\uAFBC \uC6D0\uBCF8\uC5D0\uC11C \uB2E4\uC2DC \uBC1B\uB294\uB2E4`);
-    for (const copy of copies) {
-      if (recorded.has(copy))
-        continue;
-      if (COPY_NAME.test(copy) && !GEN_COPY.test(copy))
-        add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8\uC5D0 ${PINS_FILE} \uAE30\uB85D\uC774 \uC5C6\uB2E4: ${PIN_UNRECORDED}`);
-      else
-        add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8 \uC774\uB984\uC774 \uB420 \uC218 \uC5C6\uB294 \uD30C\uC77C\uC774\uB2E4(\uC18C\uBB38\uC790\uB85C \uC2DC\uC791\uD558\uB294 \uC18C\uBB38\uC790\xB7\uC22B\uC790\xB7\uC810\xB7\uD558\uC774\uD508 \`.json\`\uC774\uB098 \`.yaml\`, \`.gen.json\`\xB7\`.gen.yaml\`\uACFC \`.yml\` \uC81C\uC678): ${SCHEMAS_DIR} \uBC16\uC73C\uB85C \uC62E\uAE34\uB2E4`);
-    }
-    return out;
-  }
-};
+// packs/docs/checks/src/json-file.ts
+import { readFileSync as readFileSync8 } from "fs";
+var Json = json();
+var AnyJson = custom().superRefine((value, context) => {
+  if (!Json.safeParse(value).success)
+    context.addIssue({
+      code: "custom",
+      message: "a value that is not JSON (a number out of range)"
+    });
+});
+function readJsonFile(full) {
+  return AnyJson.parse(JSON.parse(readFileSync8(full, "utf8")));
+}
 
 // packs/docs/checks/src/pinned.ts
 function readPinned(root) {
-  const recordFile = join8(root, PINS_FILE);
-  if (!existsSync7(recordFile))
+  const recordFile = join9(root, PINS_FILE);
+  if (!existsSync8(recordFile))
     return [];
   let pins;
   try {
@@ -11105,13 +11911,15 @@ function readPinned(root) {
     const name = isRecord2(pin) ? pin["file"] : undefined;
     if (typeof name !== "string" || !COPY_NAME.test(name))
       continue;
-    const file = join8(root, SCHEMAS_DIR, name);
-    if (!existsSync7(file))
+    const file = join9(root, SCHEMAS_DIR, name);
+    if (!existsSync8(file))
       continue;
     let schema;
     try {
-      schema = name.endsWith(".yaml") ? Bun.YAML.parse(readFileSync7(file, "utf8")) : readJsonFile(file);
-    } catch {
+      schema = name.endsWith(".yaml") ? Bun.YAML.parse(readFileSync9(file, "utf8")) : readJsonFile(file);
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof ZodError))
+        throw error;
       continue;
     }
     if (isRecord2(schema) && typeof schema["$id"] === "string")
@@ -11199,12 +12007,7 @@ function compileSchema(schema, pinned = []) {
     root: schema,
     validate: (value) => formatZodIssues(judge(zodSchema, value), value),
     at: (pointer) => {
-      let sub;
-      try {
-        sub = document.compileAt(pointer);
-      } catch {
-        return;
-      }
+      const sub = document.compileAt(pointer.replaceAll("%", "%25"));
       return sub === undefined ? undefined : (value) => judge(sub, value).length === 0;
     }
   };
@@ -11269,8 +12072,8 @@ function registerPinned(all) {
 }
 
 // packs/docs/checks/src/schemas.ts
-import { existsSync as existsSync8, readdirSync as readdirSync5, readFileSync as readFileSync8, statSync } from "fs";
-import { isAbsolute as isAbsolute2, join as join9, posix as posix2, relative as relative2, resolve as resolve2 } from "path";
+import { existsSync as existsSync9, readdirSync as readdirSync5, readFileSync as readFileSync10, statSync as statSync2 } from "fs";
+import { isAbsolute as isAbsolute2, join as join10, posix as posix3, relative as relative2, resolve as resolve2 } from "path";
 var extraDirs = [];
 function setSchemaDirs(dirs) {
   extraDirs = dirs.map((dir) => resolve2(dir));
@@ -11291,17 +12094,19 @@ function takeSchemasFlag(argv) {
   }
   return { argv: rest, dirs };
 }
-var isDirectory = (path) => existsSync8(path) && statSync(path).isDirectory();
+var isDirectory = (path) => existsSync9(path) && statSync2(path).isDirectory();
 var Identified = looseObject({ $id: string2() });
 function idsIn(dir) {
   if (!isDirectory(dir))
     return [];
   return readdirSync5(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => entry.name).sort().flatMap((name) => {
-    const file = join9(dir, name);
+    const file = join10(dir, name);
     try {
-      const read = Identified.safeParse(JSON.parse(readFileSync8(file, "utf8")));
+      const read = Identified.safeParse(JSON.parse(readFileSync10(file, "utf8")));
       return read.success ? [[read.data.$id, file]] : [];
-    } catch {
+    } catch (error) {
+      if (!(error instanceof SyntaxError))
+        throw error;
       return [];
     }
   });
@@ -11311,7 +12116,7 @@ function buildIndex(root, guide) {
     if (!isDirectory(dir))
       throw new Unavailable("SCHEMAS_DIR_NOT_FOUND", `--schemas ${dir}\uAC00 \uD3F4\uB354\uAC00 \uC544\uB2C8\uB2E4`);
   const byId = new Map;
-  for (const dir of [join9(guide, "schemas"), join9(root, SCHEMAS_DIR), ...extraDirs])
+  for (const dir of [join10(guide, "schemas"), join10(root, SCHEMAS_DIR), ...extraDirs])
     for (const [id, file] of idsIn(dir))
       byId.set(id, file);
   return { byId };
@@ -11332,17 +12137,17 @@ function resolveSchemaRef(root, index, ref, baseDir, label) {
   }
   if (ref.startsWith("/"))
     return bad(`${label}\uB294 \uC2A4\uD0A4\uB9C8 \uC0AC\uBCF8\uC758 \uC0C1\uB300 \uACBD\uB85C\uB098 \uC2A4\uD0A4\uB9C8\uC758 \`$id\`\uC5EC\uC57C \uD55C\uB2E4 (${ref})`);
-  const path = posix2.normalize(posix2.join(baseDir, ref));
+  const path = posix3.normalize(posix3.join(baseDir, ref));
   if (path === ".." || path.startsWith("../"))
     return bad(`${label}\uAC00 \uC800\uC7A5\uC18C \uBC16\uC744 \uAC00\uB9AC\uD0A8\uB2E4 (${ref})`);
-  const full = join9(root, path);
-  if (!existsSync8(full) || !statSync(full).isFile())
+  const full = join10(root, path);
+  if (!existsSync9(full) || !statSync2(full).isFile())
     return bad(`${label}\uAC00 \uAC00\uB9AC\uD0A4\uB294 ${path}\uAC00 \uC5C6\uB2E4`);
   return { ok: true, path, full };
 }
 
 // packs/docs/checks/src/data.ts
-var isFile = (path) => existsSync9(path) && statSync2(path).isFile();
+var isFile = (path) => existsSync10(path) && statSync3(path).isFile();
 var SIDECAR = /\.meta\.json$/;
 var CLI_CONTRACT = /\.cli\.json$/;
 var ATIP_CONTRACT = /^atip\/\d+(?:\.\d+)*$/;
@@ -11350,11 +12155,6 @@ var ATIP_CONTRACT_VERSION = /^\d+\.\d+(?:\.\d+)?$/;
 var isAtipContract = (path, json) => CLI_CONTRACT.test(path) && isRecord2(json) && !("$schema" in json) && !("schemaVersion" in json) && typeof json["contract"] === "string" && ATIP_CONTRACT.test(json["contract"]) && typeof json["contractVersion"] === "string" && ATIP_CONTRACT_VERSION.test(json["contractVersion"]) && isRecord2(json["tree"]) && isRecord2(json["schemas"]) && (Array.isArray(json["commands"]) || isRecord2(json["operations"]));
 var sidecarOf = (rowsPath) => rowsPath.replace(/\.jsonl$/, ".meta.json");
 var rowsOf = (sidecarPath) => sidecarPath.replace(SIDECAR, ".jsonl");
-var Json = json();
-var AnyJson = custom().superRefine((value, context) => {
-  if (!Json.safeParse(value).success)
-    context.addIssue({ code: "custom", message: "a value that is not JSON (a number out of range)" });
-});
 function parseJson(text) {
   try {
     return { json: AnyJson.parse(JSON.parse(text)), parseError: undefined };
@@ -11363,9 +12163,9 @@ function parseJson(text) {
   }
 }
 function readDataFile(root, path) {
-  const text = readFileSync9(join10(root, path), "utf8");
+  const text = readFileSync11(join11(root, path), "utf8");
   const { json, parseError } = parseJson(text);
-  return { path, stem: posix3.basename(path).replace(/\.json$/, ""), dir: posix3.dirname(path), text, json, parseError, sidecar: SIDECAR.test(path), contract: isAtipContract(path, json) };
+  return { path, stem: posix4.basename(path).replace(/\.json$/, ""), dir: posix4.dirname(path), text, json, parseError, sidecar: SIDECAR.test(path), contract: isAtipContract(path, json) };
 }
 var dataExclude = (config) => [...STRUCTURAL_DATA_EXCLUDE, ...config.exclude];
 var proseExclude = (config) => [...STRUCTURAL_PROSE_EXCLUDE, ...config.exclude];
@@ -11375,7 +12175,7 @@ function openWorkspace(root, config, guide) {
   const data = new Map(files.filter((path) => !path.endsWith(".jsonl")).map((path) => [path, readDataFile(root, path)]));
   const rows = files.filter((path) => path.endsWith(".jsonl")).map((path) => {
     const sidecarPath = sidecarOf(path);
-    if (!isFile(join10(root, sidecarPath)))
+    if (!isFile(join11(root, sidecarPath)))
       return { path, sidecarPath, sidecar: undefined };
     const sidecar = data.get(sidecarPath) ?? readDataFile(root, sidecarPath);
     data.set(sidecarPath, sidecar);
@@ -11399,13 +12199,16 @@ function schemaRef(workspace, file) {
     return { ok: false, problem: "\uCD5C\uC0C1\uC704\uAC00 JSON \uAC1D\uCCB4\uAC00 \uC544\uB2C8\uB2E4. \uBB38\uC11C \uB370\uC774\uD130\uAC00 \uC544\uB2C8\uBA74 `docs` config\uC758 `exclude`\uC5D0 \uACBD\uB85C\uB97C \uC801\uB294\uB2E4" };
   return resolveSchemaRef(workspace.root, workspace.schemas, file.json["$schema"], file.dir, "`$schema`");
 }
-function readJsonFile(full) {
-  return AnyJson.parse(JSON.parse(readFileSync9(full, "utf8")));
-}
 
 // packs/docs/checks/src/render-file.ts
-import { existsSync as existsSync10 } from "fs";
-import { basename as basename2, dirname as dirname2, join as join11 } from "path";
+import { existsSync as existsSync11 } from "fs";
+import { basename as basename2, dirname as dirname2, join as join12 } from "path";
+
+// packs/docs/checks/src/schemas/ids.ts
+var META_SCHEMA_ID = "urn:pack-docs:meta";
+var PINS_SCHEMA_ID = "urn:pack-docs:pins";
+var RENDER_SCHEMA_ID = "urn:pack-docs:render";
+var INVARIANTS_SCHEMA_ID = "urn:pack-docs:invariants";
 
 // packs/docs/checks/src/schemas/render.ts
 var id = string2().regex(/^[a-z0-9][a-z0-9-]*$/);
@@ -11523,8 +12326,25 @@ var RenderSchema = strictObject({
   description: "\uD55C \uC885\uB958\uC758 \uB370\uC774\uD130\uC5D0\uC11C \uC5B4\uB5A4 \uD45C\uC640 mermaid \uADF8\uB798\uD504\uB97C \uB9CC\uB4E4\uC9C0 \uC801\uB294\uB2E4. \uC2A4\uD0A4\uB9C8 \uC606 `<\uC885\uB958>.render.json`\uC5D0 \uB450\uACE0 \uC2A4\uD0A4\uB9C8\uC640 \uD568\uAED8 \uC0AC\uBCF8\uC744 \uB454\uB2E4. \uACBD\uB85C\uB294 RFC 9535 JSONPath\uC774\uACE0, \uD589 \uACBD\uB85C\uC758 `$`\uB294 \uADF8 \uD589\uC774\uB2E4."
 });
 
+// packs/docs/checks/src/internal-marks.ts
+var DATA_REF = /^(?:[a-z][a-z0-9+.-]*:\S+|[A-Z]{2}-[1-9][0-9]*)$/i;
+var INTERNAL_REF = /^(?:(?!(?:git|https?):)[a-z][a-z0-9+.-]*:\S|[a-z]{2}-[1-9][0-9]*$)/i;
+var MESSAGE_REF = /(?!)/g;
+var PUBLIC_SUMMARY = "\uACF5\uAC1C \uC800\uC7A5\uC18C(config `public: true`)\uC758 \uB370\uC774\uD130\uC5D0 \uC788\uB294 \uBE44\uACF5\uAC1C \uCD9C\uCC98(`sources`\uC758 `visibility: internal`, `git:`\xB7`http:`\xB7`https:`\uAC00 \uC544\uB2CC `ref`), \uC0AC\uC124\uB9DD \uC8FC\uC18C(`*.intranet.*`), \uB85C\uCEEC \uACBD\uB85C(`/Users/<\uC774\uB984>`, `/Volumes/`, `/home/<\uC774\uB984>`), \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C, config `publicDeny`\uC5D0 \uC801\uC740 \uB9D0 (DATA-18)";
+var STORAGE_REF = /(?<![A-Za-z0-9+.-])s3:\/\/[A-Za-z0-9._-]+/i;
+var STORAGE_CODE_REF = /(s3:\/\/|\/Volumes\/(?:<[^<>`]*>|[^/\s`<>]+)\/)((?:<[^<>`]*>|[^\s`<>)"'])*)/g;
+var MOUNT_MESSAGE = "\uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C(`/Volumes/<\uC774\uB984>/`)\uB294 \uBCF8\uBB38, \uAC01\uC8FC, front matter \uC5B4\uB514\uC5D0\uB3C4 \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC758 \uC0C1\uB300 \uACBD\uB85C\uB098 \uACF5\uAC1C URI\uB97C \uC4F4\uB2E4";
+var STORAGE_MESSAGE = "\uC124\uACC4\uC11C \uBCF8\uBB38\uC5D0 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uB97C \uB458 \uC218 \uC5C6\uB2E4: \uC800\uC7A5\uC18C \uC548\uC5D0\uC11C \uC790\uAE30\uC644\uACB0\uB85C \uC4F0\uACE0 \uCD9C\uCC98\uB294 \uAC01\uC8FC\uB098 sources[].ref\uB85C \uB0A8\uAE34\uB2E4";
+var SELF_CONTAINED_SUMMARY = "\uC124\uACC4\uC11C \uD310 \uD3F4\uB354(spec/, product/) \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C (DATA-19)";
+var LAYOUT_SUMMARY = "\uC124\uACC4\uC11C(design) \uC7A5 \uD30C\uC77C \uBC88\uD638(00\uBD80\uD130 1\uC529 \uC5F0\uC18D)\uC640 \uC808 \uBC88\uD638, \uC190 status \uBB38\uC11C \uAE08\uC9C0; spec/\xB7product/ \uBC16\uC758 \uC7A5\uC740 \uACE0\uC815 \uC704\uACC4, \uBCF8\uBB38\uC758 \uAC1D\uCCB4 \uC800\uC7A5\uC18C \uC8FC\uC18C\uC640 \uB85C\uCEEC \uB9C8\uC6B4\uD2B8 \uACBD\uB85C \uAE08\uC9C0 (DATA-19)";
+var PIN_MISSING = "\uC6D0\uBCF8\uC744 \uADF8 \uC774\uB984\uC73C\uB85C \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uAC70\uB098, \uC4F0\uC9C0 \uC54A\uB294 \uC0AC\uBCF8\uC774\uBA74 pins.json\uC5D0\uC11C \uADF8 \uAE30\uB85D\uC744 \uC9C0\uC6B4\uB2E4";
+var PIN_CHANGED = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD55C \uB4A4 pins.json\uC758 commit\uACFC sha256\uC744 \uACE0\uCE5C\uB2E4";
+var PIN_UNRECORDED = 'pins.json\uC5D0 \uAE30\uB85D\uC744 \uC190\uC73C\uB85C \uC801\uB294\uB2E4. \uD30C\uC77C \uBAA8\uC591\uC740 {"$schema": "pins.schema.json", "schemaVersion": 1, "pins": [{"id", "file", "repo", "path", "commit", "sha256"}]}\uC774\uB2E4. file\uC740 \uC0AC\uBCF8\uC758 \uD30C\uC77C \uC774\uB984, id\uB294 file\uC5D0\uC11C \uB05D\uC758 `.json`\uC774\uB098 `.yaml`(`.schema.json`, `.invariants.json`, `.render.json`, `.openapi.json`, `.asyncapi.json`\uC740 \uD1B5\uC9F8\uB85C)\uC744 \uB5C0 \uC774\uB984, repo\uB294 \uC6D0\uBCF8 \uC800\uC7A5\uC18C(owner/name), path\uB294 \uADF8 \uC548\uC758 \uACBD\uB85C, commit\uC740 40\uC790 \uCEE4\uBC0B, sha256\uC740 \uC0AC\uBCF8 \uD30C\uC77C\uC758 \uAC12(`shasum -a 256`)';
+var PIN_UNREGISTRABLE = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C0 \uB9D0\uACE0 \uC6D0\uBCF8\uC744 \uACE0\uCCD0 \uB2E4\uC2DC \uBCF5\uC0AC\uD55C \uB4A4 pins.json\uC758 commit\uACFC sha256\uC744 \uACE0\uCE5C\uB2E4";
+var PIN_OLD_SPEC = "\uBCF5\uC0AC\uD574 \uC628 \uBA85\uC138\uBA74 \uC0C8 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uACE0, \uC9C1\uC811 \uC4F4 \uBA85\uC138\uBA74 \uADF8 \uD0A4\uB97C \uC9C0\uC6B4\uB2E4";
+
 // packs/docs/checks/src/render/cells.ts
-import { posix as posix4 } from "path";
+import { posix as posix5 } from "path";
 var EMPTY = "\u2014";
 var oneLine = (text) => text.replace(/\r\n|\r|\n/g, "<br>");
 var escapeCell = (text) => oneLine(text.replaceAll("|", "\\|"));
@@ -11534,7 +12354,7 @@ function resolveEvidencePath(path, baseDir) {
     return path;
   if (path.startsWith("/") || path.startsWith("./") || path.startsWith("../") || path.startsWith("~/") || path.includes(":"))
     return path;
-  return posix4.relative(baseDir, path);
+  return posix5.relative(baseDir, path);
 }
 function evidence(value, baseDir) {
   const ref = text(value["ref"]);
@@ -11569,7 +12389,7 @@ function fmt(value, schema, resolver, baseDir) {
       return shown;
     return Object.entries(value).map(([key, inner]) => `${key}: ${fmt(inner, {}, resolver, baseDir)}`).join(", ");
   }
-  return String(value);
+  return JSON.stringify(value);
 }
 function cell(value, schema, resolver, baseDir) {
   if (Array.isArray(value))
@@ -11677,7 +12497,7 @@ function rulesTable({ items, itemSchema, resolver, baseDir, language }) {
     const retired = typeof item["retired"] === "string" && item["retired"] !== "" ? ` ${words.retired(item["retired"])}` : "";
     const checks = Array.isArray(item["check"]) ? item["check"].map(String).join(", ") : "";
     const cells = [
-      escapeCell(String(item["id"] ?? "")),
+      escapeCell(textOf(item["id"]) ?? ""),
       `${anchorOf(PREFIX, item) ?? ""}${cell(item["rule"], rule, resolver, baseDir)}${retired}`,
       cell(item["source"], source, resolver, baseDir),
       checks === "" ? EMPTY : escapeCell(checks),
@@ -15390,8 +16210,24 @@ function apply(ops, data) {
 }
 
 // packs/docs/checks/src/render/paths.ts
+var checked = new WeakSet;
+function isJson(value) {
+  if (typeof value !== "object")
+    return value === undefined || typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+  if (value === null || checked.has(value))
+    return true;
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null)
+    return false;
+  if (!Object.values(value).every(isJson))
+    return false;
+  checked.add(value);
+  return true;
+}
 function select(path, data) {
   try {
+    if (!isJson(data))
+      throw new Error("JSON\uC774 \uC544\uB2CC \uAC12\uC774\uB2E4");
     return find(path, data).map((node) => node.value);
   } catch (error) {
     throw new Error(`JSONPath ${path}\uB97C \uD480\uC9C0 \uBABB\uD588\uB2E4: ${error instanceof Error ? error.message : String(error)}`);
@@ -15505,11 +16341,14 @@ function splitGraph(model, input, data, language = "ko") {
       return;
     throw new Error(`\uADF8\uB798\uD504 ${model.id}: split\uC774 areas\uC778\uB370 areas(\uC601\uC5ED \uACBD\uB85C)\uAC00 \uC5C6\uB2E4`);
   }
-  const known = new Set(model.nodes.map((node) => node.id));
-  for (const edge of model.edges)
-    if (!known.has(edge.from) || !known.has(edge.to))
-      throw new Error(`\uADF8\uB798\uD504 ${model.id}: \uAC04\uC120 ${edge.from} \u2192 ${edge.to}\uC758 \uB178\uB4DC\uAC00 \uC5C6\uB2E4`);
   const byId = new Map(model.nodes.map((node) => [node.id, node]));
+  const edgeEnds = model.edges.map((edge) => {
+    const source = byId.get(edge.from);
+    const target = byId.get(edge.to);
+    if (source === undefined || target === undefined)
+      throw new Error(`\uADF8\uB798\uD504 ${model.id}: \uAC04\uC120 ${edge.from} \u2192 ${edge.to}\uC758 \uB178\uB4DC\uAC00 \uC5C6\uB2E4`);
+    return { edge, source, target };
+  });
   const rows = select(input.areas.rows, data).filter(isRecord2);
   const areas = [];
   const areaOf = new Map;
@@ -15535,7 +16374,7 @@ function splitGraph(model, input, data, language = "ko") {
   const areaById = new Map(areas.map((area) => [area.id, area]));
   const areaNodeId = (id) => {
     let node = `area-${id}`;
-    while (known.has(node))
+    while (byId.has(node))
       node += "_";
     return node;
   };
@@ -15560,9 +16399,9 @@ function splitGraph(model, input, data, language = "ko") {
   }
   overviewOuterNodes.sort((a, b) => cmp(a.id, b.id));
   const merged = new Map;
-  for (const edge of model.edges) {
-    const from = standIn(byId.get(edge.from), AREA_TYPE).id;
-    const to = standIn(byId.get(edge.to), AREA_TYPE).id;
+  for (const { edge, source, target } of edgeEnds) {
+    const from = standIn(source, AREA_TYPE).id;
+    const to = standIn(target, AREA_TYPE).id;
     if (from === to)
       continue;
     const pair = merged.get(`${from}\x00${to}`) ?? { from, to, count: 0, kinds: [] };
@@ -15594,21 +16433,21 @@ function splitGraph(model, input, data, language = "ko") {
     const innerNodes = model.nodes.filter((node) => inside.has(node.id)).map((node) => ({ ...node, group: undefined })).sort((a, b) => cmp(a.id, b.id));
     const outerNodes = new Map;
     const edges = [];
-    for (const edge of model.edges) {
+    for (const { edge, source, target } of edgeEnds) {
       const fromIn = inside.has(edge.from);
       const toIn = inside.has(edge.to);
       if (!fromIn && !toIn)
         continue;
-      const outer = (id) => {
-        const stand = standIn(byId.get(id), FOLDED_TYPE);
+      const outer = (node) => {
+        const stand = standIn(node, FOLDED_TYPE);
         if (!inside.has(stand.id) && !outerNodes.has(stand.id))
           outerNodes.set(stand.id, { ...stand, group: undefined });
         return stand.id;
       };
       edges.push({
         ...edge,
-        from: fromIn ? edge.from : outer(edge.from),
-        to: toIn ? edge.to : outer(edge.to)
+        from: fromIn ? edge.from : outer(source),
+        to: toIn ? edge.to : outer(target)
       });
     }
     edges.sort((a, b) => cmp(a.from, b.from) || cmp(a.to, b.to) || cmp(a.id ?? "", b.id ?? "") || cmp(a.label ?? "", b.label ?? ""));
@@ -15709,6 +16548,7 @@ function schemaAt(walker, schema, path) {
     current = name === undefined ? walker.items(current) : walker.property(current, name);
   return current;
 }
+var sortText = (value) => typeof value === "string" ? value : Array.isArray(value) ? value.map(sortText).join(",") : JSON.stringify(value);
 function sorted2(rows, path) {
   if (path === undefined)
     return rows;
@@ -15718,8 +16558,8 @@ function sorted2(rows, path) {
       return a === b ? 0 : a === undefined ? 1 : -1;
     if (typeof a === "number" && typeof b === "number")
       return a - b;
-    const left = String(a);
-    const right = String(b);
+    const left = sortText(a);
+    const right = sortText(b);
     return left < right ? -1 : left > right ? 1 : 0;
   };
   return keyed.sort((a, b) => order(a.key, b.key) || a.at - b.at).map(({ row }) => row);
@@ -15810,8 +16650,8 @@ function specBeside(schemaFile) {
   const stem = SCHEMA_FILE.exec(basename2(schemaFile))?.[1];
   if (stem === undefined)
     return;
-  const file = join11(dirname2(schemaFile), `${stem}.render.json`);
-  if (!existsSync10(file))
+  const file = join12(dirname2(schemaFile), `${stem}.render.json`);
+  if (!existsSync11(file))
     return;
   let json;
   try {
@@ -15845,12 +16685,12 @@ function renderFile(workspace, file) {
 }
 
 // packs/docs/checks/src/checks/generated.ts
-var ID2 = "generated";
+var ID = "generated";
 function leftovers(workspace) {
   const candidates = [];
   const others = [];
   for (const path of walkFiles(workspace.root, ["**/*.gen.*.json"], genJsonExclude(workspace.config))) {
-    const { json } = parseJson(readFileSync10(join12(workspace.root, path), "utf8"));
+    const { json } = parseJson(readFileSync12(join13(workspace.root, path), "utf8"));
     const meta = isRecord2(json) && typeof json["diagram_type"] === "string" && isRecord2(json["meta"]) ? json["meta"] : undefined;
     (typeof meta?.["subtitle"] === "string" && meta["subtitle"].includes("pack-docs render") ? candidates : others).push(path);
   }
@@ -15858,7 +16698,7 @@ function leftovers(workspace) {
 }
 var generatedCheck = {
   info: {
-    id: ID2,
+    id: ID,
     rules: ["DATA-7", "DATA-15"],
     summary: "\uB2E4\uC2DC \uB9CC\uB4E0 `<\uC885\uB958>.gen.md`(\uB80C\uB354 \uBA85\uC138\uC758 \uD45C, mermaid)\uC640 \uBC14\uC774\uD2B8\uAC00 \uB2E4\uB974\uAC70\uB098 \uC5C6\uB294 \uC0DD\uC131\uBB3C, \uC6D0\uCC9C\uC774 \uC5C6\uB294 \uC0DD\uC131\uBB3C, \uB0A8\uC544 \uC788\uB294 `.gen.<id>.json` (DATA-7, DATA-15)"
   },
@@ -15871,16 +16711,16 @@ var generatedCheck = {
       try {
         generated = renderFile(workspace, file);
       } catch (error) {
-        out.push({ check: ID2, path: file.path, line: 0, message: `\uB80C\uB354\uD558\uC9C0 \uBABB\uD588\uB2E4: ${error instanceof Error ? error.message : String(error)}` });
+        out.push({ check: ID, path: file.path, line: 0, message: `\uB80C\uB354\uD558\uC9C0 \uBABB\uD588\uB2E4: ${error instanceof Error ? error.message : String(error)}` });
         continue;
       }
       const { path, text } = generated;
-      const full = join12(workspace.root, path);
-      if (!existsSync11(full)) {
-        out.push({ check: ID2, path, line: 0, message: `${file.path}\uC5D0\uC11C \uB9CC\uB4E0 \uC0DD\uC131\uBB3C\uC774 \uC5C6\uB2E4: \`pack-docs render\`\uB97C \uB3CC\uB9B0\uB2E4` });
+      const full = join13(workspace.root, path);
+      if (!existsSync12(full)) {
+        out.push({ check: ID, path, line: 0, message: `${file.path}\uC5D0\uC11C \uB9CC\uB4E0 \uC0DD\uC131\uBB3C\uC774 \uC5C6\uB2E4: \`pack-docs render\`\uB97C \uB3CC\uB9B0\uB2E4` });
         continue;
       }
-      const actual = readFileSync10(full, "utf8");
+      const actual = readFileSync12(full, "utf8");
       if (actual === text)
         continue;
       const want = text.split(`
@@ -15888,26 +16728,26 @@ var generatedCheck = {
       const have = actual.split(`
 `);
       const at = want.findIndex((line, index) => line !== have[index]);
-      out.push({ check: ID2, path, line: (at === -1 ? Math.min(want.length, have.length) : at) + 1, message: `${file.path}\uC5D0\uC11C \uB2E4\uC2DC \uB9CC\uB4E0 \uAC83\uACFC \uB2E4\uB974\uB2E4: \`pack-docs render\`\uB97C \uB3CC\uB9B0\uB2E4` });
+      out.push({ check: ID, path, line: (at === -1 ? Math.min(want.length, have.length) : at) + 1, message: `${file.path}\uC5D0\uC11C \uB2E4\uC2DC \uB9CC\uB4E0 \uAC83\uACFC \uB2E4\uB974\uB2E4: \`pack-docs render\`\uB97C \uB3CC\uB9B0\uB2E4` });
     }
     for (const gen of walkFiles(workspace.root, ["**/*.gen.md"], dataExclude(workspace.config))) {
       const source = `${gen.slice(0, -".gen.md".length)}.json`;
-      if (!isFile(join12(workspace.root, source)) || SIDECAR.test(source))
-        out.push({ check: ID2, path: gen, line: 0, message: SIDECAR.test(source) ? `${source}\uB294 JSONL\uC758 \uC0AC\uC774\uB4DC\uCE74\uB77C \uD398\uC774\uC9C0\uB97C \uB9CC\uB4E4\uC9C0 \uC54A\uB294\uB2E4: \uC0DD\uC131\uBB3C\uC744 \uC9C0\uC6B4\uB2E4` : `\uC6D0\uCC9C ${source}\uAC00 \uC5C6\uB2E4: \uC0DD\uC131\uBB3C\uB9CC \uB0A8\uC558\uC73C\uB2C8 \uC9C0\uC6B4\uB2E4` });
+      if (!isFile(join13(workspace.root, source)) || SIDECAR.test(source))
+        out.push({ check: ID, path: gen, line: 0, message: SIDECAR.test(source) ? `${source}\uB294 JSONL\uC758 \uC0AC\uC774\uB4DC\uCE74\uB77C \uD398\uC774\uC9C0\uB97C \uB9CC\uB4E4\uC9C0 \uC54A\uB294\uB2E4: \uC0DD\uC131\uBB3C\uC744 \uC9C0\uC6B4\uB2E4` : `\uC6D0\uCC9C ${source}\uAC00 \uC5C6\uB2E4: \uC0DD\uC131\uBB3C\uB9CC \uB0A8\uC558\uC73C\uB2C8 \uC9C0\uC6B4\uB2E4` });
     }
     const { candidates, others } = leftovers(workspace);
     const [first] = candidates;
     if (first !== undefined)
-      out.push({ check: ID2, path: first, line: 0, message: `pack-docs\uB294 \`.gen.<id>.json\`\uC744 \uB354\uB294 \uB9CC\uB4E4\uC9C0 \uC54A\uB294\uB2E4. \uC9C0\uC6B8 \uD30C\uC77C ${candidates.length}\uAC1C(\`pack-docs render\`\uAC00 \uC9C0\uC6B4\uB2E4): ${candidates.join(", ")}` });
+      out.push({ check: ID, path: first, line: 0, message: `pack-docs\uB294 \`.gen.<id>.json\`\uC744 \uB354\uB294 \uB9CC\uB4E4\uC9C0 \uC54A\uB294\uB2E4. \uC9C0\uC6B8 \uD30C\uC77C ${candidates.length}\uAC1C(\`pack-docs render\`\uAC00 \uC9C0\uC6B4\uB2E4): ${candidates.join(", ")}` });
     for (const other of others)
-      out.push({ check: ID2, path: other, line: 0, message: "\uC0DD\uC131\uBB3C\uC758 \uC774\uB984(`.gen.`)\uC778\uB370 pack-docs\uAC00 \uB9CC\uB4E0 \uD30C\uC77C\uC774 \uC544\uB2C8\uB2E4: \uC9C0\uC6B0\uAC70\uB098 \uC774\uB984\uC744 \uBC14\uAFBC\uB2E4" });
+      out.push({ check: ID, path: other, line: 0, message: "\uC0DD\uC131\uBB3C\uC758 \uC774\uB984(`.gen.`)\uC778\uB370 pack-docs\uAC00 \uB9CC\uB4E0 \uD30C\uC77C\uC774 \uC544\uB2C8\uB2E4: \uC9C0\uC6B0\uAC70\uB098 \uC774\uB984\uC744 \uBC14\uAFBC\uB2E4" });
     return out;
   }
 };
 
 // packs/docs/checks/src/guide.ts
-import { join as join13 } from "path";
-var PACKAGE_ROOT = join13(import.meta.dir, "..");
+import { join as join14 } from "path";
+var PACKAGE_ROOT = join14(import.meta.dir, "..");
 var SKILL = "document-standard";
 var guideDir = () => skillDir(PACKAGE_ROOT, SKILL);
 
@@ -15969,8 +16809,8 @@ function renderCommand(argv) {
 `));
   let written = 0;
   for (const { path, text } of outputs) {
-    const full = join14(root, path);
-    if (existsSync12(full) && readFileSync11(full, "utf8") === text)
+    const full = join15(root, path);
+    if (existsSync13(full) && readFileSync13(full, "utf8") === text)
       continue;
     writeFileSync4(full, text);
     written++;
@@ -15978,7 +16818,7 @@ function renderCommand(argv) {
   }
   const { candidates: stale } = leftovers(workspace);
   for (const path of stale) {
-    rmSync3(join14(root, path));
+    rmSync3(join15(root, path));
     console.log(path);
   }
   console.error(`pack-docs render: ${outputs.length} file(s), ${written} written${stale.length === 0 ? "" : `, ${stale.length} removed`}${skipped === 0 ? "" : `, ${skipped} skipped (no $schema)`}`);
@@ -15986,12 +16826,12 @@ function renderCommand(argv) {
 }
 
 // packs/docs/checks/src/pack.ts
-import { existsSync as existsSync18 } from "fs";
-import { join as join25 } from "path";
+import { existsSync as existsSync20 } from "fs";
+import { join as join27 } from "path";
 
 // packs/docs/checks/src/checks/citations.ts
-import { existsSync as existsSync13, readFileSync as readFileSync12 } from "fs";
-import { dirname as dirname3, join as join15, posix as posix5 } from "path";
+import { existsSync as existsSync14, readFileSync as readFileSync14 } from "fs";
+import { dirname as dirname3, join as join16, posix as posix6 } from "path";
 
 // packs/docs/checks/src/comments.ts
 var lineEnd = (source, from) => {
@@ -15999,10 +16839,11 @@ var lineEnd = (source, from) => {
 `, from);
   return at === -1 ? source.length : at;
 };
-var sticky = (pattern, source, at) => {
+var matchAt = (pattern, source, at) => {
   pattern.lastIndex = at;
-  return pattern.exec(source)?.[0];
+  return pattern.exec(source);
 };
+var sticky = (pattern, source, at) => matchAt(pattern, source, at)?.[0];
 var after = (source, close, from) => {
   const at = source.indexOf(close, from);
   return at === -1 ? source.length : at + close.length;
@@ -16443,6 +17284,7 @@ var shell = (source, out) => {
     const heredocs = [];
     while (at < size) {
       const char = source.charAt(at);
+      let heredocStart;
       if (char === "\\")
         at += 2;
       else if (char === "'")
@@ -16462,10 +17304,9 @@ var shell = (source, out) => {
         at = arithmetic(at);
       else if (source.startsWith("<<<", at))
         at += 3;
-      else if (sticky(HEREDOC, source, at) !== undefined) {
-        HEREDOC.lastIndex = at;
-        const found = HEREDOC.exec(source);
-        heredocs.push({ end: found[2] ?? found[3] ?? found[4] ?? "", tabs: found[1] === "-" });
+      else if ((heredocStart = matchAt(HEREDOC, source, at)) !== null) {
+        const [, dash, single, double, bare] = heredocStart;
+        heredocs.push({ end: single ?? double ?? bare ?? "", tabs: dash === "-" });
         at = HEREDOC.lastIndex;
       } else if (char === `
 ` && heredocs.length > 0) {
@@ -16616,7 +17457,7 @@ function proseLines(text) {
 }
 
 // packs/docs/checks/src/checks/citations.ts
-var ID3 = "citations";
+var ID2 = "citations";
 var INLINE = /\]\(\s*<?([^()\s<>#]*\.gen\.md)#([^()\s<>]+)/g;
 var DEFINITION = /^\s{0,3}\[[^\]]+\]:\s*<?([^\s<>#]*\.gen\.md)#([^\s<>]+)/;
 var SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -16627,7 +17468,9 @@ var NOT_OURS = ["node_modules", ".git", "dist"];
 var decode2 = (text) => {
   try {
     return decodeURIComponent(text);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof URIError))
+      throw error;
     return text;
   }
 };
@@ -16635,7 +17478,7 @@ var proseViolations = (workspace, textOf) => {
   const out = [];
   for (const path of workspace.prose) {
     const inFence = fenceScanner();
-    readFileSync12(join15(workspace.root, path), "utf8").split(`
+    readFileSync14(join16(workspace.root, path), "utf8").split(`
 `).forEach((raw, index) => {
       if (inFence(raw))
         return;
@@ -16649,8 +17492,8 @@ var proseViolations = (workspace, textOf) => {
           continue;
         const target = decode2(rawTarget);
         const anchor = decode2(rawAnchor);
-        const resolved = target.startsWith("/") ? posix5.normalize(target.slice(1)) : posix5.normalize(posix5.join(dirname3(path), target));
-        const at = { check: ID3, path, line: index + 1 };
+        const resolved = target.startsWith("/") ? posix6.normalize(target.slice(1)) : posix6.normalize(posix6.join(dirname3(path), target));
+        const at = { check: ID2, path, line: index + 1 };
         if (resolved.startsWith("../"))
           out.push({ ...at, message: `${rawTarget}#${rawAnchor}: \uC800\uC7A5\uC18C \uBC16\uC758 \uD30C\uC77C\uC744 \uC778\uC6A9\uD55C\uB2E4` });
         else {
@@ -16681,7 +17524,7 @@ function resolver3(root) {
     if (named === undefined) {
       named = new Map;
       for (const path of walkFiles(root, ["**/*.md"], NOT_OURS)) {
-        const base = posix5.basename(path);
+        const base = posix6.basename(path);
         const same = named.get(base);
         if (same === undefined)
           named.set(base, [path]);
@@ -16697,23 +17540,23 @@ function resolver3(root) {
       return found.length === 0 ? undefined : found;
     }
     const absolute = target.startsWith("/");
-    const beside = posix5.normalize(absolute ? target.slice(1) : posix5.join(dirname3(source), target));
-    const fromRoot = posix5.normalize(absolute ? target.slice(1) : target);
-    const direct = [...new Set([fromRoot, beside])].filter((path) => !path.startsWith("../") && isFile(join15(root, path)));
+    const beside = posix6.normalize(absolute ? target.slice(1) : posix6.join(dirname3(source), target));
+    const fromRoot = posix6.normalize(absolute ? target.slice(1) : target);
+    const direct = [...new Set([fromRoot, beside])].filter((path) => !path.startsWith("../") && isFile(join16(root, path)));
     if (direct.length > 0)
       return direct;
     if (absolute || beside.startsWith("../"))
       return;
-    return documentsNamed(posix5.basename(fromRoot)).filter((path) => `/${path}`.endsWith(`/${fromRoot}`));
+    return documentsNamed(posix6.basename(fromRoot)).filter((path) => `/${path}`.endsWith(`/${fromRoot}`));
   };
 }
 var holds = (text, anchor) => text.includes(`id="${anchor}"`) || text.includes(`{#${anchor}}`) || text.includes(`{#${anchor} `);
-var which = (target, documents) => documents.length <= 3 ? documents.join(", ") : `${posix5.basename(target)}(\uAC19\uC740 \uC774\uB984\uC758 \uBB38\uC11C ${documents.length}\uAC1C)`;
+var which = (target, documents) => documents.length <= 3 ? documents.join(", ") : `${posix6.basename(target)}(\uAC19\uC740 \uC774\uB984\uC758 \uBB38\uC11C ${documents.length}\uAC1C)`;
 function commentViolations(workspace, textOf) {
   const out = [];
   const documentsOf = resolver3(workspace.root);
   for (const path of commentSources(workspace)) {
-    const source = readFileSync12(join15(workspace.root, path), "utf8");
+    const source = readFileSync14(join16(workspace.root, path), "utf8");
     if (!source.includes(".md"))
       continue;
     for (const { line, text } of commentLines(path, source)) {
@@ -16725,7 +17568,7 @@ function commentViolations(workspace, textOf) {
         if (/[>}\])]/.test(said[match.index - 1] ?? ""))
           continue;
         const rawTarget = written.replace(/^\*+(?![*/])/, "");
-        if (/[:*$\u2026\\]|^~/.test(rawTarget) || posix5.basename(rawTarget) === ".md")
+        if (/[:*$\u2026\\]|^~/.test(rawTarget) || posix6.basename(rawTarget) === ".md")
           continue;
         const mention = rawAnchor === undefined && number === undefined;
         if (mention && !CHAPTER.test(rawTarget))
@@ -16733,7 +17576,7 @@ function commentViolations(workspace, textOf) {
         const documents = documentsOf(path, decode2(rawTarget));
         if (documents === undefined)
           continue;
-        const at = { check: ID3, path, line };
+        const at = { check: ID2, path, line };
         const missing = `${rawTarget}\uB77C\uB294 \uBB38\uC11C\uAC00 \uC5C6\uB2E4`;
         if (number !== undefined) {
           const cited = `${rawTarget}:${number}`;
@@ -16762,7 +17605,7 @@ function commentViolations(workspace, textOf) {
 }
 var citationsCheck = {
   info: {
-    id: ID3,
+    id: ID2,
     rules: ["DATA-8"],
     summary: "\uC11C\uC220\uC758 `<\uC885\uB958>.gen.md#<\uC575\uCEE4>` \uB9C1\uD06C\uC640 `comments`\uC5D0 \uC801\uC740 \uC18C\uC2A4\uC758 \uC8FC\uC11D \uC778\uC6A9\uC774 \uC5C6\uB294 \uBB38\uC11C\xB7\uC575\uCEE4\uB97C \uAC00\uB9AC\uD0A4\uAC70\uB098 \uBB38\uC11C\uB97C \uC904 \uBC88\uD638\uB85C \uC778\uC6A9\uD568 (DATA-8)"
   },
@@ -16770,7 +17613,7 @@ var citationsCheck = {
     const texts = new Map;
     const textOf = (path) => {
       if (!texts.has(path))
-        texts.set(path, existsSync13(join15(workspace.root, path)) ? readFileSync12(join15(workspace.root, path), "utf8") : undefined);
+        texts.set(path, existsSync14(join16(workspace.root, path)) ? readFileSync14(join16(workspace.root, path), "utf8") : undefined);
       return texts.get(path);
     };
     return [...proseViolations(workspace, textOf), ...commentViolations(workspace, textOf)];
@@ -16778,9 +17621,9 @@ var citationsCheck = {
 };
 
 // packs/docs/checks/src/checks/design-layout.ts
-import { existsSync as existsSync14, readdirSync as readdirSync6, readFileSync as readFileSync13 } from "fs";
-import { join as join16 } from "path";
-var ID4 = "design-layout";
+import { existsSync as existsSync15, readdirSync as readdirSync6, readFileSync as readFileSync15 } from "fs";
+import { join as join17 } from "path";
+var ID3 = "design-layout";
 var SELF_CONTAINED_ID = "design-self-contained";
 var CHAPTER_FILE = /^(\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
 var REQUIRED_SECTIONS = [
@@ -16804,14 +17647,14 @@ var PLACEHOLDER = /^<[^<>]+>$/;
 var FRONT_MATTER_OPEN = /^---\s*$/;
 var FRONT_MATTER_CLOSE = /^(?:---|\.\.\.)\s*$/;
 function chapterFolders(workspace) {
-  const designRoot = join16(workspace.root, "docs", "design");
-  if (!existsSync14(designRoot))
+  const designRoot = join17(workspace.root, "docs", "design");
+  if (!existsSync15(designRoot))
     return [];
   const exclude = proseExclude(workspace.config);
   const read = (path) => !exclude.some((ex) => excludes(ex, path));
   const folders = [];
   const add = (relDir, edition) => {
-    const entries = readdirSync6(join16(workspace.root, relDir), { withFileTypes: true });
+    const entries = readdirSync6(join17(workspace.root, relDir), { withFileTypes: true });
     const files = entries.filter((e) => e.isFile() && e.name.endsWith(".md") && !e.name.endsWith(".gen.md") && read(`${relDir}/${e.name}`)).map((e) => e.name).sort();
     folders.push({ relDir, edition, files });
     return entries;
@@ -16828,7 +17671,7 @@ function chapterFolders(workspace) {
   }
   return folders;
 }
-var readText = (workspace, path) => readFileSync13(join16(workspace.root, path), "utf8");
+var readText = (workspace, path) => readFileSync15(join17(workspace.root, path), "utf8");
 function frontMatterEnd(lines) {
   if (!FRONT_MATTER_OPEN.test(lines[0] ?? ""))
     return -1;
@@ -16909,7 +17752,7 @@ function checkFixedSections(path, chapterNum, text) {
     const found = headings[idx];
     if (!found) {
       violations.push({
-        check: ID4,
+        check: ID3,
         path,
         line: 1,
         message: `\uC124\uACC4\uC11C \uC7A5\uC758 \uACE0\uC815 \uC704\uACC4\uAC00 \uBE60\uC84C\uB2E4: '## ${chapterNum}.${expectedSec} ${expectedTitle}' \uC808\uC774 \uD544\uC694\uD558\uB2E4`
@@ -16919,7 +17762,7 @@ function checkFixedSections(path, chapterNum, text) {
     const { number } = found;
     if (number?.ch !== chapterNum || number.sec !== expectedSec || number.title !== expectedTitle) {
       violations.push({
-        check: ID4,
+        check: ID3,
         path,
         line: found.line,
         message: `\uC124\uACC4\uC11C \uC7A5\uC758 \uC808 \uBC88\uD638\xB7\uC704\uACC4\uAC00 \uC5B4\uAE0B\uB0AC\uB2E4: '## ${found.raw}' \uB300\uC2E0 '## ${chapterNum}.${expectedSec} ${expectedTitle}' \uC774\uC5B4\uC57C \uD55C\uB2E4`
@@ -16934,7 +17777,7 @@ function checkSectionNumbers(path, chapterNum, text) {
   for (const { line, raw, number } of h2Headings(text)) {
     if (number === undefined) {
       violations.push({
-        check: ID4,
+        check: ID3,
         path,
         line,
         message: `${/^\d+\./.test(raw) ? "\uC124\uACC4\uC11C \uC808 \uBC88\uD638\uC758 \uAF34\uC774 \uB2E4\uB974\uB2E4" : "\uC124\uACC4\uC11C \uC808\uC5D0 \uBC88\uD638\uAC00 \uC5C6\uB2E4"}: '## ${raw}' \uB300\uC2E0 '## ${chapterNum}.${expected} <\uC81C\uBAA9>' \uAF34\uC774\uC5B4\uC57C \uD55C\uB2E4`
@@ -16943,7 +17786,7 @@ function checkSectionNumbers(path, chapterNum, text) {
     }
     if (number.ch !== chapterNum || number.sec !== expected) {
       violations.push({
-        check: ID4,
+        check: ID3,
         path,
         line,
         message: `\uC124\uACC4\uC11C \uC808 \uBC88\uD638\uAC00 \uC5B4\uAE0B\uB0AC\uB2E4: '## ${raw}' \uC790\uB9AC\uC5D0\uB294 ${chapterNum}.${expected}\uC808\uC774 \uC640\uC57C \uD55C\uB2E4`
@@ -16955,7 +17798,7 @@ function checkSectionNumbers(path, chapterNum, text) {
 }
 var designLayoutCheck = {
   info: {
-    id: ID4,
+    id: ID3,
     rules: ["DATA-19"],
     summary: LAYOUT_SUMMARY
   },
@@ -16967,12 +17810,12 @@ var designLayoutCheck = {
         const path = `${folder.relDir}/${name}`;
         if (name === "README.md") {
           if (!folder.edition)
-            violations.push(...checkNasRefs(ID4, path, readText(workspace, path)));
+            violations.push(...checkNasRefs(ID3, path, readText(workspace, path)));
           continue;
         }
         if (/^status\.md$/i.test(name)) {
           violations.push({
-            check: ID4,
+            check: ID3,
             path,
             line: 1,
             message: "design \uD3F4\uB354\uC5D0 \uC190\uC73C\uB85C \uC4F4 status \uBB38\uC11C\uB97C \uB450\uC9C0 \uC54A\uB294\uB2E4: \uC9C4\uD589\uC740 \uC124\uACC4\uC11C\uC5D0 \uC62E\uACA8 \uC801\uC9C0 \uC54A\uB294\uB2E4. \uB3C4\uAD6C\uAC00 \uB9CC\uB4DC\uB294 \uC81C\uD488 \uD604\uD669\uC5D0\uC11C \uC77D\uB294\uB2E4"
@@ -16982,7 +17825,7 @@ var designLayoutCheck = {
         const match = CHAPTER_FILE.exec(name);
         if (!match) {
           violations.push({
-            check: ID4,
+            check: ID3,
             path,
             line: 1,
             message: `\uC124\uACC4\uC11C \uC7A5 \uD30C\uC77C \uC774\uB984\uC774 \uADDC\uCE59(00-<slug>.md)\uC5D0 \uB9DE\uC9C0 \uC54A\uB294\uB2E4: ${name}`
@@ -16994,7 +17837,7 @@ var designLayoutCheck = {
       for (const [i, ch] of chapters.entries()) {
         if (ch.num !== i) {
           violations.push({
-            check: ID4,
+            check: ID3,
             path: ch.path,
             line: 1,
             message: `\uC124\uACC4\uC11C \uC7A5 \uBC88\uD638\uB294 00\uBD80\uD130 1\uC529 \uC5F0\uC18D\uC774\uC5B4\uC57C \uD55C\uB2E4: ${String(i).padStart(2, "0")}\uBC88 \uCC28\uB840\uC5D0 ${ch.file}\uAC00 \uC788\uB2E4`
@@ -17007,7 +17850,7 @@ var designLayoutCheck = {
         if (folder.edition)
           violations.push(...checkSectionNumbers(ch.path, ch.num, text));
         else
-          violations.push(...checkNasRefs(ID4, ch.path, text), ...checkFixedSections(ch.path, ch.num, text));
+          violations.push(...checkNasRefs(ID3, ch.path, text), ...checkFixedSections(ch.path, ch.num, text));
       }
     }
     return violations;
@@ -17026,27 +17869,27 @@ var designSelfContainedCheck = {
 };
 
 // packs/docs/checks/src/checks/external-drop.ts
-import { readFileSync as readFileSync14 } from "fs";
-import { basename as basename3, join as join17 } from "path";
-var ID5 = "external-drop";
+import { readFileSync as readFileSync16 } from "fs";
+import { basename as basename3, join as join18 } from "path";
+var ID4 = "external-drop";
 var DOCS_PROSE = new Bun.Glob("docs/**/*.md");
 var DROP_URL = /https?:\/\/[^/\s)>"]+\/drop\/[^\s)>"`]+/g;
 var externalDropCheck = {
   info: {
-    id: ID5,
+    id: ID4,
     rules: ["DATA-23"],
     summary: "docs/**/*.md \uBCF8\uBB38(\uCF54\uB4DC \uD39C\uC2A4\uC640 \uC778\uC6A9\uBB38 \uC81C\uC678)\uC5D0 \uC801\uD78C \uC678\uBD80 drop \uC8FC\uC18C(\uB8E8\uD2B8 `/drop/` \uACBD\uB85C)\uC758 \uB2E8\uB3C5 \uCD9C\uCC98 (DATA-23)"
   },
   run: (workspace) => workspace.prose.filter((path) => DOCS_PROSE.match(path) && basename3(path).toUpperCase() !== "CHANGELOG.MD").flatMap((path) => {
     const out = [];
     const inFence = fenceScanner();
-    readFileSync14(join17(workspace.root, path), "utf8").split(`
+    readFileSync16(join18(workspace.root, path), "utf8").split(`
 `).forEach((line, at) => {
       if (inFence(line) || /^\s*>/.test(line))
         return;
       for (const [url] of line.matchAll(DROP_URL))
         out.push({
-          check: ID5,
+          check: ID4,
           path,
           line: at + 1,
           message: `\uC678\uBD80 drop \uC8FC\uC18C\uAC00 \uCD9C\uCC98\uB85C \uC801\uD600 \uC788\uB2E4: drop\uC740 \uB9CC\uB8CC\uB418\uBBC0\uB85C \uC6D0\uBCF8\uC744 \uC800\uC7A5\uC18C\uB098 \uC815\uBCF8 \uBCF4\uAD00\uC18C\uC5D0 \uB450\uACE0 \uADF8 \uACBD\uB85C\uB97C \uC778\uC6A9\uD55C\uB2E4 (${url})`
@@ -17057,9 +17900,9 @@ var externalDropCheck = {
 };
 
 // packs/docs/checks/src/checks/hand-tables.ts
-import { readdirSync as readdirSync7, readFileSync as readFileSync15 } from "fs";
-import { join as join18 } from "path";
-var ID6 = "hand-tables";
+import { readdirSync as readdirSync7, readFileSync as readFileSync17 } from "fs";
+import { join as join19 } from "path";
+var ID5 = "hand-tables";
 var DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 function tableLines(text) {
   const lines = text.split(`
@@ -17081,23 +17924,23 @@ function tableLines(text) {
   return out;
 }
 var handTablesCheck = {
-  info: { id: ID6, rules: ["DATA-8"], summary: "\uB370\uC774\uD130 \uD30C\uC77C\uC774 \uC788\uB294 \uD3F4\uB354\uC758 \uC11C\uC220 \uB9C8\uD06C\uB2E4\uC6B4\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C (DATA-8)" },
+  info: { id: ID5, rules: ["DATA-8"], summary: "\uB370\uC774\uD130 \uD30C\uC77C\uC774 \uC788\uB294 \uD3F4\uB354\uC758 \uC11C\uC220 \uB9C8\uD06C\uB2E4\uC6B4\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C (DATA-8)" },
   run: (workspace) => {
     const exclude = proseExclude(workspace.config);
     const dirs = [...new Set(workspace.data.filter((file) => !file.contract).map((file) => file.dir))].sort();
     const statusDirs = new Set(workspace.data.filter((file) => !file.contract && file.stem === "status").map((file) => file.dir));
-    return dirs.flatMap((dir) => readdirSync7(join18(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md") && !entry.name.endsWith(".gen.md") && !(entry.name === "STATUS.md" && statusDirs.has(dir))).map((entry) => dir === "." ? entry.name : `${dir}/${entry.name}`).filter((path) => !exclude.some((entry) => excludes(entry, path))).sort().flatMap((path) => {
-      const text = readFileSync15(join18(workspace.root, path), "utf8");
+    return dirs.flatMap((dir) => readdirSync7(join19(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md") && !entry.name.endsWith(".gen.md") && !(entry.name === "STATUS.md" && statusDirs.has(dir))).map((entry) => dir === "." ? entry.name : `${dir}/${entry.name}`).filter((path) => !exclude.some((entry) => excludes(entry, path))).sort().flatMap((path) => {
+      const text = readFileSync17(join19(workspace.root, path), "utf8");
       const lines = text.split(`
 `);
-      return tableLines(text).map((line) => ({ check: ID6, path, line, message: `\uB370\uC774\uD130 \uD3F4\uB354\uC758 \uC11C\uC220\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C\uAC00 \uC788\uB2E4: \uD45C\uB294 \uB370\uC774\uD130\uC5D0 \uCE78\uC744 \uB354\uD574 render\uB85C \uB9CC\uB4E0\uB2E4 (${(lines[line - 1] ?? "").trim().slice(0, 60)})` }));
+      return tableLines(text).map((line) => ({ check: ID5, path, line, message: `\uB370\uC774\uD130 \uD3F4\uB354\uC758 \uC11C\uC220\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C\uAC00 \uC788\uB2E4: \uD45C\uB294 \uB370\uC774\uD130\uC5D0 \uCE78\uC744 \uB354\uD574 render\uB85C \uB9CC\uB4E0\uB2E4 (${(lines[line - 1] ?? "").trim().slice(0, 60)})` }));
     }));
   }
 };
 
 // packs/docs/checks/src/checks/vocabulary.ts
-import { existsSync as existsSync15, readdirSync as readdirSync8, readFileSync as readFileSync16 } from "fs";
-import { basename as basename4, join as join19 } from "path";
+import { existsSync as existsSync16, readdirSync as readdirSync8, readFileSync as readFileSync18 } from "fs";
+import { basename as basename4, join as join20 } from "path";
 
 // packs/docs/checks/src/source-text.ts
 var JSON_STRING = /"((?:[^"\\]|\\.)*)"(\s*:)?/g;
@@ -17158,7 +18001,7 @@ function withoutComments(source) {
 }
 
 // packs/docs/checks/src/checks/vocabulary.ts
-var ID7 = "vocabulary";
+var ID6 = "vocabulary";
 var RECORDS = [
   "docs/schemas/**",
   "registry/vocabulary/**",
@@ -17207,8 +18050,8 @@ function loadVocabulary(root, dataPaths) {
       vocabFiles.add(path);
     }
   }
-  const schemasDir = join19(root, "docs", "schemas");
-  if (existsSync15(schemasDir)) {
+  const schemasDir = join20(root, "docs", "schemas");
+  if (existsSync16(schemasDir)) {
     for (const entry of readdirSync8(schemasDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "pins.json")
         continue;
@@ -17220,7 +18063,7 @@ function loadVocabulary(root, dataPaths) {
   const entries = [];
   const labels = new Set;
   for (const relPath of vocabFiles) {
-    const { json: parsed } = parseJson(readFileSync16(join19(root, relPath), "utf8"));
+    const { json: parsed } = parseJson(readFileSync18(join20(root, relPath), "utf8"));
     if (!isRecord2(parsed))
       continue;
     const schema = parsed["$schema"];
@@ -17290,7 +18133,7 @@ function findIn(path, lines, entries, terms) {
       const kind = entry.status === "deprecated" ? "\uBE44\uAD8C\uC7A5" : "\uAE08\uC9C0";
       const guidance = entry.replacement === "" ? "\uB300\uCCB4\uC5B4 \uC5C6\uC774 \uC0AD\uC81C\uD55C\uB2E4" : `\uC815\uBCF8 \uD45C\uAE30 '${entry.replacement}'\uC744 \uC4F4\uB2E4`;
       out.push({
-        check: ID7,
+        check: ID6,
         path,
         line,
         message: `${kind} \uD45C\uAE30 '${matched(entry, found)}'\uB97C \uC37C\uB2E4: ${guidance}`
@@ -17308,7 +18151,7 @@ function findInUi(workspace, { entries, terms }) {
     return [];
   const { root, config } = workspace;
   const exclude = proseExclude(config);
-  const read = (path) => readFileSync16(join19(root, path), "utf8");
+  const read = (path) => readFileSync18(join20(root, path), "utf8");
   const catalogs = walkFiles(root, [CATALOGS], exclude).filter(isRead).flatMap((path) => findIn(path, numbered(read(path)).flatMap(({ line, text }) => jsonValues(text).map((value) => ({ line, text: value }))), ui, terms));
   if (config.uiSources.length === 0)
     return catalogs;
@@ -17318,7 +18161,7 @@ function findInUi(workspace, { entries, terms }) {
 }
 var vocabularyCheck = {
   info: {
-    id: ID7,
+    id: ID6,
     rules: ["DATA-20"],
     summary: "\uC5B4\uD718 \uC815\uBCF8(vocabulary.schema.json)\uC758 \uAE08\uC9C0 \uD45C\uAE30(hiddenLabel)\uAC00 \uC11C\uC220 \uB9C8\uD06C\uB2E4\uC6B4\uACFC UI \uBB38\uAD6C(\uBA54\uC2DC\uC9C0 \uCE74\uD0C8\uB85C\uADF8, `uiSources`\uC758 TS\xB7TSX)\uC5D0 \uC4F0\uC600\uB294\uC9C0 \uAC80\uC0AC. \uC2DC\uD5D8, \uC8FC\uC11D, \uCF54\uB4DC \uBE14\uB85D, \uC778\uB77C\uC778 \uCF54\uB4DC, \uC778\uC6A9\uBB38\uC740 \uC77D\uC9C0 \uC54A\uB294\uB2E4 (DATA-20)",
     severity: "warning"
@@ -17328,19 +18171,19 @@ var vocabularyCheck = {
     if (vocabulary.entries.length === 0)
       return [];
     const prose = vocabulary.entries.filter((entry) => entry.prose);
-    const inProse = prose.length === 0 ? [] : workspace.prose.filter(isRead).flatMap((path) => findIn(path, proseLines(readFileSync16(join19(workspace.root, path), "utf8")), prose, vocabulary.terms));
+    const inProse = prose.length === 0 ? [] : workspace.prose.filter(isRead).flatMap((path) => findIn(path, proseLines(readFileSync18(join20(workspace.root, path), "utf8")), prose, vocabulary.terms));
     return [...inProse, ...findInUi(workspace, vocabulary)];
   }
 };
 
 // packs/docs/checks/src/checks/invariants.ts
-import { existsSync as existsSync16 } from "fs";
-import { posix as posix6 } from "path";
+import { existsSync as existsSync17 } from "fs";
+import { posix as posix7 } from "path";
 
 // packs/docs/checks/src/schemas/invariants.ts
 var path2 = string2().regex(/^\$/);
 var rowPath = string2().regex(/^\$/).meta({ description: "\uD589 \uACBD\uB85C: `$`\uAC00 \uBB38\uC11C\uAC00 \uC544\uB2C8\uB77C \uADF8 \uD589(\uB610\uB294 join\uD55C \uD589)\uC774\uB2E4." });
-var join20 = strictObject({
+var join21 = strictObject({
   field: string2().min(1),
   in: path2,
   key: string2().min(1)
@@ -17391,7 +18234,7 @@ var invariant = discriminatedUnion("type", [
     ...base,
     type: literal("covered-per-row").meta({ title: "\uD589\uB9C8\uB2E4 \uD3EC\uD568: \uD589\uC758 \uC9DD\uC774 \uC694\uAD6C\uD558\uB294 \uAC12\uC744 \uD589\uC774 \uBAA8\uB450 \uC900\uB2E4" }),
     rows: path2,
-    join: join20.optional(),
+    join: join21.optional(),
     ids: rowPath.meta({
       description: "\uC694\uAD6C\uB418\uB294 \uAC12\uB4E4. join\uC774 \uC788\uC73C\uBA74 \uC9DD \uD589\uC5D0\uC11C, \uC5C6\uC73C\uBA74 \uADF8 \uD589\uC5D0\uC11C \uACE0\uB978\uB2E4"
     }),
@@ -17402,7 +18245,7 @@ var invariant = discriminatedUnion("type", [
     ...base,
     type: literal("required-when").meta({ title: "\uC870\uAC74\uBD80 \uD544\uC218: \uC870\uAC74\uC774 \uB9DE\uB294 \uD589\uC758 \uC9DD\uC740 \uC870\uAC74\uC2DD\uC744 \uB9CC\uC871\uD55C\uB2E4" }),
     rows: path2,
-    join: join20.optional(),
+    join: join21.optional(),
     when: strictObject({
       left: rowPath.meta({ description: "\uC9DD \uD589(join\uC774 \uC5C6\uC73C\uBA74 \uADF8 \uD589)\uC758 \uAC12" }),
       op: _enum(["==", "!="]),
@@ -17461,7 +18304,7 @@ function overlaps(left, right) {
 }
 
 // packs/docs/checks/src/checks/invariants.ts
-var ID8 = "invariants";
+var ID7 = "invariants";
 function key(value) {
   if (Array.isArray(value))
     return `[${value.map(key).join(",")}]`;
@@ -17599,7 +18442,7 @@ function runInvariant(invariant, data) {
 var describe3 = (found) => found.row === undefined ? `${found.invariant}: ${found.rule} \uC5B4\uAE0B\uB09C \uAC12 ${show(found.value)} (${found.path})${found.detail === undefined ? "" : ` ${found.detail}`}` : `${found.invariant}: ${found.rule} \uD589 ${found.row}: ${found.detail ?? ""} (${found.path})`;
 var invariantsCheck = {
   info: {
-    id: ID8,
+    id: ID7,
     rules: ["DATA-13"],
     summary: "\uC2A4\uD0A4\uB9C8 \uC606 `<\uC885\uB958>.invariants.json`\uC758 \uCC38\uC870\xB7\uD3EC\uD568\xB7\uB3C4\uB2EC\xB7\uC720\uC77C\xB7\uC8FC\uC18C \uBD84\uB9AC\xB7\uD589\uBCC4 \uD3EC\uD568\xB7\uC870\uAC74\uBD80 \uD544\uC218 \uBD88\uBCC0\uC2DD\uC744 \uC5B4\uAE30\uB294 \uB370\uC774\uD130 (DATA-13)"
   },
@@ -17612,14 +18455,14 @@ var invariantsCheck = {
         try {
           parsed = readJsonFile(full);
         } catch (error) {
-          out.push({ check: ID8, path: shown, line: 0, message: `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}` });
+          out.push({ check: ID7, path: shown, line: 0, message: `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}` });
           files.set(full, undefined);
           return [];
         }
         const errors = validateWithZod(InvariantsSchema, parsed);
         if (errors.length > 0) {
           for (const line of errors)
-            out.push({ check: ID8, path: shown, line: 0, message: `\uBD88\uBCC0\uC2DD \uD30C\uC77C\uC774 \uD2C0\uB838\uB2E4: ${line}` });
+            out.push({ check: ID7, path: shown, line: 0, message: `\uBD88\uBCC0\uC2DD \uD30C\uC77C\uC774 \uD2C0\uB838\uB2E4: ${line}` });
           files.set(full, undefined);
         } else
           files.set(full, { invariants: isRecord2(parsed) && Array.isArray(parsed["invariants"]) ? parsed["invariants"].filter(isRecord2) : [] });
@@ -17630,10 +18473,10 @@ var invariantsCheck = {
       if (file.sidecar)
         continue;
       const ref = schemaRef(workspace, file);
-      if (!ref.ok || file.json === undefined)
+      if (!ref.ok || file.json === undefined || !isJson(file.json))
         continue;
       const full = ref.full.replace(/\.schema\.json$/, ".invariants.json");
-      if (full === ref.full || !existsSync16(full))
+      if (full === ref.full || !existsSync17(full))
         continue;
       const shown = displayPath(workspace.root, full);
       const found = [];
@@ -17644,11 +18487,11 @@ var invariantsCheck = {
           for (const hit of runInvariant(invariant, file.json))
             found.push({ ...hit, invariant: id, rule });
         } catch (error) {
-          out.push({ check: ID8, path: file.path, line: 0, message: `${id}: JSONPath\uB97C \uD480\uC9C0 \uBABB\uD588\uB2E4 ${error instanceof Error ? error.message : String(error)} (${posix6.basename(shown)})` });
+          out.push({ check: ID7, path: file.path, line: 0, message: `${id}: JSONPath\uB97C \uD480\uC9C0 \uBABB\uD588\uB2E4 ${error instanceof Error ? error.message : String(error)} (${posix7.basename(shown)})` });
         }
       }
       for (const f of found)
-        out.push({ check: ID8, path: file.path, line: 0, message: `${describe3(f)} \uBD88\uBCC0\uC2DD ${shown}` });
+        out.push({ check: ID7, path: file.path, line: 0, message: `${describe3(f)} \uBD88\uBCC0\uC2DD ${shown}` });
     }
     return out;
   }
@@ -17755,24 +18598,108 @@ function overviewProblems(data) {
 }
 
 // packs/docs/checks/src/checks/overview.ts
-var ID9 = "overview";
+var ID8 = "overview";
 var overviewCheck = {
   info: {
-    id: ID9,
+    id: ID8,
     rules: ["DATA-19"],
     summary: "\uC124\uACC4\uC11C\uC758 `overview`: \uC601\uC5ED\uB9C8\uB2E4 \uBB36\uC74C \uD558\uB098\uB098 `others`\uC5D0 \uC815\uD655\uD788 \uD55C \uBC88, \uACB9\uCE58\uC9C0 \uC54A\uB294 \uC790\uB9AC, \uC138 \uB0B1\uB9D0 \uC548\uC758 \uC774\uB984, \uC2E4\uC81C \uC5F0\uACB0\uC774 \uC788\uACE0 \uC798\uB9AC\uC9C0 \uC54A\uB294 `links` (DATA-19)"
   },
   run: (workspace) => workspace.data.flatMap((file) => file.stem !== "design" || file.sidecar || !isRecord2(file.json) ? [] : overviewProblems(file.json).map((message) => ({
-    check: ID9,
+    check: ID8,
     path: file.path,
     line: 0,
     message
   })))
 };
 
+// packs/docs/checks/src/checks/pins.ts
+import { existsSync as existsSync18, readFileSync as readFileSync19 } from "fs";
+import { join as join22 } from "path";
+
+// packs/docs/checks/src/schemas/pins.ts
+var pin = strictObject({
+  id: string2().regex(/^[a-z][a-z0-9.-]*$/).meta({
+    title: "id",
+    description: "\uC0AC\uBCF8 \uD30C\uC77C \uC774\uB984\uC5D0\uC11C `.schema.json`, `.invariants.json`, `.render.json`, `.openapi.json`, `.asyncapi.json`\uC744 \uB5BC\uACE0, \uADF8 \uBC16\uC758 \uC815\uBCF8 \uB370\uC774\uD130 \uC0AC\uBCF8\uC740 `.json`\uC774\uB098 `.yaml`\uC744 \uB5C0 id. \uC810\uC774 \uB4E0 \uC774\uB984(`atip.cli`)\uB3C4 \uB41C\uB2E4. \uBAA9\uB85D \uC548\uC5D0\uC11C \uACB9\uCE60 \uC218 \uC788\uB2E4(`kinds.schema.json`\uACFC `kinds.json`). \uAE30\uB85D\uC744 \uAD6C\uBCC4\uD558\uB294 \uAC12\uC740 `file`\uC774\uB2E4."
+  }),
+  file: string2().regex(/^(?!pins\.json$)[a-z][a-z0-9.-]*\.(json|yaml)$/).meta({
+    title: "\uC0AC\uBCF8",
+    description: "`docs/schemas/` \uC548\uC758 \uC0AC\uBCF8 \uD30C\uC77C \uC774\uB984. \uC815\uBCF8 \uB370\uC774\uD130 \uC0AC\uBCF8\uC740 \uC6D0\uBCF8 \uD30C\uC77C \uC774\uB984(`kinds.json`)\uC774\uACE0, `pin --as`\uB85C \uB2E4\uB978 \uC774\uB984(`writing-standard.rules.json`)\uC744 \uC904 \uC218 \uC788\uB2E4. YAML \uC815\uBCF8 \uB370\uC774\uD130 \uC0AC\uBCF8\uC740 `<\uC774\uB984>.yaml`\uC774\uB2E4. \uBAA9\uB85D \uD30C\uC77C \uC774\uB984\uC778 `pins.json`\uC740 \uC0AC\uBCF8 \uC774\uB984\uC774 \uB420 \uC218 \uC5C6\uB2E4. \uBAA9\uB85D \uC548\uC5D0\uC11C \uACB9\uCE58\uC9C0 \uC54A\uB294\uB2E4."
+  }),
+  repo: string2().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/).meta({ title: "\uC815\uBCF8 \uC800\uC7A5\uC18C" }),
+  path: string2().min(1).meta({ title: "\uC815\uBCF8 \uACBD\uB85C" }),
+  commit: string2().regex(/^[0-9a-f]{40}$/).meta({ title: "\uCEE4\uBC0B" }),
+  sha256: string2().regex(/^[0-9a-f]{64}$/).meta({ title: "sha256" })
+});
+var PinsSchema = strictObject({
+  $schema: string2(),
+  schemaVersion: literal(1),
+  pins: array(pin).meta({ title: "\uC0AC\uBCF8" })
+}).meta({
+  $id: PINS_SCHEMA_ID,
+  title: "\uACE0\uC815 \uC0AC\uBCF8 \uAE30\uB85D",
+  description: "\uC81C\uD488 \uC800\uC7A5\uC18C\uC758 `docs/schemas/pins.json`. \uB2E4\uB978 \uC800\uC7A5\uC18C\uAC00 \uC815\uBCF8\uC778 \uC2A4\uD0A4\uB9C8, \uBD88\uBCC0\uC2DD, \uB80C\uB354 \uBA85\uC138, OpenAPI, AsyncAPI, \uC815\uBCF8 \uB370\uC774\uD130(JSON, YAML)\uC758 \uC0AC\uBCF8\uB9C8\uB2E4 \uCD9C\uCC98\uC640 \uD574\uC2DC\uB97C \uC801\uB294\uB2E4. `pack-docs pin`\uB9CC \uC774 \uD30C\uC77C\uACFC \uC0AC\uBCF8\uC744 \uC4F4\uB2E4."
+});
+
+// packs/docs/checks/src/checks/pins.ts
+var ID9 = "pins";
+var pinsCheck = {
+  info: { id: ID9, rules: ["DATA-9"], summary: "`docs/schemas/pins.json`\uC774 \uD2C0\uB838\uAC70\uB098, \uC2A4\uD0A4\uB9C8\xB7\uBD88\uBCC0\uC2DD\xB7\uB80C\uB354 \uBA85\uC138\xB7OpenAPI\xB7AsyncAPI\xB7\uC815\uBCF8 \uB370\uC774\uD130(JSON\xB7YAML) \uC0AC\uBCF8\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uAC70\uB098, \uAE30\uB85D \uC5C6\uB294 \uC0AC\uBCF8 (DATA-9)" },
+  run: (workspace) => {
+    const out = [];
+    const dir = join22(workspace.root, SCHEMAS_DIR);
+    const copies = copiesIn(workspace.root);
+    const add = (path, message) => void out.push({ check: ID9, path, line: 0, message });
+    const recorded = new Set;
+    if (existsSync18(join22(workspace.root, PINS_FILE))) {
+      let parsed;
+      try {
+        parsed = readJsonFile(join22(workspace.root, PINS_FILE));
+      } catch (error) {
+        add(PINS_FILE, `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}`);
+        return out;
+      }
+      const errors = validateWithZod(PinsSchema, parsed);
+      if (errors.length > 0) {
+        for (const line of errors)
+          add(PINS_FILE, line);
+        return out;
+      }
+      const pins = isRecord2(parsed) && Array.isArray(parsed["pins"]) ? parsed["pins"] : [];
+      for (const pin of pins) {
+        if (!isRecord2(pin))
+          continue;
+        const file = String(pin["file"]);
+        if (recorded.has(file))
+          add(PINS_FILE, `${file}\uC758 \uAE30\uB85D\uC774 \uB450 \uBC88 \uC774\uC0C1 \uC788\uB2E4: \uC0AC\uBCF8\uB9C8\uB2E4 \uAE30\uB85D \uD558\uB098\uB9CC \uB454\uB2E4`);
+        recorded.add(file);
+        const full = join22(dir, file);
+        if (!existsSync18(full))
+          add(PINS_FILE, `\uAE30\uB85D\uD55C \uC0AC\uBCF8 ${SCHEMAS_DIR}/${file}\uAC00 \uC5C6\uB2E4: ${PIN_MISSING}`);
+        else if (sha256(readFileSync19(full)) !== pin["sha256"])
+          add(PINS_FILE, `${SCHEMAS_DIR}/${file}\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uB2E4: ${PIN_CHANGED}`);
+      }
+    }
+    const byId = groupById(workspace.pinned);
+    for (const [id, same] of byId)
+      if (same.length > 1)
+        add(PINS_FILE, `${same.map((copy) => copy.shown).join(", ")}\uAC00 \uAC19\uC740 \`$id\` ${id}\uB97C \uAC00\uC9C4\uB2E4: \`$id\`\uB85C \uCC38\uC870\uD560 \uC0AC\uBCF8\uC740 \uD558\uB098\uC5EC\uC57C \uD55C\uB2E4. \uD558\uB098\uB294 \`$id\`\uB97C \uBC14\uAFBC \uC6D0\uBCF8\uC5D0\uC11C \uB2E4\uC2DC \uBC1B\uB294\uB2E4`);
+    for (const copy of copies) {
+      if (recorded.has(copy))
+        continue;
+      if (COPY_NAME.test(copy) && !GEN_COPY.test(copy))
+        add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8\uC5D0 ${PINS_FILE} \uAE30\uB85D\uC774 \uC5C6\uB2E4: ${PIN_UNRECORDED}`);
+      else
+        add(`${SCHEMAS_DIR}/${copy}`, `\uC0AC\uBCF8 \uC774\uB984\uC774 \uB420 \uC218 \uC5C6\uB294 \uD30C\uC77C\uC774\uB2E4(\uC18C\uBB38\uC790\uB85C \uC2DC\uC791\uD558\uB294 \uC18C\uBB38\uC790\xB7\uC22B\uC790\xB7\uC810\xB7\uD558\uC774\uD508 \`.json\`\uC774\uB098 \`.yaml\`, \`.gen.json\`\xB7\`.gen.yaml\`\uACFC \`.yml\` \uC81C\uC678): ${SCHEMAS_DIR} \uBC16\uC73C\uB85C \uC62E\uAE34\uB2E4`);
+    }
+    return out;
+  }
+};
+
 // packs/docs/checks/src/checks/public.ts
-import { readFileSync as readFileSync17 } from "fs";
-import { join as join21 } from "path";
+import { readFileSync as readFileSync20 } from "fs";
+import { join as join23 } from "path";
 var ID10 = "public";
 var INTERNAL_HOST = new RegExp(String.raw`(?:(?:(?<=:\/\/)|(?<=(?:^|[\s"'(<=[])\/\/)|(?<![A-Za-z0-9._~%/*-]))(?:[A-Za-z0-9-]+\.)+|(?<=(?:^|[^A-Za-z0-9._~%/-])\*\.)(?:[A-Za-z0-9-]+\.)*)intranet(?:(?:\.[A-Za-z0-9-]+){2,}|\.(?:local|internal|lan|corp|home|localdomain|intra|private)(?![A-Za-z0-9-]))`, "gi");
 var FILE_EXTENSION = new Set("md markdown mdx json jsonl yaml yml toml txt csv tsv html htm xml ts tsx js jsx mjs cjs py rs go sh lock log pdf png jpg jpeg gif svg webp mp4 zip gz tgz tar ini conf cfg env sql css scss proto".split(" "));
@@ -17907,7 +18834,7 @@ var publicCheck = {
       if (file.json !== undefined)
         report(file.path, file.json, file.text, 1);
     for (const rows of workspace.rows)
-      readFileSync17(join21(workspace.root, rows.path), "utf8").split(`
+      readFileSync20(join23(workspace.root, rows.path), "utf8").split(`
 `).forEach((raw, at) => {
         if (raw.trim() === "")
           return;
@@ -17920,8 +18847,8 @@ var publicCheck = {
 };
 
 // packs/docs/checks/src/checks/required-files.ts
-import { existsSync as existsSync17, readdirSync as readdirSync9, readFileSync as readFileSync18 } from "fs";
-import { join as join22 } from "path";
+import { existsSync as existsSync19, readdirSync as readdirSync9, readFileSync as readFileSync21 } from "fs";
+import { join as join24 } from "path";
 var ID11 = "required-files";
 var CONTRACTS = [
   { kind: "ia", file: "ia.json" },
@@ -17938,7 +18865,7 @@ var violation = (path, message, line = 0) => ({
   line,
   message
 });
-var subdirs = (root, dir) => existsSync17(join22(root, dir)) ? readdirSync9(join22(root, dir), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
+var subdirs = (root, dir) => existsSync19(join24(root, dir)) ? readdirSync9(join24(root, dir), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
 function contractFolders(workspace) {
   const exclude = dataExclude(workspace.config);
   const skipped = (path) => exclude.some((entry) => excludes(entry, path));
@@ -17946,15 +18873,15 @@ function contractFolders(workspace) {
     const dir = `docs/${kind}/${app}`;
     if (skipped(dir))
       return [];
-    const markdown = readdirSync9(join22(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => `${dir}/${entry.name}`).filter((path) => !skipped(path)).sort()[0];
+    const markdown = readdirSync9(join24(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => `${dir}/${entry.name}`).filter((path) => !skipped(path)).sort()[0];
     return markdown === undefined ? [] : [{ dir, file, markdown }];
   }));
 }
 function defect(root, path) {
-  const full = join22(root, path);
+  const full = join24(root, path);
   if (!isFile(full))
     return "\uC5C6\uB2E4";
-  return readFileSync18(full, "utf8").trim().length === 0 ? "\uBE44\uC5B4 \uC788\uB2E4" : undefined;
+  return readFileSync21(full, "utf8").trim().length === 0 ? "\uBE44\uC5B4 \uC788\uB2E4" : undefined;
 }
 function lineOf(text, pattern, from = 0) {
   const lines = text.split(`
@@ -17966,7 +18893,7 @@ function lineOf(text, pattern, from = 0) {
 }
 var hasText = (value) => typeof value === "string" ? value.trim().length > 0 : isRecord2(value) && Object.values(value).some((inner) => typeof inner === "string" && inner.trim().length > 0);
 function readJson(root, path) {
-  const text = readFileSync18(join22(root, path), "utf8");
+  const text = readFileSync21(join24(root, path), "utf8");
   return { text, json: parseJson(text).json };
 }
 function unsettled(path, text, json) {
@@ -18026,13 +18953,16 @@ var requiredFilesCheck = {
 };
 
 // packs/docs/checks/src/checks/prose-lint.ts
-import { readFileSync as readFileSync19 } from "fs";
-import { basename as basename5, join as join23 } from "path";
+import { readFileSync as readFileSync22 } from "fs";
+import { basename as basename5, join as join25 } from "path";
 var ID12 = "prose-lint";
 var DESIGN_FINAL_DOC = /^docs\/design\/[^/]+\/(?:(?:spec|product)\/)?[^/]+\.md$/;
+var ValeRuleFile = looseObject({
+  rules: array(looseObject({ message: unknown().optional(), tokens: unknown().optional() })).nullish()
+});
 function loadProseRules(guideDir) {
-  const rulePath = join23(guideDir, "reference", "prose-lint.vale.yaml");
-  const parsed = Bun.YAML.parse(readFileSync19(rulePath, "utf8"));
+  const rulePath = join25(guideDir, "reference", "prose-lint.vale.yaml");
+  const parsed = ValeRuleFile.parse(Bun.YAML.parse(readFileSync22(rulePath, "utf8")));
   const out = [];
   for (const rule of parsed.rules ?? []) {
     if (typeof rule.message !== "string" || !Array.isArray(rule.tokens))
@@ -18063,7 +18993,7 @@ var proseLintCheck = {
       if (relPath.endsWith(".gen.md") || basename5(relPath).toUpperCase() === "CHANGELOG.MD") {
         continue;
       }
-      const text = readFileSync19(join23(workspace.root, relPath), "utf8");
+      const text = readFileSync22(join25(workspace.root, relPath), "utf8");
       for (const { line, text: prose } of proseLines(text))
         for (const rule of rules)
           if (rule.pattern.test(prose))
@@ -18074,8 +19004,8 @@ var proseLintCheck = {
 };
 
 // packs/docs/checks/src/checks/schema.ts
-import { readFileSync as readFileSync20 } from "fs";
-import { join as join24 } from "path";
+import { readFileSync as readFileSync23 } from "fs";
+import { join as join26 } from "path";
 
 // packs/docs/checks/src/schemas/common.ts
 var URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s]*$/;
@@ -18134,7 +19064,9 @@ function localPointer(ref) {
   return pointer.split("/").map((part) => {
     try {
       return decodeURIComponent(part);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof URIError))
+        throw error;
       return part;
     }
   }).join("/");
@@ -18305,7 +19237,7 @@ var schemaCheck = {
       }
       for (const dup of duplicateIds(file.json, exampleArguments(file)))
         add(file.path, `${dup.pointer} \uBAA9\uB85D\uC5D0 id "${dup.id}"\uAC00 \uB450 \uBC88 \uB098\uC628\uB2E4`, secondLine(file.text, dup.id));
-      if (file.sidecar && !isFile(join24(workspace.root, rowsOf(file.path))))
+      if (file.sidecar && !isFile(join26(workspace.root, rowsOf(file.path))))
         add(file.path, `\uC0AC\uC774\uB4DC\uCE74\uAC00 \uC124\uBA85\uD558\uB294 ${rowsOf(file.path)}\uAC00 \uC5C6\uB2E4: \uB370\uC774\uD130\uB97C \uB450\uAC70\uB098 \uC0AC\uC774\uB4DC\uCE74\uB97C \uC9C0\uC6B4\uB2E4`);
     }
     for (const rows of workspace.rows)
@@ -18321,7 +19253,7 @@ function checkRows(workspace, rows, validatorFor, add) {
   const meta = rows.sidecar.json;
   if (rows.sidecar.parseError !== undefined || !isRecord2(meta))
     return;
-  const bytes = readFileSync20(join24(workspace.root, rows.path));
+  const bytes = readFileSync23(join26(workspace.root, rows.path));
   const lines = jsonlLines(bytes.toString("utf8"));
   const sidecar = rows.sidecar.path;
   if (Number.isInteger(meta["rows"]) && meta["rows"] !== lines.length)
@@ -18391,7 +19323,7 @@ var definition = {
     const workspace = openWorkspace(root, config, context.skillDir);
     const violations = CHECKS.flatMap((check) => check.run(workspace, context));
     const ownInclude = config.include.length !== DEFAULT_INCLUDE.length || config.include.some((glob, at) => glob !== DEFAULT_INCLUDE[at]);
-    const pinned = ownInclude ? 0 : copiesIn(root).length + (existsSync18(join25(root, PINS_FILE)) ? 1 : 0);
+    const pinned = ownInclude ? 0 : copiesIn(root).length + (existsSync20(join27(root, PINS_FILE)) ? 1 : 0);
     const read = workspace.data.length + workspace.rows.length;
     const contract = () => ownInclude ? 0 : config.requiredFiles.length + contractFolders(workspace).length;
     return { violations, analysed: read > 0 ? read : pinned > 0 ? pinned : contract() };
@@ -18425,4 +19357,4 @@ if (command === "check")
     console.error(`pack-docs public build, not carried: ${line}`);
 if (command === "render")
   process.exit(await exitCode("render", () => renderCommand(argv.slice(1))));
-process.exit(await runPack(definition, argv));
+process.exit(await runPack(definition, argv, { env: process.env }));

@@ -46,14 +46,21 @@
           "catchAllTagDispatchToCatchTag": "warning",
           "catchIfTagToCatchTag": "warning",
           "promiseInEffectSuccess": "warning",
+          // every stable and unstable API is used, and of the experimental ones only allowedExperimentalApis
           "unstableApiUsage": "off",
-          "experimentalApiUsage": "warning",
+          "experimentalApiUsage": "error",
           // Schema.Number admits NaN and ±Infinity, which no wire number may be: Schema.Finite (or Int)
           "schemaNumber": "error",
           "preferTypedSchemaDecoder": "error",
           // every flagged class is a Schema.TaggedError, nominal by its unique literal _tag (the pack's tagged-error-tags)
           "schemaClassMissingBrand": "off"
         },
+        // the experimental modules used all the same
+        "allowedExperimentalApis": [
+          "effect/ai/AgUi",
+          "effect/ai/AgUiSchema",
+          "effect/ai/AgUiServer"
+        ],
         // `@effect/tsgo` resolves a plain glob beside the file that declares it, which is node_modules here, so every glob starts at
         // `${configDir}`: the directory of the tsconfig `tsc` was given. The first group is a root tsconfig's view of the repo, the
         // `../../` group that of a package's own tsconfig (`apps/web`, `packages/domain`). `../../` globs name the workspace

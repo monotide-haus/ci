@@ -1,0 +1,32 @@
+{
+  "check": "repeated-element",
+  "rules": [
+    "ARC-24"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_repeat_array.ts",
+      "content": "export const handlers = (one: number, two: number, three: number, four: number) => [\n  one,\n  two,\n  three,\n  four,\n  two,\n];\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_repeat_union.ts",
+      "content": "export type Stage = \"queued\" | \"running\" | \"done\" | \"running\";\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_repeat_layers.ts",
+      "content": "import { Layer } from \"effect\";\nexport const app = (store: Layer.Layer<never>, clock: Layer.Layer<never>) =>\n  Layer.mergeAll(store, clock, store);\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_repeat_meant.ts",
+      "content": "export const square = (side: number) => [side, side];\nexport const rows = [\"}\", \"\", \"}\", \"\"];\nexport const corners = (tl: number, tr: number, br: number) => [\n  tl,\n  tr,\n  tr,\n  br,\n  br,\n  tl,\n];\n",
+      "expect": "pass"
+    }
+  ]
+}

@@ -5884,6 +5884,28 @@ class Unavailable extends Error {
   }
 }
 
+// tools/kit/src/ruling-schema.ts
+var RULING_ID = /^(?:dir_[0-9a-f]{12}|GT-[1-9]\d*)$/;
+var RULING_ID_MESSAGE = "must be dir_ and 12 hex digits, or GT-<number>";
+var checkId = string2().regex(/^[a-z][a-z0-9-]*$/);
+var allowance = {
+  count: int().min(1),
+  until: date2("must be a valid YYYY-MM-DD calendar date").optional()
+};
+var ExemptionRulingsSchema = array(strictObject({
+  id: string2().regex(RULING_ID, RULING_ID_MESSAGE),
+  words: string2().min(1),
+  saidOn: date2("must be a valid YYYY-MM-DD calendar date"),
+  repo: string2().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/name"),
+  packs: record(string2().regex(/^[a-z][a-z0-9-]*$/), union([
+    strictObject({
+      checks: union([literal("all"), array(checkId).min(1)]),
+      ...allowance
+    }),
+    strictObject({ checks: record(checkId, strictObject(allowance)) })
+  ]))
+}));
+
 // tools/kit/src/is-record.ts
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -6001,12 +6023,17 @@ function validateWaiverRecord(waiver, today, subjectPkg) {
 }
 
 // tools/kit/src/baseline.ts
-var BaselineEntrySchema = strictObject({
-  count: int().min(1),
-  expires: date2("must be a valid YYYY-MM-DD calendar date"),
-  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
-  edition: string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional()
-});
+var count = int().min(1);
+var edition = string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional();
+var BaselineEntrySchema = union([
+  strictObject({
+    count,
+    expires: date2("must be a valid YYYY-MM-DD calendar date"),
+    issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
+    edition
+  }),
+  strictObject({ count, ruling: string2().regex(RULING_ID, RULING_ID_MESSAGE), edition })
+]);
 var BaselineSchema = record(string2(), record(string2(), BaselineEntrySchema));
 function parseBaselineJson(path, code, schema) {
   try {
@@ -6015,13 +6042,13 @@ function parseBaselineJson(path, code, schema) {
     throw new Unavailable(code, `${path} is not JSON: ${String(error)}`);
   }
 }
+var issuesOf = (error) => error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
 function readBaseline(path) {
   if (!existsSync(path))
     return {};
   const result = parseBaselineJson(path, "BASELINE_INVALID", BaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_INVALID", `${path}: ${why}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline --expires YYYY-MM-DD --issue <ref>)`);
+    throw new Unavailable("BASELINE_INVALID", `${path}: ${issuesOf(result.error)}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } or, for an exemption the operator allowed, { "count": <int>=1, "ruling": "<dir_... or GT-N>" }, never both (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline)`);
   }
   return result.data;
 }
@@ -6053,7 +6080,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
     const count = current.get(violation.check)?.get(keyOf(violation)) ?? 0;
     if (entry === undefined)
       failures.push(violation);
-    else if (entry.expires < today)
+    else if (entry.expires !== undefined && entry.expires < today)
       failures.push({
         ...violation,
         message: `${violation.message} [baseline expired on ${entry.expires} (${entry.issue}): fix the violation and remove it from the baseline]`
@@ -6075,7 +6102,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
       const count = current.get(check)?.get(key) ?? 0;
       if (entry.count <= slack(check, key))
         continue;
-      if (entry.expires < today)
+      if (entry.expires !== undefined && entry.expires < today)
         expired.push({ check, key, count: entry.count, current: count, expires: entry.expires, issue: entry.issue });
       else if (count < entry.count)
         stale.push({ check, key, baseline: entry.count, current: count });
@@ -6094,7 +6121,31 @@ function ratchet(violations, baseline, checks) {
   ]));
 }
 var LegacyBaselineSchema = record(string2(), record(string2(), int().min(1)));
+var BaseBaselineSchema = union([
+  BaselineSchema,
+  LegacyBaselineSchema.transform((document) => Object.fromEntries(Object.entries(document).map(([check, entries]) => [
+    check,
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count, counted: true }]))
+  ])))
+]);
+function parseBaseBaseline(text) {
+  try {
+    const result = BaseBaselineSchema.safeParse(JSON.parse(text));
+    return result.success ? { rows: result.data } : { unread: issuesOf(result.error) };
+  } catch (error) {
+    return { unread: String(error) };
+  }
+}
 function validateAdoptMeta(meta, today) {
+  if (meta.ruling !== undefined && !RULING_ID.test(meta.ruling))
+    throw new Unavailable("USAGE", `--ruling ${RULING_ID_MESSAGE} (got ${JSON.stringify(meta.ruling)})`);
+  if (meta.expires === undefined !== (meta.issue === undefined))
+    throw new Unavailable("USAGE", "--expires and --issue go together");
+  if (meta.expires === undefined || meta.issue === undefined) {
+    if (meta.ruling === undefined)
+      throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+    return;
+  }
   if (!isValidIsoDate(meta.expires))
     throw new Unavailable("USAGE", `--expires must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(meta.expires)})`);
   if (meta.expires < today)
@@ -6102,14 +6153,22 @@ function validateAdoptMeta(meta, today) {
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
 }
-function migrateBaseline(path, meta, today = isoToday(), violations = [], countedFiles = new Set) {
+function term(meta, check) {
+  const { ruling, expires, issue } = meta;
+  const dated = expires === undefined || issue === undefined ? undefined : { expires, issue };
+  if (ruling !== undefined && (dated === undefined || meta.covers?.(check) === true))
+    return { ruling };
+  if (dated === undefined)
+    throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+  return dated;
+}
+function migrateBaseline(path, meta, today = isoToday(), violations = [], sized = new Set) {
   validateAdoptMeta(meta, today);
   if (!existsSync(path))
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} does not exist: nothing to migrate`);
   const result = parseBaselineJson(path, "BASELINE_MIGRATE_INVALID", LegacyBaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${why}): already migrated or malformed`);
+    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${issuesOf(result.error)}): already migrated or malformed`);
   }
   const hasEntries = Object.values(result.data).some((entries) => Object.keys(entries).length > 0);
   if (!hasEntries)
@@ -6119,26 +6178,23 @@ function migrateBaseline(path, meta, today = isoToday(), violations = [], counte
     const size = sizes.get(check)?.get(key);
     if (size === undefined)
       return count;
-    return count === 1 && countedFiles.has(check) ? size : Math.min(count, size);
+    return count === 1 && sized.has(check) ? size : Math.min(count, size);
   };
   return Object.fromEntries(Object.entries(result.data).map(([check, entries]) => [
     check,
-    Object.fromEntries(Object.entries(entries).map(([key, count]) => [
-      key,
-      { count: migrated(check, key, count), expires: meta.expires, issue: meta.issue }
-    ]))
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count: migrated(check, key, count), ...term(meta, check) }]))
   ]));
 }
 var major = (version) => Number(version.slice(0, version.indexOf(".")));
 var sameMajor = (entries, edition) => Object.values(entries).find((entry) => entry.edition !== undefined && major(entry.edition) >= major(edition));
 var found = (violations, check, meta) => Object.fromEntries([...counts(violations).get(check) ?? []].map(([key, count]) => [
   key,
-  { count, expires: meta.expires, issue: meta.issue, ...meta.edition === undefined ? {} : { edition: meta.edition } }
+  { count, ...term(meta, check), ...meta.edition === undefined ? {} : { edition: meta.edition } }
 ]));
 function adopt(violations, baseline, check, meta, today = isoToday()) {
   const entries = baseline[check];
   if (entries !== undefined && Object.keys(entries).length > 0) {
-    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} --expires YYYY-MM-DD --issue <ref>` : "";
+    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} with --ruling NUMBER or --expires YYYY-MM-DD --issue <ref>` : "";
     throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)${again}`);
   }
   validateAdoptMeta(meta, today);
@@ -6154,8 +6210,10 @@ function readopt(violations, baseline, check, meta, today = isoToday()) {
   validateAdoptMeta(meta, today);
   const filled = Object.entries(found(violations, check, meta)).map(([key, entry]) => {
     const old = entries[key];
-    if (old === undefined)
+    if (old === undefined || entry.ruling !== undefined)
       return [key, entry];
+    if (old.ruling !== undefined)
+      return [key, { count: entry.count, ruling: old.ruling, edition: meta.edition }];
     const expires = old.expires < entry.expires ? old.expires : entry.expires;
     return [key, { ...entry, expires, issue: entry.count > old.count ? entry.issue : old.issue }];
   });
@@ -6179,9 +6237,12 @@ function readPackEntry(root, pack) {
   const path = join(root, DECLARATION_FILE);
   if (!existsSync2(path))
     throw new Unavailable("DECLARATION_REQUIRED", `${path} does not exist: declare the pack there first`);
+  return parsePackEntry(readFileSync2(path, "utf8"), path, pack);
+}
+function parsePackEntry(text, path, pack) {
   let parsed;
   try {
-    parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
+    parsed = Bun.YAML.parse(text);
   } catch (error) {
     throw new Unavailable("DECLARATION_INVALID", `${path} is not YAML: ${String(error)}`);
   }
@@ -6203,6 +6264,62 @@ function readPackEntry(root, pack) {
     return { version: entry, config: undefined, decisions: undefined };
   return { version: entry.version, config: entry.config, decisions: entry.decisions };
 }
+// tools/kit/src/walk.ts
+import { readdirSync } from "fs";
+import { join as join2, relative, sep } from "path";
+var DEFAULT_IGNORED_DIRS = {
+  node_modules: true,
+  ".git": true,
+  target: true,
+  dist: true,
+  ".next": true,
+  build: true,
+  ".canon": true,
+  vendor: true,
+  vendors: true,
+  scratch: true,
+  ".turbo": true,
+  fixtures: true,
+  "test-fixtures": true,
+  examples: true
+};
+var compiled = new Map;
+function globOf(pattern) {
+  const known = compiled.get(pattern);
+  if (known !== undefined)
+    return known;
+  const glob = new Bun.Glob(pattern);
+  compiled.set(pattern, glob);
+  return glob;
+}
+var matchesExclude = (relPath, exclude) => exclude.some((glob) => globOf(glob).match(relPath));
+var isWalkedFile = (entry) => entry.isFile() || entry.isSymbolicLink() && (entry.name === "package.json" || entry.name === "Cargo.toml");
+function compareCodePoints(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function walkFirstPartyFiles(root, predicate, exclude = []) {
+  const out = [];
+  const visit = (dir) => {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (ent.name in DEFAULT_IGNORED_DIRS)
+          continue;
+        const relDir = relative(root, join2(dir, ent.name)).split(sep).join("/");
+        if (matchesExclude(relDir, exclude) || matchesExclude(`${relDir}/`, exclude))
+          continue;
+        visit(join2(dir, ent.name));
+      } else if (isWalkedFile(ent) && predicate(ent.name)) {
+        const rel = relative(root, join2(dir, ent.name)).split(sep).join("/");
+        if (!matchesExclude(rel, exclude))
+          out.push(rel);
+      }
+    }
+  };
+  visit(root);
+  return out.sort(compareCodePoints);
+}
+
 // tools/kit/src/file-lines.ts
 var CATCH_ALL_WILDCARD = /^(?:(?:\*\*|\*)\/)*\*+(?:\.\*+)?$/;
 var BARE_EXTENSION_WILDCARD = /^(?:(?:\*\*|\*)\/)*\*\.(?:\{[a-z0-9,]+\}|[a-z0-9]+)$/i;
@@ -6233,11 +6350,11 @@ function createMaxFileLinesSchema(defaultLimit, defaultExempt, warns = false) {
   }).prefault({});
 }
 function resolveFileLineLimit(path, config) {
-  if (config.exempt.some((glob) => new Bun.Glob(glob).match(path)))
+  if (config.exempt.some((glob) => globOf(glob).match(path)))
     return;
   let limit = config.limit;
   for (const override of config.overrides) {
-    if (override.files.some((glob) => new Bun.Glob(glob).match(path)))
+    if (override.files.some((glob) => globOf(glob).match(path)))
       limit = override.limit;
   }
   return limit;
@@ -6253,11 +6370,1405 @@ function countPosixLines(text) {
 // tools/kit/src/negative-control.ts
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
-import { basename, dirname, join as join4 } from "path";
+import { basename, dirname, join as join3 } from "path";
+var CATCH_ALL_EXCLUDES = {
+  "*": true,
+  "**": true,
+  "**/*": true,
+  "**/*.*": true,
+  "*/*": true
+};
+function isCatchAllExcludeGlob(pattern) {
+  const normalized = pattern.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  return normalized in CATCH_ALL_EXCLUDES;
+}
+function asPlainObject(value) {
+  return isRecord(value) ? value : undefined;
+}
+function deepEqual(a, b) {
+  if (Object.is(a, b))
+    return true;
+  if (typeof a !== typeof b || a === null || b === null)
+    return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+      return false;
+    return a.every((item, idx) => deepEqual(item, b[idx]));
+  }
+  const objA = asPlainObject(a);
+  const objB = asPlainObject(b);
+  if (objA === undefined || objB === undefined)
+    return false;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length)
+    return false;
+  return keysA.every((k) => deepEqual(objA[k], objB[k]));
+}
+function frozenFieldsOf(config) {
+  const rec = asPlainObject(config);
+  const sp = asPlainObject(rec?.["stackPolicy"]);
+  return {
+    exclude: rec?.["exclude"],
+    layerExclude: rec?.["layerExclude"],
+    "stackPolicy.exclude": sp?.["exclude"],
+    "stackPolicy.waivers": sp?.["waivers"],
+    tsconfigs: rec?.["tsconfigs"]
+  };
+}
+function normalizeProbeConfig(config, probe) {
+  const normalized = { ...config };
+  for (const key of ["baseline", "seed", "minFiles", "clippy"])
+    Reflect.deleteProperty(normalized, key);
+  const fields = asPlainObject(normalized);
+  const patch = {};
+  const sp = asPlainObject(fields?.["stackPolicy"]);
+  if (sp !== undefined) {
+    const nextSp = { ...sp };
+    delete nextSp["waivers"];
+    patch["stackPolicy"] = nextSp;
+  }
+  if (Array.isArray(fields?.["roots"])) {
+    patch["roots"] = ["."];
+  }
+  if (Array.isArray(fields?.["sources"])) {
+    patch["sources"] = ["**/*.rs"];
+  }
+  if (Array.isArray(fields?.["tsconfigs"])) {
+    const probeTsconfigs = Object.keys(probe.files).filter((rel) => /^tsconfig(?:\.[^/]+)?\.json$/.test(basename(rel))).sort(compareCodePoints);
+    patch["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
+  }
+  return Object.assign(normalized, patch);
+}
+function matchesExpectedMessage(actual, expected) {
+  return expected instanceof RegExp ? expected.test(actual) : actual.includes(expected);
+}
+function runPreGuards(definition, config, off) {
+  const results = [];
+  const violations = [];
+  const rec = asPlainObject(config);
+  const checkExcludeList = (fieldName, list) => {
+    if (!Array.isArray(list))
+      return;
+    for (const pattern of list) {
+      if (typeof pattern === "string" && isCatchAllExcludeGlob(pattern)) {
+        const message = `pre-guard failed: ${fieldName} contains catch-all pattern ${JSON.stringify(pattern)}, which disables scanning`;
+        results.push({
+          id: "pre-guard",
+          check: "pre-guard",
+          kind: "must-fail",
+          status: "fail",
+          reason: message
+        });
+        violations.push({
+          check: "inline-negative-control",
+          path: DECLARATION_FILE,
+          line: 0,
+          message
+        });
+      }
+    }
+  };
+  checkExcludeList("exclude", rec?.["exclude"]);
+  const sp = asPlainObject(rec?.["stackPolicy"]);
+  checkExcludeList("stackPolicy.exclude", sp?.["exclude"]);
+  if (Array.isArray(rec?.["roots"]) && rec["roots"].length === 0) {
+    const message = "pre-guard failed: config.roots is empty ([]), which disables source scanning";
+    results.push({
+      id: "pre-guard",
+      check: "pre-guard",
+      kind: "must-fail",
+      status: "fail",
+      reason: message
+    });
+    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
+  }
+  if (Array.isArray(rec?.["sources"]) && rec["sources"].length === 0) {
+    const message = "pre-guard failed: config.sources is empty ([]), which disables source scanning";
+    results.push({
+      id: "pre-guard",
+      check: "pre-guard",
+      kind: "must-fail",
+      status: "fail",
+      reason: message
+    });
+    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
+  }
+  for (const checkId of definition.nonBaselinableChecks ?? []) {
+    if (off.has(checkId) && !definition.optInChecks?.includes(checkId)) {
+      const message = `pre-guard failed: non-baselinable gate "${checkId}" is disabled by consumer config (in offChecks)`;
+      results.push({
+        id: `pre-guard:${checkId}`,
+        check: checkId,
+        kind: "must-fail",
+        status: "fail",
+        reason: message
+      });
+      violations.push({
+        check: "inline-negative-control",
+        path: DECLARATION_FILE,
+        line: 0,
+        message
+      });
+    }
+  }
+  return { results, violations };
+}
+async function runNegativeControls(packName, definition, config, context, resolveRules) {
+  const probes = definition.negativeControls ?? [];
+  const off = new Set(definition.offChecks?.(config) ?? []);
+  for (const probe of probes) {
+    if (probe.kind === "must-fail" && probe.expectedMessage === undefined) {
+      throw new Unavailable("PROBE_CONFIG_INVALID", `must-fail probe "${probe.id}" must declare expectedMessage`);
+    }
+    if (Object.keys(probe.files).length === 0) {
+      throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" must declare at least one file`);
+    }
+  }
+  const pre = runPreGuards(definition, config, off);
+  if (pre.violations.length > 0) {
+    return {
+      summary: {
+        total: pre.results.length,
+        passed: 0,
+        failed: pre.results.length,
+        skipped: 0,
+        results: pre.results
+      },
+      violations: pre.violations
+    };
+  }
+  const results = [];
+  const violations = [];
+  const probeContext = {
+    decisions: undefined,
+    skillDir: context.skillDir,
+    ...context.today !== undefined ? { today: context.today } : {}
+  };
+  for (const probe of probes) {
+    if (off.has(probe.check)) {
+      results.push({
+        id: probe.id,
+        check: probe.check,
+        kind: probe.kind,
+        status: "skipped",
+        reason: `check "${probe.check}" is off in consumer config`
+      });
+      continue;
+    }
+    const normalized = normalizeProbeConfig(config, probe);
+    let effectiveConfig = normalized;
+    if (probe.configPatch !== undefined) {
+      const before = frozenFieldsOf(normalized);
+      const patched = probe.configPatch(structuredClone(normalized));
+      const after = frozenFieldsOf(patched);
+      const changed = Object.keys(before).filter((key) => !deepEqual(before[key], after[key]));
+      if (changed.length > 0) {
+        throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" configPatch modified forbidden field(s): ${changed.join(", ")}`);
+      }
+      effectiveConfig = patched;
+    }
+    const probeRoot = mkdtempSync(join3(tmpdir(), "pack-kit-probe-"));
+    try {
+      for (const [rel, content] of Object.entries(probe.files)) {
+        const full = join3(probeRoot, rel);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync2(full, content, "utf8");
+      }
+      let runResult;
+      try {
+        runResult = definition.runCheck ? await definition.runCheck(probe.check, probeRoot, effectiveConfig, probeContext) : await definition.run(probeRoot, effectiveConfig, probeContext);
+      } catch (error) {
+        const reason = `execution threw: ${error instanceof Error ? error.message : String(error)}`;
+        results.push({
+          id: probe.id,
+          check: probe.check,
+          kind: probe.kind,
+          status: "fail",
+          reason
+        });
+        violations.push({
+          check: "inline-negative-control",
+          path: `probe:${probe.id}`,
+          line: 0,
+          message: reason
+        });
+        continue;
+      }
+      if (runResult.analysed <= 0) {
+        const reason = `expected ${probe.check} to analyse at least 1 input, got analysed=${runResult.analysed}`;
+        results.push({
+          id: probe.id,
+          check: probe.check,
+          kind: probe.kind,
+          status: "fail",
+          reason
+        });
+        violations.push({
+          check: "inline-negative-control",
+          path: `probe:${probe.id}`,
+          line: 0,
+          message: reason
+        });
+        continue;
+      }
+      if (probe.kind === "must-fail") {
+        const expected = probe.expectedMessage;
+        const matching = runResult.violations.filter((v) => expected !== undefined && v.check === probe.check && resolveRules(v).includes(probe.expectedRule) && matchesExpectedMessage(v.message, expected));
+        if (matching.length >= 1) {
+          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
+        } else {
+          const expectedDesc = expected instanceof RegExp ? expected.toString() : JSON.stringify(expected);
+          const message = `expected ${probe.check} [${probe.expectedRule}] matching ${expectedDesc}, got 0 matching violation(s)`;
+          results.push({
+            id: probe.id,
+            check: probe.check,
+            kind: probe.kind,
+            status: "fail",
+            reason: message
+          });
+          violations.push({
+            check: "inline-negative-control",
+            path: `probe:${probe.id}`,
+            line: 0,
+            message
+          });
+        }
+      } else {
+        const hits = runResult.violations.filter((v) => v.check === probe.check);
+        if (hits.length === 0) {
+          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
+        } else {
+          const message = `expected ${probe.check} [${probe.expectedRule}] to pass with 0 violations, got ${hits.length} violation(s): ${hits.map((v) => v.message).join("; ")}`;
+          results.push({
+            id: probe.id,
+            check: probe.check,
+            kind: probe.kind,
+            status: "fail",
+            reason: message
+          });
+          violations.push({
+            check: "inline-negative-control",
+            path: `probe:${probe.id}`,
+            line: 0,
+            message
+          });
+        }
+      }
+    } finally {
+      rmSync(probeRoot, { recursive: true, force: true });
+    }
+  }
+  if (probes.length > 0 && !results.some((r) => r.kind === "must-fail" && r.status !== "skipped")) {
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${packName} ran 0 active must-fail negative-control probe(s): nothing proves the gate can fail`);
+  }
+  const passed = results.filter((r) => r.status === "pass").length;
+  const failed = results.filter((r) => r.status === "fail").length;
+  const skipped = results.filter((r) => r.status === "skipped").length;
+  return {
+    summary: {
+      total: results.length,
+      passed,
+      failed,
+      skipped,
+      results
+    },
+    violations
+  };
+}
+// tools/kit/src/pack-version.ts
+var compatible = (version) => {
+  const [major, minor] = version.split(".");
+  return major === "0" ? `0.${minor}` : `${major}`;
+};
+function holdVersion(pack, declared, version) {
+  if (declared === version)
+    return;
+  if (!/^\d+\.\d+\.\d+$/.test(declared))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${JSON.stringify(declared)}, which is no x.y.z version: this is pack-${pack} ${version}`);
+  if (compatible(declared) !== compatible(version))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, this is pack-${pack} ${version}: another major does not run`);
+  console.error(`pack-${pack}: running ${version}, .agent-packs.yaml declares ${declared}`);
+}
+// tools/kit/src/output.ts
+function formatViolation(pack, violation, rules, guide, severity = "error") {
+  const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
+  const cite = guide === undefined ? "" : ` (${guide})`;
+  const mark = severity === "warning" ? "warning: " : "";
+  return `${mark}${pack}/${violation.check} [${rules.join(",")}] ${at} ${violation.message}${cite}`;
+}
+function envelope(meta, ok, body) {
+  return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
+}
+function formatRead(read) {
+  const groups = new Map;
+  for (const [check, count] of Object.entries(read))
+    groups.set(count, [...groups.get(count) ?? [], check]);
+  const ordered = [...groups].sort(([a], [b]) => a === 0 || b === 0 ? a - b : b - a);
+  return `files read: ${ordered.map(([count, checks]) => `${count} by ${checks.join(", ")}`).join("; ")}`;
+}
+// tools/kit/src/program.ts
+import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
+import { isAbsolute, join as join7, normalize, resolve } from "path";
 
-// tools/kit/src/stack-policy.ts
-import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync4 } from "fs";
-import { join as join3, relative, sep } from "path";
+// tools/kit/src/exemptions.ts
+import { readFileSync as readFileSync4, statSync } from "fs";
+import { join as join4, posix } from "path";
+
+// tools/kit/src/git.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
+function askGit(root, args) {
+  const run = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  if (run.exitCode === 0)
+    return { out: run.stdout.toString().trim() };
+  const why = run.stderr.toString().trim().split(`
+`)[0] ?? "";
+  return { unread: `git ${args.join(" ")}: ${why === "" ? `exit ${run.exitCode}` : why}` };
+}
+function repositoryName(root, env) {
+  if (env["GITHUB_REPOSITORY"])
+    return env["GITHUB_REPOSITORY"];
+  const remote = askGit(root, ["remote", "get-url", "origin"]);
+  if ("unread" in remote)
+    return;
+  return /(?:^|[@/.])github\.com(?::\d+)?[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(remote.out)?.[1];
+}
+var Event = object({
+  before: string2().regex(/^[0-9a-f]+$/).optional(),
+  repository: object({ default_branch: string2().optional() }).optional()
+});
+function eventOf(env) {
+  const path = env["GITHUB_EVENT_PATH"];
+  return path && existsSync3(path) ? Event.parse(JSON.parse(readFileSync3(path, "utf8"))) : {};
+}
+function pushedFrom(root, before) {
+  if (before === undefined || /^0+$/.test(before))
+    return;
+  if (!("unread" in askGit(root, ["cat-file", "-e", `${before}^{commit}`])))
+    return { rev: before };
+  const fetched = askGit(root, ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", before]);
+  if (!("unread" in fetched))
+    return { rev: before };
+  return fetched.unread.includes("not our ref") ? undefined : fetched;
+}
+function baseRevision(root, env) {
+  let spec = "HEAD^1";
+  const head = askGit(root, ["rev-parse", "HEAD"]);
+  if ("unread" in head)
+    return head;
+  if (!(env["GITHUB_EVENT_NAME"] === "pull_request" && head.out === env["GITHUB_SHA"])) {
+    const event = eventOf(env);
+    const main = event.repository?.default_branch ?? "main";
+    const branch = env["GITHUB_BASE_REF"] || (env["GITHUB_REF"] === `refs/heads/${main}` ? undefined : main);
+    if (branch !== undefined) {
+      const merge = askGit(root, ["merge-base", `origin/${branch}`, "HEAD"]);
+      if ("unread" in merge)
+        return merge;
+      spec = merge.out;
+    } else if (env["GITHUB_EVENT_NAME"] === "push") {
+      const from = pushedFrom(root, event.before);
+      if (from !== undefined)
+        return from;
+    }
+  }
+  const commit = askGit(root, ["rev-parse", "--verify", `${spec}^{commit}`]);
+  return "unread" in commit ? commit : { rev: commit.out };
+}
+
+// tools/kit/src/exemptions.ts
+var EXEMPTION_CHECK = "baseline-ruling";
+var rulingOf = (rulings, id, repo) => rulings.find((ruling) => ruling.id === id && ruling.repo.toLowerCase() === repo.toLowerCase());
+function rulingTerms(ruling, pack, check) {
+  const listed = ruling?.packs[pack];
+  if (listed === undefined)
+    return;
+  if ("count" in listed)
+    return listed.checks === "all" || listed.checks.includes(check) ? { count: listed.count, until: listed.until, of: undefined } : undefined;
+  const own = listed.checks[check];
+  return own === undefined ? undefined : { count: own.count, until: own.until, of: check };
+}
+function fileAt(root, rev, path) {
+  const there = askGit(root, ["ls-tree", "--name-only", rev, "--", path]);
+  if ("unread" in there)
+    return there;
+  if (there.out === "")
+    return { text: undefined };
+  const blob = askGit(root, ["cat-file", "blob", `${rev}:./${posix.normalize(path)}`]);
+  return "unread" in blob ? blob : { text: blob.out };
+}
+var DeclaredBaseline = object({ baseline: string2().optional() });
+function renamedSince(root, rev) {
+  const diff = askGit(root, [
+    "diff",
+    "--relative",
+    "--name-status",
+    "-z",
+    "-M",
+    "--diff-filter=R",
+    rev
+  ]);
+  if ("unread" in diff)
+    return [];
+  const fields = diff.out.split("\x00");
+  const pairs = [];
+  for (let at = 0;at + 2 < fields.length; at += 3)
+    pairs.push([fields[at + 1] ?? "", fields[at + 2] ?? ""]);
+  return pairs;
+}
+var isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+function namesAfter(key, renamed) {
+  return renamed.flatMap(([from, to]) => {
+    if (from === key)
+      return [to];
+    if (!from.startsWith(`${key}/`))
+      return [];
+    const rest = from.slice(key.length);
+    if (to.endsWith(rest))
+      return [to.slice(0, -rest.length)];
+    return posix.dirname(from) === key ? [posix.dirname(to)] : [];
+  });
+}
+function baseRows(root, env, pack) {
+  const base = baseRevision(root, env);
+  if ("unread" in base)
+    return base;
+  const at = base.rev.slice(0, 8);
+  const declaration = fileAt(root, base.rev, DECLARATION_FILE);
+  if ("unread" in declaration)
+    return declaration;
+  const empty = {};
+  const none = { rows: empty, rev: base.rev };
+  if (declaration.text === undefined)
+    return none;
+  let file;
+  try {
+    file = DeclaredBaseline.parse(parsePackEntry(declaration.text, DECLARATION_FILE, pack).config ?? {}).baseline;
+  } catch (error) {
+    if (error instanceof Unavailable && error.code === "PACK_NOT_DECLARED")
+      return none;
+    return { unread: `${DECLARATION_FILE} on ${at}: ${String(error)}` };
+  }
+  if (file === undefined)
+    return none;
+  const baseline = fileAt(root, base.rev, file);
+  if ("unread" in baseline)
+    return baseline;
+  if (baseline.text === undefined)
+    return none;
+  const parsed = parseBaseBaseline(baseline.text);
+  return "unread" in parsed ? { unread: `${file} on ${at} is not a baseline: ${parsed.unread}` } : { ...parsed, rev: base.rev };
+}
+function judgeExemptions(input) {
+  const { root, env, pack, file, sized, rulings } = input;
+  const rows = Object.entries(input.baseline).flatMap(([check, entries]) => input.checks.has(check) ? Object.entries(entries).flatMap(([key, entry]) => entry.count > input.slack(check, key) ? [{ check, key, entry }] : []) : []);
+  const violations = [];
+  const notices = [];
+  let lines;
+  const say = ({ check, key }, message) => {
+    lines ??= readFileSync4(join4(root, file), "utf8").split(`
+`);
+    const from = lines.findIndex((line) => line.includes(`${JSON.stringify(check)}:`));
+    const at = from < 0 ? -1 : lines.findIndex((line, index) => index > from && line.includes(`${JSON.stringify(key)}:`));
+    violations.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: at + 1,
+      message: `${check} "${key}" ${message}`
+    });
+  };
+  const ruled = rows.filter((row) => row.entry.ruling !== undefined);
+  const totals = new Map;
+  if (ruled.length > 0) {
+    const repo = repositoryName(root, env);
+    if (repo === undefined)
+      throw new Unavailable("REPOSITORY_UNKNOWN", `${file} holds ${ruled.length} ruled row(s), and neither GITHUB_REPOSITORY nor a GitHub origin remote says which repository this is`);
+    for (const row of ruled) {
+      const id = row.entry.ruling ?? "";
+      const here = rulingOf(rulings, id, repo);
+      const terms = rulingTerms(here, pack, row.check);
+      if (here === undefined)
+        say(row, rulings.some((ruling) => ruling.id === id) ? `names ruling ${id}, which is not one of ${repo}` : `names ruling ${id}, which is not listed`);
+      else if (terms === undefined)
+        say(row, `names ruling ${id}, which does not cover ${row.check} of pack-${pack} in ${repo}`);
+      else {
+        if (terms.until !== undefined && input.today > terms.until)
+          say(row, `names ruling ${id}, whose day ${terms.until} has passed: its rows had to be gone by then, fix them`);
+        const allowance = terms.of === undefined ? id : `${id} ${terms.of}`;
+        const total = totals.get(allowance) ?? { id, terms, held: 0 };
+        total.held += sized.has(row.check) ? 1 : row.entry.count;
+        totals.set(allowance, total);
+      }
+    }
+    for (const { id, terms, held } of totals.values())
+      if (held > terms.count)
+        violations.push({
+          check: EXEMPTION_CHECK,
+          path: file,
+          line: 0,
+          message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, and it allows ${terms.count} in ${repo}: fix findings until they fit`
+        });
+  }
+  if (rows.length === 0)
+    return { violations, notices };
+  const base = baseRows(root, env, pack);
+  if ("unread" in base) {
+    const unread = `the base of this change cannot be read (${base.unread}), and ${rows.length} row(s) of ${file} are compared with it`;
+    const depth = "write fetch-depth: 2 on the actions/checkout of a pull request or a push to main (0 for any other ref)";
+    if (env["GITHUB_ACTIONS"])
+      throw new Unavailable("BASE_UNREADABLE", `${unread}: ${depth}`);
+    notices.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: 0,
+      message: `${unread}: a new or prolonged exemption is not seen here; in a workflow this stops the run (${depth})`
+    });
+    return { violations, notices };
+  }
+  for (const { id, terms, held } of totals.values()) {
+    let before = 0;
+    for (const [check, entries] of Object.entries(base.rows))
+      if (input.checks.has(check) && (terms.of === undefined || terms.of === check)) {
+        for (const [key, row] of Object.entries(entries))
+          if (row.ruling === id && row.count > input.slack(check, key))
+            before += sized.has(check) ? 1 : row.count;
+      }
+    if (before > 0 && held > before)
+      violations.push({
+        check: EXEMPTION_CHECK,
+        path: file,
+        line: 0,
+        message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, ${before} on the base: room a fix freed is not filled again`
+      });
+  }
+  let renamed;
+  const continued = new Set;
+  const carried = (check, key) => {
+    renamed ??= renamedSince(root, base.rev);
+    if (renamed.length === 0)
+      return;
+    const members = input.members(check, key);
+    const names = new Set([key, ...members]);
+    const moved = renamed.some(([, to]) => names.has(to));
+    for (const [from, row] of Object.entries(base.rows[check] ?? {})) {
+      const id = `${check} ${from}`;
+      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join4(root, from)))
+        continue;
+      if (namesAfter(from, renamed).some((name) => names.has(name)) || moved && members.includes(from)) {
+        continued.add(id);
+        return row;
+      }
+    }
+    return;
+  };
+  for (const row of rows) {
+    const { check, key, entry } = row;
+    const was = base.rows[check]?.[key] ?? (entry.ruling === undefined ? carried(check, key) : undefined);
+    const grown = was !== undefined && entry.count > was.count && !(sized.has(check) && was.counted && was.count === 1);
+    if (entry.ruling !== undefined) {
+      if (grown && (was.ruling !== undefined || sized.has(check)))
+        say(row, `counts ${entry.count}, ${was.count} on the base: the count of a ruled row only goes down`);
+      continue;
+    }
+    if (was?.ruling !== undefined) {
+      say(row, `names no ruling, and it names ${was.ruling} on the base: a ruled row keeps it until the finding is fixed and the row taken out`);
+      continue;
+    }
+    const why = was === undefined ? `is new (count ${entry.count})` : grown ? `counts ${entry.count}, ${was.count} on the base` : was.expires !== undefined && entry.expires > was.expires ? `expires ${entry.expires}, ${was.expires} on the base` : undefined;
+    if (why !== undefined)
+      say(row, `${why}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+  }
+  return { violations, notices };
+}
+
+// tools/kit/src/rulings.ts
+var exemptionRulings = () => [];
+
+// tools/kit/src/rules.ts
+import { existsSync as existsSync4, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
+import { join as join5, relative as relative2, sep as sep2 } from "path";
+var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
+function cells(line) {
+  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const out = [];
+  let current = "";
+  for (let i = 0;i < inner.length; i++) {
+    const char = inner[i];
+    if (char === "\\" && inner[i + 1] === "|") {
+      current += "|";
+      i++;
+    } else if (char === "|") {
+      out.push(current.trim());
+      current = "";
+    } else
+      current += char;
+  }
+  out.push(current.trim());
+  return out;
+}
+var TITLE_LIMIT = 160;
+function titleOf(cell) {
+  const bold = /\*\*(.+?)\*\*/.exec(cell);
+  const text = (bold?.[1] ?? cell).replace(/\s+/g, " ").trim();
+  return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
+}
+function ruleFiles(skillDir) {
+  const reference = join5(skillDir, "reference");
+  const nested = existsSync4(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join5(reference, entry)) : [];
+  return [join5(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
+}
+function parseRuleTables(skillDir) {
+  const rules = [];
+  const problems = [];
+  const seen = new Map;
+  for (const full of ruleFiles(skillDir)) {
+    const file = relative2(skillDir, full).split(sep2).join("/");
+    const lines = readFileSync5(full, "utf8").split(`
+`);
+    let fenced = false;
+    let inTable = false;
+    for (let index = 0;index < lines.length; index++) {
+      const line = lines[index] ?? "";
+      if (/^\s*(```|~~~)/.test(line)) {
+        fenced = !fenced;
+        inTable = false;
+        continue;
+      }
+      if (fenced)
+        continue;
+      if (!line.trim().startsWith("|")) {
+        inTable = false;
+        continue;
+      }
+      const row = cells(line);
+      if (!inTable) {
+        const separator = lines[index + 1] ?? "";
+        if (row[0] === "ID" && /^\s*\|?\s*:?-{3,}/.test(separator)) {
+          inTable = true;
+          index++;
+        }
+        continue;
+      }
+      const id = row[0] ?? "";
+      const at = `${file}:${index + 1}`;
+      if (!RULE_ID.test(id)) {
+        problems.push(`${at}: the first cell of a rule row must be a bare id like ERR-10 (got ${JSON.stringify(id)})`);
+        continue;
+      }
+      const earlier = seen.get(id);
+      if (earlier !== undefined) {
+        problems.push(`${at}: rule ${id} is already defined at ${earlier}`);
+        continue;
+      }
+      seen.set(id, at);
+      rules.push({ id, file, title: titleOf(row[1] ?? ""), retired: row.slice(1).join(" | ").includes("\uD3D0\uAE30(") });
+    }
+  }
+  return { rules, problems };
+}
+
+// tools/kit/src/seed.ts
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { join as join6, posix as posix2 } from "path";
+var SEED_CONFIG_SCHEMA = strictObject({
+  command: array(string2()).min(1).optional(),
+  dirs: record(string2(), string2()).optional()
+});
+var SeedSchema = strictObject({
+  scope: string2(),
+  file: string2().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/),
+  content: string2(),
+  expect: _enum(["fail", "warn", "pass"]),
+  catalogOnly: boolean2().optional(),
+  replaces: boolean2().optional()
+}).superRefine((seed, ctx) => {
+  if (seed.replaces === true && seed.catalogOnly !== true) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["catalogOnly"],
+      message: "replaces: true requires catalogOnly: true"
+    });
+  }
+});
+var SeedFileSchema = strictObject({
+  check: string2(),
+  rules: array(string2().regex(RULE_ID)).optional(),
+  seeds: array(SeedSchema).min(1)
+});
+function readSeedFiles(dir) {
+  if (!existsSync5(dir))
+    return [];
+  return readdirSync3(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
+    const parsed = Bun.YAML.parse(readFileSync6(join6(dir, name), "utf8"));
+    const result = SeedFileSchema.safeParse(parsed);
+    if (!result.success) {
+      const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
+      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: ${why}`);
+    }
+    if (`${result.data.check}.yaml` !== name)
+      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
+    return result.data;
+  });
+}
+var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
+function runSeed(run, check, seed, rules = []) {
+  const dir = run.dirs[seed.scope];
+  if (dir === undefined)
+    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
+  const relative = posix2.join(dir, seed.file);
+  const full = join6(run.root, relative);
+  if (posix2.isAbsolute(dir) || posix2.normalize(dir).startsWith(".."))
+    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
+  let created;
+  for (let current = posix2.normalize(dir);current !== "." && current !== ""; current = posix2.dirname(current))
+    if (!existsSync5(join6(run.root, current)))
+      created = current;
+  const original = existsSync5(full) ? readFileSync6(full) : undefined;
+  if (seed.replaces === true && original === undefined)
+    throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
+  if (seed.replaces !== true && original !== undefined)
+    throw new Unavailable("SEED_EXISTS", `${relative} already exists: remove the leftover seed first`);
+  const hold = () => {};
+  process.on("SIGINT", hold);
+  process.on("SIGTERM", hold);
+  try {
+    if (created !== undefined)
+      mkdirSync2(join6(run.root, dir), { recursive: true });
+    writeFileSync3(full, seed.content);
+    const [program, ...args] = run.command;
+    if (program === undefined)
+      throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
+    const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
+    if (result.signalCode === "SIGINT" || result.signalCode === "SIGTERM" || result.exitCode === 130 || result.exitCode === 143)
+      throw new Unavailable("INTERRUPTED", `${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}; ${relative} is ${original === undefined ? "removed" : "restored"}`);
+    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
+    const qualified = `${run.pack}/${check} [`;
+    const named = output.split(`
+`).some((line) => {
+      const at = line.indexOf(qualified);
+      if (at === -1 || !line.includes(relative))
+        return false;
+      const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
+      return rules.every((rule) => cited.includes(rule));
+    });
+    const exitCode = result.exitCode ?? -1;
+    const caught = seedCaught(seed.expect, exitCode, named);
+    return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
+  } finally {
+    if (original === undefined)
+      rmSync2(full, { force: true });
+    else
+      writeFileSync3(full, original);
+    if (created !== undefined)
+      rmSync2(join6(run.root, created), { recursive: true, force: true });
+    process.off("SIGINT", hold);
+    process.off("SIGTERM", hold);
+  }
+}
+
+// tools/kit/src/program.ts
+var KIT_BUILTIN_CHECKS = {
+  "inline-negative-control": {
+    rules: ["checks/inline-negative-control"],
+    guide: "stack-standard reference/rules.gen.md checks/inline-negative-control"
+  },
+  "waiver-observed-match": {
+    rules: ["checks/waiver-observed-and-raw-total"],
+    guide: "stack-standard reference/rules.gen.md checks/waiver-observed-and-raw-total"
+  },
+  [EXEMPTION_CHECK]: {
+    rules: ["layers/baseline-only-shrinks"],
+    guide: "stack-standard reference/rules.gen.md layers/baseline-only-shrinks"
+  }
+};
+var KIT_NON_BASELINABLE_CHECKS = [
+  "inline-negative-control",
+  "waiver-observed-match",
+  EXEMPTION_CHECK
+];
+var PACKAGE_PREFIX = "pack-";
+function packName(packageName) {
+  if (!packageName.startsWith(PACKAGE_PREFIX))
+    throw new Error(`${packageName} is not named ${PACKAGE_PREFIX}<pack>`);
+  return packageName.slice(PACKAGE_PREFIX.length);
+}
+function skillDir(packageRoot, skill) {
+  const candidates = [join7(packageRoot, "skill", skill), join7(packageRoot, "..", "skills", skill)];
+  const found = candidates.find((dir) => existsSync6(join7(dir, "SKILL.md")));
+  if (found === undefined)
+    throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
+  return found;
+}
+var USAGE = `usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK EXEMPTION] [--readopt-baseline CHECK EXEMPTION] [--migrate-baseline EXEMPTION] [--catalog] [--path PATH]
+EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date).
+check refuses (${EXEMPTION_CHECK}): a row without a ruling that is new, counts more or expires later than on the base of the change, so a row adopted with --expires fails until its finding is fixed; a ruled row whose ruling is not listed for this repository, pack and check or is past its until day, or whose ruling's total is passed: the listed one, and the base's once it holds rows of the ruling. In Actions a base that cannot be read stops the run (fetch-depth: 2).`;
+function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  if (command !== "check" && command !== "seed" && command !== "guide")
+    throw new Unavailable("USAGE", command === undefined ? `a command is required. ${USAGE}` : `${command} is not a command. ${USAGE}`);
+  let root = process.cwd();
+  let json = false;
+  let updateBaseline = false;
+  let adoptCheck;
+  let readoptCheck;
+  let migrate = false;
+  let expires;
+  let issue;
+  let ruling;
+  let path = "SKILL.md";
+  let catalog = false;
+  for (let i = 0;i < rest.length; i++) {
+    const arg = rest[i];
+    const value = () => {
+      const next = rest[++i];
+      if (next === undefined)
+        throw new Unavailable("USAGE", `${arg} needs a value. ${USAGE}`);
+      return next;
+    };
+    if (arg === "--root")
+      root = resolve(value());
+    else if (arg === "--json")
+      json = true;
+    else if (arg === "--update-baseline" && command === "check")
+      updateBaseline = true;
+    else if (arg === "--adopt-baseline" && command === "check")
+      adoptCheck = value();
+    else if (arg === "--readopt-baseline" && command === "check")
+      readoptCheck = value();
+    else if (arg === "--migrate-baseline" && command === "check")
+      migrate = true;
+    else if (arg === "--expires" && command === "check")
+      expires = value();
+    else if (arg === "--issue" && command === "check")
+      issue = value();
+    else if (arg === "--ruling" && command === "check")
+      ruling = value();
+    else if (arg === "--path" && command === "guide")
+      path = value();
+    else if (arg === "--catalog" && command === "seed")
+      catalog = true;
+    else
+      throw new Unavailable("USAGE", `${arg} is not an option of ${command}. ${USAGE}`);
+  }
+  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
+  if (modeCount > 1)
+    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
+  const given = expires !== undefined || issue !== undefined || ruling !== undefined;
+  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && given)
+    throw new Unavailable("USAGE", "--expires, --issue and --ruling require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
+  const meta = (flag) => {
+    if (expires === undefined !== (issue === undefined) || ruling === undefined && expires === undefined)
+      throw new Unavailable("USAGE", `${flag} requires --ruling NUMBER, or --expires YYYY-MM-DD and --issue <ref>. ${USAGE}`);
+    return { ruling, expires, issue };
+  };
+  const adoptBaseline = adoptCheck === undefined ? undefined : { check: adoptCheck, ...meta("--adopt-baseline") };
+  const readoptBaseline = readoptCheck === undefined ? undefined : { check: readoptCheck, ...meta("--readopt-baseline") };
+  const migrateBaselineOption = migrate ? meta("--migrate-baseline") : undefined;
+  return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
+}
+function expandCommand(command) {
+  const self = [process.execPath, process.argv[1] ?? ""];
+  return command.flatMap((token) => token === "{pack}" ? self : [token]);
+}
+
+class Pack {
+  definition;
+  name;
+  meta;
+  rulesById;
+  warning = new Set;
+  constructor(definition) {
+    this.definition = definition;
+    this.name = packName(definition.packageJson.name);
+    this.meta = (command) => ({ tool: `pack-${this.name}`, toolVersion: definition.packageJson.version, command });
+  }
+  config(root) {
+    const entry = readPackEntry(root, this.name);
+    const version = this.definition.packageJson.version;
+    holdVersion(this.name, entry.version, version);
+    const parsed = this.definition.configSchema.safeParse(entry.config ?? {});
+    if (!parsed.success) {
+      const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
+      throw new Unavailable("CONFIG_INVALID", `packs.${this.name}.config: ${why}`);
+    }
+    this.warning = new Set(this.definition.warningChecks?.(parsed.data) ?? []);
+    return { config: parsed.data, decisions: entry.decisions };
+  }
+  rules() {
+    this.rulesById ??= new Map(parseRuleTables(skillDir(this.definition.packageRoot, this.definition.skill)).rules.map((rule) => [rule.id, rule]));
+    return this.rulesById;
+  }
+  severity(check) {
+    if (this.warning.has(check))
+      return "warning";
+    return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
+  }
+  line(violation, severity = this.severity(violation.check)) {
+    const builtin = KIT_BUILTIN_CHECKS[violation.check];
+    if (builtin !== undefined) {
+      return {
+        text: formatViolation(this.name, violation, builtin.rules, builtin.guide, severity),
+        rules: builtin.rules,
+        guide: builtin.guide,
+        severity
+      };
+    }
+    const rules = this.definition.checks.find((check) => check.id === violation.check)?.rules ?? [];
+    const first = rules[0] === undefined ? undefined : this.rules().get(rules[0]);
+    const guide = first === undefined ? undefined : `${this.definition.skill} ${first.file} ${first.id}`;
+    return { text: formatViolation(this.name, violation, rules, guide, severity), rules, guide, severity };
+  }
+}
+function emitCheckOutput(pack, options, config, params) {
+  const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
+  const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
+  const rawFailures = unsuppressedRuleViolations + known + waived;
+  const described = (violations, severity) => violations.map((violation) => ({ violation, ...pack.line(violation, severity) })).sort((a, b) => a.text.localeCompare(b.text));
+  const notices = params.notices ?? [];
+  const lines = [...described(warnings), ...described(notices, "warning"), ...described(failures)];
+  const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
+  if (options.json) {
+    const data = {
+      violations: lines.map(({ violation, rules, guide, severity }) => ({
+        ...violation,
+        severity,
+        pack: pack.name,
+        rules,
+        ...guide === undefined ? {} : { guide }
+      })),
+      stale,
+      expired,
+      known,
+      rawFailures,
+      waived,
+      waiverAudits,
+      ...probes !== undefined ? { probes } : {},
+      analysed,
+      ...params.marked !== undefined ? { marked: params.marked } : {},
+      ...params.read !== undefined ? { read: params.read } : {}
+    };
+    const body = ok ? { data } : {
+      data,
+      error: {
+        code: "CHECK_FAILED",
+        message: `${failures.length} violation(s), ${stale.length} stale, ${expired.length} expired baseline entr(ies)`
+      }
+    };
+    console.log(envelope(pack.meta("check"), ok, body));
+  } else {
+    for (const { text } of lines)
+      console.log(text);
+    for (const entry of expired)
+      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
+    for (const entry of stale)
+      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
+    const warned = warnings.length + notices.length;
+    const warningPart = warned > 0 ? `, ${warned} warning(s)` : "";
+    const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
+    const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
+    const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
+    console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
+    if (params.read !== undefined)
+      console.error(`pack-${pack.name} ${formatRead(params.read)}`);
+    for (const [check, count] of Object.entries(params.marked ?? {}))
+      console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
+  }
+  return ok ? 0 : 1;
+}
+var sizeOf = (entries = {}) => {
+  const rows = Object.values(entries);
+  return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
+};
+async function check(pack, options, { today, env, rulings }) {
+  const { config, decisions } = pack.config(options.root);
+  const ids = new Set(pack.definition.checks.map((c) => c.id));
+  const sized = new Set(pack.definition.checks.filter((c) => c.rowIsSize === true).map((c) => c.id));
+  const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
+  const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
+  const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
+  const assertBaselinableEntries = (path, baseline) => {
+    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.values(entries).some((entry) => entry.ruling === undefined || !until.has(check))).map(([check]) => check);
+    if (forbidden.length > 0) {
+      const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
+      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
+    }
+    for (const [check, entries] of Object.entries(baseline))
+      for (const [key, entry] of Object.entries(entries))
+        if (entry.expires !== undefined && tooLate(check, entry.expires))
+          throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
+  };
+  let adopting = options.adoptBaseline ?? options.readoptBaseline;
+  if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
+    console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
+    adopting = undefined;
+  }
+  if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
+    throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
+  }
+  const covers = (ruling) => {
+    const repo = ruling === undefined ? undefined : repositoryName(options.root, env);
+    const listed = repo === undefined ? undefined : rulingOf(rulings, ruling ?? "", repo);
+    return (id) => rulingTerms(listed, pack.name, id) !== undefined;
+  };
+  if (adopting !== undefined) {
+    const ruled = adopting.ruling !== undefined && (adopting.expires === undefined || covers(adopting.ruling)(adopting.check));
+    if (nonBaselinable.has(adopting.check) && !(ruled && until.has(adopting.check))) {
+      throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
+    }
+    if (!ruled && adopting.expires !== undefined && tooLate(adopting.check, adopting.expires)) {
+      throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
+    }
+    if (!ids.has(adopting.check)) {
+      throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
+    }
+  }
+  let preloadedBaseline;
+  if (config.baseline !== undefined && options.migrateBaseline === undefined) {
+    const baselinePath = join7(options.root, config.baseline);
+    preloadedBaseline = readBaseline(baselinePath);
+    assertBaselinableEntries(baselinePath, preloadedBaseline);
+  }
+  const runContext = {
+    decisions,
+    skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
+    today
+  };
+  let probes;
+  if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
+    const probeRun = await runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules);
+    probes = probeRun.summary;
+    if (probeRun.violations.length > 0) {
+      return emitCheckOutput(pack, options, config, {
+        failures: probeRun.violations,
+        warnings: [],
+        stale: [],
+        expired: [],
+        known: 0,
+        waived: 0,
+        waiverAudits: [],
+        probes,
+        analysed: 0
+      });
+    }
+  }
+  const result = await pack.definition.run(options.root, config, runContext);
+  if (result.analysed === 0)
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
+  const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
+  const errors = warnings.length === 0 ? result.violations : result.violations.filter((violation) => pack.severity(violation.check) === "error");
+  let failures = errors;
+  let stale = [];
+  let expired = [];
+  let known = 0;
+  let notices = [];
+  if (config.baseline !== undefined) {
+    const path = join7(options.root, config.baseline);
+    let baseline;
+    if (options.migrateBaseline !== undefined) {
+      const meta = { ...options.migrateBaseline, covers: covers(options.migrateBaseline.ruling) };
+      baseline = migrateBaseline(path, meta, today, errors, sized);
+      assertBaselinableEntries(path, baseline);
+      writeBaseline(path, baseline);
+    } else {
+      baseline = preloadedBaseline ?? readBaseline(path);
+      assertBaselinableEntries(path, baseline);
+      if (adopting !== undefined) {
+        const { check: _check, ...exemption } = adopting;
+        const meta = { ...exemption, covers: covers(adopting.ruling), edition: pack.definition.packageJson.version };
+        if (options.readoptBaseline === undefined)
+          baseline = adopt(errors, baseline, adopting.check, meta, today);
+        else {
+          const before = baseline[adopting.check];
+          baseline = readopt(errors, baseline, adopting.check, meta, today);
+          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires !== undefined && entry.expires < today).length;
+          const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
+          console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
+        }
+        writeBaseline(path, baseline);
+      } else if (options.updateBaseline) {
+        baseline = ratchet(errors, baseline, ids);
+        writeBaseline(path, baseline);
+      }
+    }
+    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
+    ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
+    const exemptions = judgeExemptions({
+      root: options.root,
+      env,
+      pack: pack.name,
+      file: config.baseline,
+      baseline,
+      checks: failing,
+      sized,
+      slack: result.slack ?? (() => 0),
+      members: (check, key) => errors.find((violation) => violation.check === check && (violation.key ?? violation.path) === key)?.members ?? [],
+      rulings,
+      today
+    });
+    failures = [...failures, ...exemptions.violations];
+    notices = exemptions.notices;
+  }
+  return emitCheckOutput(pack, options, config, {
+    failures,
+    warnings,
+    notices,
+    stale,
+    expired,
+    known,
+    waived: result.waived ?? 0,
+    waiverAudits: result.waiverAudits ?? [],
+    probes,
+    analysed: result.analysed,
+    marked: result.marked,
+    read: result.read
+  });
+}
+function seed(pack, options) {
+  const { config } = pack.config(options.root);
+  const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
+  const files = readSeedFiles(join7(pack.definition.packageRoot, "seeded"));
+  if (files.length === 0)
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
+  const outcomes = [];
+  let catalogOnly = 0;
+  let off = 0;
+  const offChecks = pack.definition.offChecks?.(config) ?? [];
+  for (const file of files)
+    for (const one of file.seeds) {
+      if (!options.catalog && one.catalogOnly === true)
+        catalogOnly++;
+      else if (offChecks.includes(file.check))
+        off++;
+      else {
+        const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
+        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, expected, file.rules));
+      }
+    }
+  if (!outcomes.some((outcome) => outcome.expect !== "pass"))
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
+  const missed = outcomes.filter((outcome) => !outcome.caught);
+  if (options.json) {
+    const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
+    console.log(envelope(pack.meta("seed"), missed.length === 0, body));
+  } else {
+    for (const o of outcomes)
+      console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    const skippedNote = [
+      catalogOnly === 0 ? "" : `${catalogOnly} catalog-only seed(s) not run here`,
+      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`
+    ].filter((note) => note !== "").map((note) => `; ${note}`).join("");
+    console.error(missed.length === 0 ? `pack-${pack.name} seed: every one of ${outcomes.length} seed(s) behaved as expected${skippedNote}` : `pack-${pack.name} seed: ${missed.length} of ${outcomes.length} seed(s) missed${skippedNote}`);
+  }
+  return missed.length === 0 ? 0 : 1;
+}
+function guide(pack, options) {
+  const relativePath = normalize(options.path);
+  if (isAbsolute(relativePath) || relativePath.startsWith(".."))
+    throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
+  const file = join7(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
+  if (!existsSync6(file))
+    throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
+  process.stdout.write(readFileSync7(file));
+  return 0;
+}
+async function runPack(definition, argv, runtime) {
+  const pack = new Pack(definition);
+  const json = argv.includes("--json");
+  try {
+    const options = parseArgs(argv);
+    const today = runtime.today ?? isoToday();
+    if (!isValidIsoDate(today))
+      throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
+    if (options.command === "check")
+      return await check(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings() });
+    if (options.command === "seed")
+      return seed(pack, options);
+    return guide(pack, options);
+  } catch (error) {
+    const code = error instanceof Unavailable ? error.code : "INTERNAL";
+    const message = error instanceof Error ? error.message : String(error);
+    if (!(error instanceof Unavailable) && error instanceof Error && error.stack !== undefined)
+      console.error(error.stack);
+    if (json)
+      console.log(envelope(pack.meta(argv[0] ?? ""), false, { error: { code, message } }));
+    else
+      console.error(`pack-${pack.name}: ${code}: ${message}`);
+    return 2;
+  }
+}
+// tools/kit/src/std.ts
+import { existsSync as existsSync7, readFileSync as readFileSync8 } from "fs";
+import { join as join8 } from "path";
+var lineMatching = (text, pattern) => {
+  const index = text.split(`
+`).findIndex((line) => pattern.test(line));
+  return index === -1 ? 0 : index + 1;
+};
+var escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var matchesAny = (path, globs) => globs.some((glob) => globOf(glob).match(path));
+function scanFiles(root, globs, exclude) {
+  const out = new Set;
+  for (const glob of globs)
+    for (const path of new Bun.Glob(glob).scanSync({ cwd: root, onlyFiles: true, dot: true })) {
+      const normal = path.split("\\").join("/");
+      if (!matchesAny(normal, exclude))
+        out.add(normal);
+    }
+  return [...out].sort();
+}
+var nonEmptyStrings = () => array(string2().min(1));
+var STD_CONFIG_PROPERTIES = {
+  ciWorkflow: strictObject({
+    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
+    commands: nonEmptyStrings().min(1).optional()
+  }).optional(),
+  renovatePreset: strictObject({
+    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
+  }).optional(),
+  testNames: strictObject({
+    globs: nonEmptyStrings().min(1).optional(),
+    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
+  }).optional()
+};
+var stdOffChecks = (config) => [
+  ...config.ciWorkflow === undefined ? ["ci-workflow"] : [],
+  ...config.renovatePreset === undefined ? ["renovate-preset"] : [],
+  ...config.testNames === undefined ? ["test-names"] : []
+];
+var SUMMARIES = {
+  "ci-workflow": "\uACF5\uC6A9 workflow\uB97C \uCEE4\uBC0B SHA\uB85C \uBD80\uB974\uC9C0 \uC54A\uB294 \uC2A4\uD0DD \uAC80\uC0AC job, secrets: inherit, \uACF5\uC6A9 workflow \uB2E8\uACC4\uC758 \uB85C\uCEEC \uBCF5\uC0AC (ci/shared-workflow-by-sha, ci/runner-label-and-named-secrets)",
+  "renovate-preset": "\uACF5\uC6A9 Renovate preset(monotide-haus/ci//renovate/default)\uC744 extends\uD558\uC9C0 \uC54A\uB294 renovate \uC124\uC815 (packs/renovate-shared-preset)",
+  "test-names": "\uB9AC\uBDF0 \uB77C\uC6B4\uB4DC\xB7\uB0A0\uC9DC\uB85C \uC9C0\uC740 \uD14C\uC2A4\uD2B8 \uD30C\uC77C \uC774\uB984 (testing/behavior-names)"
+};
+var stdCheckInfo = (id, rules) => ({ id, rules, summary: SUMMARIES[id] });
+var SHA = /^[0-9a-f]{40}$/;
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var codeLines = (script) => script.split(`
+`).filter((line) => !line.trim().startsWith("#"));
+var commandPattern = (command) => new RegExp(`(^|[^\\w-])${command.trim().split(/\s+/).map(escape).join("\\s+")}(?![\\w-])`);
+function ciWorkflow(root, input) {
+  const check = "ci-workflow";
+  const shared = `monotide-haus/ci/.github/workflows/${input.stack}.yml`;
+  const patterns = (input.config.commands ?? input.commands).map((command) => ({ command, pattern: commandPattern(command) }));
+  const files = scanFiles(root, input.config.workflows, []);
+  const out = [];
+  let called = false;
+  for (const path of files) {
+    const text = readFileSync8(join8(root, path), "utf8");
+    let parsed;
+    try {
+      parsed = Bun.YAML.parse(text);
+    } catch (error) {
+      throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
+    }
+    const jobs = isRecord2(parsed) && isRecord2(parsed["jobs"]) ? parsed["jobs"] : {};
+    for (const [name, job] of Object.entries(jobs)) {
+      if (!isRecord2(job))
+        continue;
+      const at = lineMatching(text, new RegExp(`^\\s+["']?${escape(name)}["']?\\s*:`));
+      const uses = job["uses"];
+      if (typeof uses === "string" && uses.startsWith(`${shared}@`)) {
+        called = true;
+        const ref = uses.slice(shared.length + 1).split(/\s/)[0] ?? "";
+        if (!SHA.test(ref))
+          out.push({ check, path, line: lineMatching(text, /^\s+uses\s*:\s*monotide-haus\/ci\//), message: `job ${name} calls ${shared}@${ref}: pin it to a 40-hex commit SHA, never a tag or branch (Renovate raises the SHA)` });
+        if (job["secrets"] === "inherit")
+          out.push({ check, path, line: lineMatching(text, /^\s+secrets\s*:\s*inherit/), message: `job ${name} passes \`secrets: inherit\`: pass only the secrets it needs by name` });
+        continue;
+      }
+      if (typeof uses === "string")
+        continue;
+      const steps = Array.isArray(job["steps"]) ? job["steps"] : [];
+      const copied = new Set;
+      for (const step of steps) {
+        const run = isRecord2(step) ? step["run"] : undefined;
+        if (typeof run !== "string")
+          continue;
+        for (const line of codeLines(run))
+          for (const { command, pattern } of patterns)
+            if (pattern.test(line))
+              copied.add(command);
+      }
+      if (copied.size > 0)
+        out.push({ check, path, line: at, message: `job ${name} runs ${[...copied].join(", ")} itself: call \`uses: ${shared}@<40-hex SHA>\` instead of copying the shared workflow's steps` });
+    }
+  }
+  if (!called)
+    out.push({
+      check,
+      path: files[0] ?? ".github/workflows",
+      line: 0,
+      message: `no job calls ${shared}@<40-hex SHA>${files.length === 0 ? " (no workflow file matches ciWorkflow.workflows)" : ""}: the stack check job runs the shared workflow`
+    });
+  return out;
+}
+var RENOVATE_PRESET = "github>monotide-haus/ci//renovate/default";
+function renovatePreset(root, config) {
+  const check = "renovate-preset";
+  const first = config.files[0] ?? "renovate.json";
+  const path = config.files.find((file) => existsSync7(join8(root, file)));
+  if (path === undefined)
+    return [{ check, path: first, line: 0, message: `no Renovate config (${config.files.join(", ")}): add ${first} extending ${RENOVATE_PRESET}` }];
+  const text = readFileSync8(join8(root, path), "utf8");
+  let parsed;
+  try {
+    parsed = Bun.JSON5.parse(text);
+  } catch (error) {
+    throw new Unavailable("JSON_INVALID", `${path} is not JSON: ${String(error)}`);
+  }
+  const extendsList = isRecord2(parsed) && Array.isArray(parsed["extends"]) ? parsed["extends"] : [];
+  const has = extendsList.some((entry) => typeof entry === "string" && (entry === RENOVATE_PRESET || entry.startsWith(`${RENOVATE_PRESET}#`)));
+  return has ? [] : [{ check, path, line: lineMatching(text, /"?extends"?\s*:/), message: `extends does not contain ${RENOVATE_PRESET}: add it to \`extends\`` }];
+}
+var ROUND = /(?:^|[^a-z0-9])(?:round[-_]?\d+|r\d+)(?![a-z0-9])/i;
+var DATE = /(?:^|[^0-9])(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?![0-9])/;
+function testNames(root, config, defaults) {
+  const check = "test-names";
+  return scanFiles(root, config.globs ?? defaults, config.exclude).flatMap((path) => {
+    const base = path.split("/").at(-1) ?? path;
+    const stem = base.includes(".") ? base.slice(0, base.indexOf(".")) : base;
+    const why = ROUND.test(stem) ? "a review round" : DATE.test(stem) ? "a date" : undefined;
+    return why === undefined ? [] : [{ check, path, line: 0, message: `the test file name ${base} names ${why}: rename it after the behavior it guards (testing/behavior-names)` }];
+  });
+}
+var globs = () => array(string2().min(1)).default([]);
+var LAYERS_CONFIG_SCHEMA = array(strictObject({
+  name: string2().regex(/^[a-z][a-z0-9-]*$/),
+  paths: array(string2().min(1)).min(1),
+  packages: globs(),
+  mayImport: globs(),
+  externals: strictObject({
+    allow: array(string2().min(1)).optional(),
+    deny: globs()
+  }).prefault({}),
+  allowTypeImports: boolean2().default(false),
+  isolated: boolean2().default(false),
+  empty: boolean2().default(false)
+})).default([]);
+var isolationUnit = (layer, path) => {
+  const glob = layer.paths.find((candidate) => globOf(candidate).match(path));
+  if (glob === undefined)
+    return;
+  const segments = glob.split("/");
+  const last = segments.findLastIndex((segment) => segment.includes("*") && segment !== "**");
+  if (last < 0)
+    return glob;
+  const unit = segments.slice(0, last + 1).join("/");
+  const parts = path.split("/");
+  for (let length = 1;length <= parts.length; length++) {
+    const prefix = parts.slice(0, length).join("/");
+    if (globOf(unit).match(prefix))
+      return prefix;
+  }
+  return path;
+};
+var layerConfigProblems = (layers) => {
+  const names = new Set(layers.map((layer) => layer.name));
+  const duplicates = layers.filter((layer, index) => layers.findIndex((other) => other.name === layer.name) !== index).map((layer) => `layers names ${layer.name} twice`);
+  return [
+    ...duplicates,
+    ...layers.flatMap((layer) => layer.mayImport.filter((name) => !names.has(name)).map((name) => `layers.${layer.name}.mayImport names ${name}, which is not a layer`))
+  ];
+};
 // packs/stack-standard/skills/stack-standard/reference/stack-policy.json
 var stack_policy_default = {
   schemaVersion: 1,
@@ -6595,56 +8106,49 @@ var stack_policy_default = {
       package: "prisma",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "@prisma/client",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "typeorm",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "sequelize",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "mongoose",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ODM\uC774\uB2E4",
-      replacement: "PostgreSQL + @effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "knex",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 \uCFFC\uB9AC \uBE4C\uB354\uB2E4",
-      replacement: "@effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "mikro-orm",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
-      severity: "error"
-    },
-    {
-      package: "drizzle-orm",
-      category: "db-orm",
-      reason: "\uC2E0\uADDC \uC11C\uBE44\uC2A4 \uD45C\uC900 DB \uACC4\uCE35\uC740 @effect/sql-pg\uB2E4(\uAE30\uC874 \uC800\uC7A5\uC18C\uB294 \uAE30\uD55C\uBD80 waiver\uB85C \uC804\uD658\uD55C\uB2E4)",
-      replacement: "@effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
@@ -6745,219 +8249,82 @@ var stack_policy_default = {
 };
 
 // tools/kit/src/stack-oxlint.ts
-var DEFAULT_STACK_POLICY = stack_policy_default;
-
-// tools/kit/src/std.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
-import { join as join2 } from "path";
-var lineMatching = (text, pattern) => {
-  const index = text.split(`
-`).findIndex((line) => pattern.test(line));
-  return index === -1 ? 0 : index + 1;
-};
-var escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var matchesAny = (path, globs) => globs.some((glob) => new Bun.Glob(glob).match(path));
-function scanFiles(root, globs, exclude) {
-  const out = new Set;
-  for (const glob of globs)
-    for (const path of new Bun.Glob(glob).scanSync({ cwd: root, onlyFiles: true, dot: true })) {
-      const normal = path.split("\\").join("/");
-      if (!matchesAny(normal, exclude))
-        out.add(normal);
-    }
-  return [...out].sort();
+function errorRules(rules) {
+  const isError = (rule) => rule.severity === "error";
+  if (!rules.every(isError))
+    throw new Error('stack-policy.json: the severity of a banned rule must be "error"');
+  return rules;
 }
-var nonEmptyStrings = () => array(string2().min(1));
-var STD_CONFIG_PROPERTIES = {
-  ciWorkflow: strictObject({
-    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
-    commands: nonEmptyStrings().min(1).optional()
-  }).optional(),
-  renovatePreset: strictObject({
-    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
-  }).optional(),
-  testNames: strictObject({
-    globs: nonEmptyStrings().min(1).optional(),
-    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
-  }).optional()
-};
-var stdOffChecks = (config) => [
-  ...config.ciWorkflow === undefined ? ["ci-workflow"] : [],
-  ...config.renovatePreset === undefined ? ["renovate-preset"] : [],
-  ...config.testNames === undefined ? ["test-names"] : []
-];
-var SUMMARIES = {
-  "ci-workflow": "\uACF5\uC6A9 workflow\uB97C \uCEE4\uBC0B SHA\uB85C \uBD80\uB974\uC9C0 \uC54A\uB294 \uC2A4\uD0DD \uAC80\uC0AC job, secrets: inherit, \uACF5\uC6A9 workflow \uB2E8\uACC4\uC758 \uB85C\uCEEC \uBCF5\uC0AC (ci/shared-workflow-by-sha, ci/runner-label-and-named-secrets)",
-  "renovate-preset": "\uACF5\uC6A9 Renovate preset(monotide-haus/ci//renovate/default)\uC744 extends\uD558\uC9C0 \uC54A\uB294 renovate \uC124\uC815 (packs/renovate-shared-preset)",
-  "test-names": "\uB9AC\uBDF0 \uB77C\uC6B4\uB4DC\xB7\uB0A0\uC9DC\uB85C \uC9C0\uC740 \uD14C\uC2A4\uD2B8 \uD30C\uC77C \uC774\uB984 (testing/behavior-names)"
-};
-var stdCheckInfo = (id, rules) => ({ id, rules, summary: SUMMARIES[id] });
-var SHA = /^[0-9a-f]{40}$/;
-var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var codeLines = (script) => script.split(`
-`).filter((line) => !line.trim().startsWith("#"));
-var commandPattern = (command) => new RegExp(`(^|[^\\w-])${command.trim().split(/\s+/).map(escape).join("\\s+")}(?![\\w-])`);
-function ciWorkflow(root, input) {
-  const check = "ci-workflow";
-  const shared = `monotide-haus/ci/.github/workflows/${input.stack}.yml`;
-  const patterns = (input.config.commands ?? input.commands).map((command) => ({ command, pattern: commandPattern(command) }));
-  const files = scanFiles(root, input.config.workflows, []);
-  const out = [];
-  let called = false;
-  for (const path of files) {
-    const text = readFileSync3(join2(root, path), "utf8");
-    let parsed;
-    try {
-      parsed = Bun.YAML.parse(text);
-    } catch (error) {
-      throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
-    }
-    const jobs = isRecord2(parsed) && isRecord2(parsed["jobs"]) ? parsed["jobs"] : {};
-    for (const [name, job] of Object.entries(jobs)) {
-      if (!isRecord2(job))
-        continue;
-      const at = lineMatching(text, new RegExp(`^\\s+["']?${escape(name)}["']?\\s*:`));
-      const uses = job["uses"];
-      if (typeof uses === "string" && uses.startsWith(`${shared}@`)) {
-        called = true;
-        const ref = uses.slice(shared.length + 1).split(/\s/)[0] ?? "";
-        if (!SHA.test(ref))
-          out.push({ check, path, line: lineMatching(text, /^\s+uses\s*:\s*monotide-haus\/ci\//), message: `job ${name} calls ${shared}@${ref}: pin it to a 40-hex commit SHA, never a tag or branch (Renovate raises the SHA)` });
-        if (job["secrets"] === "inherit")
-          out.push({ check, path, line: lineMatching(text, /^\s+secrets\s*:\s*inherit/), message: `job ${name} passes \`secrets: inherit\`: pass only the secrets it needs by name` });
-        continue;
-      }
-      if (typeof uses === "string")
-        continue;
-      const steps = Array.isArray(job["steps"]) ? job["steps"] : [];
-      const copied = new Set;
-      for (const step of steps) {
-        const run = isRecord2(step) ? step["run"] : undefined;
-        if (typeof run !== "string")
-          continue;
-        for (const line of codeLines(run))
-          for (const { command, pattern } of patterns)
-            if (pattern.test(line))
-              copied.add(command);
-      }
-      if (copied.size > 0)
-        out.push({ check, path, line: at, message: `job ${name} runs ${[...copied].join(", ")} itself: call \`uses: ${shared}@<40-hex SHA>\` instead of copying the shared workflow's steps` });
-    }
+var DEFAULT_STACK_POLICY = {
+  ...stack_policy_default,
+  schema: { ...stack_policy_default.schema, banned: errorRules(stack_policy_default.schema.banned) },
+  lintFormat: {
+    ...stack_policy_default.lintFormat,
+    banned: errorRules(stack_policy_default.lintFormat.banned)
+  },
+  banned: errorRules(stack_policy_default.banned),
+  rustCrates: {
+    ...stack_policy_default.rustCrates,
+    banned: errorRules(stack_policy_default.rustCrates.banned)
   }
-  if (!called)
-    out.push({
-      check,
-      path: files[0] ?? ".github/workflows",
-      line: 0,
-      message: `no job calls ${shared}@<40-hex SHA>${files.length === 0 ? " (no workflow file matches ciWorkflow.workflows)" : ""}: the stack check job runs the shared workflow`
-    });
-  return out;
-}
-var RENOVATE_PRESET = "github>monotide-haus/ci//renovate/default";
-function renovatePreset(root, config) {
-  const check = "renovate-preset";
-  const first = config.files[0] ?? "renovate.json";
-  const path = config.files.find((file) => existsSync3(join2(root, file)));
-  if (path === undefined)
-    return [{ check, path: first, line: 0, message: `no Renovate config (${config.files.join(", ")}): add ${first} extending ${RENOVATE_PRESET}` }];
-  const text = readFileSync3(join2(root, path), "utf8");
-  let parsed;
+};
+// tools/kit/src/stack-scans.ts
+import { existsSync as existsSync9, readFileSync as readFileSync11 } from "fs";
+import { join as join11 } from "path";
+
+// tools/kit/src/manifests.ts
+import { readdirSync as readdirSync4, readFileSync as readFileSync9 } from "fs";
+import { basename as basename2, join as join9, relative as relative3, sep as sep3 } from "path";
+var unreadable = (path, what, error) => new Unavailable("MANIFEST_UNREADABLE", `${path} cannot be ${what}: ${error instanceof Error ? error.message : String(error)}`);
+function readManifest(root, file) {
+  let text;
   try {
-    parsed = Bun.JSON5.parse(text);
+    text = readFileSync9(join9(root, file), "utf8");
   } catch (error) {
-    throw new Unavailable("JSON_INVALID", `${path} is not JSON: ${String(error)}`);
+    throw unreadable(file, "read", error);
   }
-  const extendsList = isRecord2(parsed) && Array.isArray(parsed["extends"]) ? parsed["extends"] : [];
-  const has = extendsList.some((entry) => typeof entry === "string" && (entry === RENOVATE_PRESET || entry.startsWith(`${RENOVATE_PRESET}#`)));
-  return has ? [] : [{ check, path, line: lineMatching(text, /"?extends"?\s*:/), message: `extends does not contain ${RENOVATE_PRESET}: add it to \`extends\`` }];
-}
-var ROUND = /(?:^|[^a-z0-9])(?:round[-_]?\d+|r\d+)(?![a-z0-9])/i;
-var DATE = /(?:^|[^0-9])(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?![0-9])/;
-function testNames(root, config, defaults) {
-  const check = "test-names";
-  return scanFiles(root, config.globs ?? defaults, config.exclude).flatMap((path) => {
-    const base = path.split("/").at(-1) ?? path;
-    const stem = base.includes(".") ? base.slice(0, base.indexOf(".")) : base;
-    const why = ROUND.test(stem) ? "a review round" : DATE.test(stem) ? "a date" : undefined;
-    return why === undefined ? [] : [{ check, path, line: 0, message: `the test file name ${base} names ${why}: rename it after the behavior it guards (testing/behavior-names)` }];
-  });
-}
-var globs = () => array(string2().min(1)).default([]);
-var LAYERS_CONFIG_SCHEMA = array(strictObject({
-  name: string2().regex(/^[a-z][a-z0-9-]*$/),
-  paths: array(string2().min(1)).min(1),
-  packages: globs(),
-  mayImport: globs(),
-  externals: strictObject({
-    allow: array(string2().min(1)).optional(),
-    deny: globs()
-  }).prefault({}),
-  allowTypeImports: boolean2().default(false),
-  isolated: boolean2().default(false),
-  empty: boolean2().default(false)
-})).default([]);
-var isolationUnit = (layer, path) => {
-  const glob = layer.paths.find((candidate) => new Bun.Glob(candidate).match(path));
-  if (glob === undefined)
-    return;
-  const segments = glob.split("/");
-  const last = segments.findLastIndex((segment) => segment.includes("*") && segment !== "**");
-  if (last < 0)
-    return glob;
-  const unit = segments.slice(0, last + 1).join("/");
-  const parts = path.split("/");
-  for (let length = 1;length <= parts.length; length++) {
-    const prefix = parts.slice(0, length).join("/");
-    if (new Bun.Glob(unit).match(prefix))
-      return prefix;
+  try {
+    if (basename2(file) === "Cargo.toml")
+      Bun.TOML.parse(text);
+    else {
+      const parsed = Bun.JSONC.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+        throw new Error("not a JSON object");
+      if (!Bun.deepEquals(parsed, Bun.YAML.parse(text)))
+        throw new Error('the checks read it as YAML and get other data than Bun does: remove its comments and its "<<" keys (a YAML merge key)');
+    }
+  } catch (error) {
+    throw unreadable(file, "parsed", error);
   }
-  return path;
-};
-var layerConfigProblems = (layers) => {
-  const names = new Set(layers.map((layer) => layer.name));
-  const duplicates = layers.filter((layer, index) => layers.findIndex((other) => other.name === layer.name) !== index).map((layer) => `layers names ${layer.name} twice`);
-  return [
-    ...duplicates,
-    ...layers.flatMap((layer) => layer.mayImport.filter((name) => !names.has(name)).map((name) => `layers.${layer.name}.mayImport names ${name}, which is not a layer`))
-  ];
-};
+  return text;
+}
+function requireReadableManifests(root, exclude) {
+  const visit = (dir) => {
+    const under = relative3(root, dir).split(sep3).join("/");
+    let entries;
+    try {
+      entries = readdirSync4(dir, { withFileTypes: true });
+    } catch (error) {
+      throw unreadable(under === "" ? "." : under, "read", error);
+    }
+    for (const entry of entries) {
+      const path = under === "" ? entry.name : `${under}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name in DEFAULT_IGNORED_DIRS)
+          continue;
+        if (matchesExclude(path, exclude) || matchesExclude(`${path}/`, exclude))
+          continue;
+        visit(join9(dir, entry.name));
+      } else if (isWalkedFile(entry) && (entry.name === "package.json" || entry.name === "Cargo.toml") && !matchesExclude(path, exclude))
+        readManifest(root, path);
+    }
+  };
+  visit(root);
+}
 
-// tools/kit/src/stack-policy.ts
-var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
-var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
-var STACK_POLICY_CONFIG_SCHEMA = strictObject({
-  waivers: array(strictObject({
-    package: singleLineNonEmpty,
-    scope: singleLineOptional,
-    reason: singleLineNonEmpty,
-    issue: singleLineNonEmpty,
-    expires: singleLineNonEmpty,
-    observed: singleLineNonEmpty,
-    rawFailures: int().min(1)
-  })).optional(),
-  exclude: array(string2().min(1)).optional()
-}).optional();
-var DEFAULT_IGNORED_DIRS = {
-  node_modules: true,
-  ".git": true,
-  target: true,
-  dist: true,
-  ".next": true,
-  build: true,
-  ".canon": true,
-  vendor: true,
-  vendors: true,
-  scratch: true,
-  ".turbo": true,
-  fixtures: true,
-  "test-fixtures": true,
-  examples: true
-};
-var matchesExclude = (relPath, exclude) => exclude.some((glob) => new Bun.Glob(glob).match(relPath));
-var isWalkedFile = (entry) => entry.isFile() || entry.isSymbolicLink() && (entry.name === "package.json" || entry.name === "Cargo.toml");
-function compareCodePoints(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
+// tools/kit/src/stack-waiver-audit.ts
+import { existsSync as existsSync8, readFileSync as readFileSync10 } from "fs";
+import { join as join10 } from "path";
 function formatObservedEntry(check, path, section, pkg, codeKind) {
   return `${check}|${path}|${section}|${pkg}|${codeKind}`;
 }
@@ -6965,15 +8332,10 @@ function formatObservedFingerprint(entries) {
   return [...entries].sort(compareCodePoints).join("; ");
 }
 function findWaiverLines(root, packName) {
-  const filePath = join3(root, DECLARATION_FILE);
-  if (!existsSync4(filePath))
+  const filePath = join10(root, DECLARATION_FILE);
+  if (!existsSync8(filePath))
     return [];
-  let text;
-  try {
-    text = readFileSync4(filePath, "utf8");
-  } catch {
-    return [];
-  }
+  const text = readFileSync10(filePath, "utf8");
   const lines = text.split(`
 `);
   const indentOf = (line) => {
@@ -7188,39 +8550,15 @@ function createWaiverAuditSession(root, packName, config, today) {
     }
   };
 }
-function walkFirstPartyFiles(root, predicate, exclude = []) {
-  const out = [];
-  const visit = (dir) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (ent.isDirectory()) {
-        if (ent.name in DEFAULT_IGNORED_DIRS)
-          continue;
-        const relDir = relative(root, join3(dir, ent.name)).split(sep).join("/");
-        if (matchesExclude(relDir, exclude) || matchesExclude(`${relDir}/`, exclude))
-          continue;
-        visit(join3(dir, ent.name));
-      } else if (isWalkedFile(ent) && predicate(ent.name)) {
-        const rel = relative(root, join3(dir, ent.name)).split(sep).join("/");
-        if (!matchesExclude(rel, exclude))
-          out.push(rel);
-      }
-    }
-  };
-  visit(root);
-  return out.sort(compareCodePoints);
-}
+
+// tools/kit/src/stack-scans.ts
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function collectManifestDeps(root, exclude = []) {
   const files = walkFirstPartyFiles(root, (name) => name === "package.json", exclude);
   const out = [];
+  const publicExports = new Map;
   const sections = [
     "dependencies",
     "devDependencies",
@@ -7228,16 +8566,13 @@ function collectManifestDeps(root, exclude = []) {
     "optionalDependencies"
   ];
   for (const file of files) {
-    const full = join3(root, file);
-    const text = readFileSync4(full, "utf8");
-    let parsed;
-    try {
-      parsed = Bun.YAML.parse(text);
-    } catch {
-      continue;
-    }
+    const text = readManifest(root, file);
+    const parsed = Bun.YAML.parse(text);
     if (!isRecord3(parsed))
       continue;
+    if (parsed["private"] !== true && isRecord3(parsed["exports"])) {
+      publicExports.set(file, parsed["exports"]);
+    }
     for (const section of sections) {
       const table = parsed[section];
       if (!isRecord3(table))
@@ -7268,7 +8603,7 @@ function collectManifestDeps(root, exclude = []) {
       }
     }
   }
-  return { files, deps: out };
+  return { files, deps: out, publicExports };
 }
 function depLine(text, pkg) {
   return lineMatching(text, new RegExp(`"${escape(pkg)}"\\s*:`));
@@ -7306,6 +8641,14 @@ function scanSingleSchemaTool(collected, policy, session) {
   const usesEffect = collected.deps.some((d) => d.name === policy.schema.effectStandard.package);
   const bannedSchema = new Map(policy.schema.banned.map((r) => [r.package, r]));
   const seen = new Set;
+  const secondTool = policy.schema.nonEffectStandard.package;
+  const libraries = new Set;
+  for (const [file, exports] of collected.publicExports) {
+    if ((exports[`./${secondTool}`] ?? null) !== null)
+      libraries.add(file);
+  }
+  const rootSections = /^(devDependencies$|(workspaces\.)?catalog)/;
+  const servesEntry = ({ file, section }) => libraries.has(file) || libraries.size > 0 && file === "package.json" && rootSections.test(section);
   for (const dep of collected.deps) {
     const line = depLine(dep.text, dep.name);
     const banned = bannedSchema.get(dep.name);
@@ -7323,7 +8666,7 @@ function scanSingleSchemaTool(collected, policy, session) {
       });
       continue;
     }
-    if (usesEffect && dep.name === policy.schema.nonEffectStandard.package) {
+    if (usesEffect && dep.name === secondTool && !servesEntry(dep)) {
       const key = formatObservedEntry("stack-single-schema", dep.file, dep.section, dep.name, "second-schema-tool");
       if (seen.has(key))
         continue;
@@ -7426,10 +8769,10 @@ function scanNoDeprecatedScope(root, collected, exclude, policy, session) {
     });
   }
   let miseCount = 0;
-  const misePath = join3(root, "mise.toml");
-  if (existsSync4(misePath) && !matchesExclude("mise.toml", exclude)) {
+  const misePath = join11(root, "mise.toml");
+  if (existsSync9(misePath) && !matchesExclude("mise.toml", exclude)) {
     miseCount = 1;
-    const text = readFileSync4(misePath, "utf8");
+    const text = readFileSync11(misePath, "utf8");
     const lines = text.split(`
 `);
     for (let i = 0;i < lines.length; i += 1) {
@@ -7462,13 +8805,8 @@ function scanRustBannedCrates(root, exclude, policy, session) {
   const cargoFiles = walkFirstPartyFiles(root, (name) => name === "Cargo.toml", exclude);
   const seen = new Set;
   for (const file of cargoFiles) {
-    const text = readFileSync4(join3(root, file), "utf8");
-    let data;
-    try {
-      data = Bun.TOML.parse(text);
-    } catch {
-      continue;
-    }
+    const text = readManifest(root, file);
+    const data = Bun.TOML.parse(text);
     if (!isRecord3(data))
       continue;
     const depTables = [
@@ -7510,6 +8848,8 @@ var STACK_POLICY_SCANS = {
   "stack-banned-crates": ({ root, exclude, policy, session }) => scanRustBannedCrates(root, exclude, policy, session)
 };
 var isStackPolicyCheck = (check) => Object.hasOwn(STACK_POLICY_SCANS, check);
+
+// tools/kit/src/stack-policy.ts
 function runStackPolicyChecks(root, packName, config, options) {
   const exclude = config?.exclude ?? [];
   const session = createWaiverAuditSession(root, packName, config, options.today);
@@ -7522,20 +8862,40 @@ function runStackPolicyChecks(root, packName, config, options) {
     manifests: () => collected ??= collectManifestDeps(root, exclude)
   };
   let analysed = 0;
+  const analysedBy = {};
   for (const check of options.checks) {
     const scan = STACK_POLICY_SCANS[check];
     if (scan === undefined)
       throw new Unavailable("INTERNAL", `${check} is not a stack-policy check`);
-    analysed = Math.max(analysed, scan(input));
+    const examined = scan(input);
+    analysedBy[check] = examined;
+    analysed = Math.max(analysed, examined);
   }
   const finalized = session.finalize();
   return {
     violations: finalized.violations,
     analysed,
+    analysedBy,
     waived: finalized.waived,
     waiverAudits: finalized.waiverAudits
   };
 }
+// tools/kit/src/stack-config.ts
+var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
+var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
+var STACK_POLICY_CONFIG_SCHEMA = strictObject({
+  waivers: array(strictObject({
+    package: singleLineNonEmpty,
+    scope: singleLineOptional,
+    reason: singleLineNonEmpty,
+    issue: singleLineNonEmpty,
+    expires: singleLineNonEmpty,
+    observed: singleLineNonEmpty,
+    rawFailures: int().min(1)
+  })).optional(),
+  exclude: array(string2().min(1)).optional()
+}).optional();
+// tools/kit/src/stack-negative-controls.ts
 function tsStackPolicyNegativeControls() {
   return [
     {
@@ -7648,952 +9008,9 @@ function tsStackPolicyNegativeControls() {
     }
   ];
 }
-
-// tools/kit/src/negative-control.ts
-var CATCH_ALL_EXCLUDES = {
-  "*": true,
-  "**": true,
-  "**/*": true,
-  "**/*.*": true,
-  "*/*": true
-};
-function isCatchAllExcludeGlob(pattern) {
-  const normalized = pattern.trim().replace(/^\.\//, "").replace(/\/+$/, "");
-  return normalized in CATCH_ALL_EXCLUDES;
-}
-function asPlainObject(value) {
-  return isRecord(value) ? value : undefined;
-}
-function deepEqual(a, b) {
-  if (Object.is(a, b))
-    return true;
-  if (typeof a !== typeof b || a === null || b === null)
-    return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
-      return false;
-    return a.every((item, idx) => deepEqual(item, b[idx]));
-  }
-  const objA = asPlainObject(a);
-  const objB = asPlainObject(b);
-  if (objA === undefined || objB === undefined)
-    return false;
-  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
-  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
-  if (keysA.length !== keysB.length)
-    return false;
-  return keysA.every((k) => deepEqual(objA[k], objB[k]));
-}
-function frozenFieldsOf(config) {
-  const rec = asPlainObject(config);
-  const sp = asPlainObject(rec?.["stackPolicy"]);
-  return {
-    exclude: rec?.["exclude"],
-    layerExclude: rec?.["layerExclude"],
-    "stackPolicy.exclude": sp?.["exclude"],
-    "stackPolicy.waivers": sp?.["waivers"],
-    tsconfigs: rec?.["tsconfigs"]
-  };
-}
-function normalizeProbeConfig(config, probe) {
-  const normalized = Object.fromEntries(Object.entries(config));
-  delete normalized["baseline"];
-  delete normalized["seed"];
-  delete normalized["minFiles"];
-  delete normalized["clippy"];
-  const sp = asPlainObject(normalized["stackPolicy"]);
-  if (sp !== undefined) {
-    const nextSp = { ...sp };
-    delete nextSp["waivers"];
-    normalized["stackPolicy"] = nextSp;
-  }
-  if (Array.isArray(normalized["roots"])) {
-    normalized["roots"] = ["."];
-  }
-  if (Array.isArray(normalized["sources"])) {
-    normalized["sources"] = ["**/*.rs"];
-  }
-  if (Array.isArray(normalized["tsconfigs"])) {
-    const probeTsconfigs = Object.keys(probe.files).filter((rel) => /^tsconfig(?:\.[^/]+)?\.json$/.test(basename(rel))).sort(compareCodePoints);
-    normalized["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
-  }
-  return normalized;
-}
-function matchesExpectedMessage(actual, expected) {
-  return expected instanceof RegExp ? expected.test(actual) : actual.includes(expected);
-}
-function runPreGuards(definition, config, off) {
-  const results = [];
-  const violations = [];
-  const rec = asPlainObject(config);
-  const checkExcludeList = (fieldName, list) => {
-    if (!Array.isArray(list))
-      return;
-    for (const pattern of list) {
-      if (typeof pattern === "string" && isCatchAllExcludeGlob(pattern)) {
-        const message = `pre-guard failed: ${fieldName} contains catch-all pattern ${JSON.stringify(pattern)}, which disables scanning`;
-        results.push({
-          id: "pre-guard",
-          check: "pre-guard",
-          kind: "must-fail",
-          status: "fail",
-          reason: message
-        });
-        violations.push({
-          check: "inline-negative-control",
-          path: DECLARATION_FILE,
-          line: 0,
-          message
-        });
-      }
-    }
-  };
-  checkExcludeList("exclude", rec?.["exclude"]);
-  const sp = asPlainObject(rec?.["stackPolicy"]);
-  checkExcludeList("stackPolicy.exclude", sp?.["exclude"]);
-  if (Array.isArray(rec?.["roots"]) && rec["roots"].length === 0) {
-    const message = "pre-guard failed: config.roots is empty ([]), which disables source scanning";
-    results.push({
-      id: "pre-guard",
-      check: "pre-guard",
-      kind: "must-fail",
-      status: "fail",
-      reason: message
-    });
-    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
-  }
-  if (Array.isArray(rec?.["sources"]) && rec["sources"].length === 0) {
-    const message = "pre-guard failed: config.sources is empty ([]), which disables source scanning";
-    results.push({
-      id: "pre-guard",
-      check: "pre-guard",
-      kind: "must-fail",
-      status: "fail",
-      reason: message
-    });
-    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
-  }
-  for (const checkId of definition.nonBaselinableChecks ?? []) {
-    if (off.has(checkId) && !definition.optInChecks?.includes(checkId)) {
-      const message = `pre-guard failed: non-baselinable gate "${checkId}" is disabled by consumer config (in offChecks)`;
-      results.push({
-        id: `pre-guard:${checkId}`,
-        check: checkId,
-        kind: "must-fail",
-        status: "fail",
-        reason: message
-      });
-      violations.push({
-        check: "inline-negative-control",
-        path: DECLARATION_FILE,
-        line: 0,
-        message
-      });
-    }
-  }
-  return { results, violations };
-}
-async function runNegativeControls(packName, definition, config, context, resolveRules) {
-  const probes = definition.negativeControls ?? [];
-  const off = new Set(definition.offChecks?.(config) ?? []);
-  for (const probe of probes) {
-    if (probe.kind === "must-fail" && probe.expectedMessage === undefined) {
-      throw new Unavailable("PROBE_CONFIG_INVALID", `must-fail probe "${probe.id}" must declare expectedMessage`);
-    }
-    if (Object.keys(probe.files).length === 0) {
-      throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" must declare at least one file`);
-    }
-  }
-  const pre = runPreGuards(definition, config, off);
-  if (pre.violations.length > 0) {
-    return {
-      summary: {
-        total: pre.results.length,
-        passed: 0,
-        failed: pre.results.length,
-        skipped: 0,
-        results: pre.results
-      },
-      violations: pre.violations
-    };
-  }
-  const results = [];
-  const violations = [];
-  const probeContext = {
-    decisions: undefined,
-    skillDir: context.skillDir,
-    ...context.today !== undefined ? { today: context.today } : {}
-  };
-  for (const probe of probes) {
-    if (off.has(probe.check)) {
-      results.push({
-        id: probe.id,
-        check: probe.check,
-        kind: probe.kind,
-        status: "skipped",
-        reason: `check "${probe.check}" is off in consumer config`
-      });
-      continue;
-    }
-    const normalized = normalizeProbeConfig(config, probe);
-    let effectiveConfig = normalized;
-    if (probe.configPatch !== undefined) {
-      const before = frozenFieldsOf(normalized);
-      const patched = probe.configPatch(structuredClone(normalized));
-      const after = frozenFieldsOf(patched);
-      const changed = Object.keys(before).filter((key) => !deepEqual(before[key], after[key]));
-      if (changed.length > 0) {
-        throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" configPatch modified forbidden field(s): ${changed.join(", ")}`);
-      }
-      effectiveConfig = patched;
-    }
-    const probeRoot = mkdtempSync(join4(tmpdir(), "pack-kit-probe-"));
-    try {
-      for (const [rel, content] of Object.entries(probe.files)) {
-        const full = join4(probeRoot, rel);
-        mkdirSync(dirname(full), { recursive: true });
-        writeFileSync2(full, content, "utf8");
-      }
-      let runResult;
-      try {
-        runResult = definition.runCheck ? await definition.runCheck(probe.check, probeRoot, effectiveConfig, probeContext) : await definition.run(probeRoot, effectiveConfig, probeContext);
-      } catch (error) {
-        const reason = `execution threw: ${error instanceof Error ? error.message : String(error)}`;
-        results.push({
-          id: probe.id,
-          check: probe.check,
-          kind: probe.kind,
-          status: "fail",
-          reason
-        });
-        violations.push({
-          check: "inline-negative-control",
-          path: `probe:${probe.id}`,
-          line: 0,
-          message: reason
-        });
-        continue;
-      }
-      if (runResult.analysed <= 0) {
-        const reason = `expected ${probe.check} to analyse at least 1 input, got analysed=${runResult.analysed}`;
-        results.push({
-          id: probe.id,
-          check: probe.check,
-          kind: probe.kind,
-          status: "fail",
-          reason
-        });
-        violations.push({
-          check: "inline-negative-control",
-          path: `probe:${probe.id}`,
-          line: 0,
-          message: reason
-        });
-        continue;
-      }
-      if (probe.kind === "must-fail") {
-        const expected = probe.expectedMessage;
-        const matching = runResult.violations.filter((v) => expected !== undefined && v.check === probe.check && resolveRules(v).includes(probe.expectedRule) && matchesExpectedMessage(v.message, expected));
-        if (matching.length >= 1) {
-          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
-        } else {
-          const expectedDesc = expected instanceof RegExp ? expected.toString() : JSON.stringify(expected);
-          const message = `expected ${probe.check} [${probe.expectedRule}] matching ${expectedDesc}, got 0 matching violation(s)`;
-          results.push({
-            id: probe.id,
-            check: probe.check,
-            kind: probe.kind,
-            status: "fail",
-            reason: message
-          });
-          violations.push({
-            check: "inline-negative-control",
-            path: `probe:${probe.id}`,
-            line: 0,
-            message
-          });
-        }
-      } else {
-        const hits = runResult.violations.filter((v) => v.check === probe.check);
-        if (hits.length === 0) {
-          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
-        } else {
-          const message = `expected ${probe.check} [${probe.expectedRule}] to pass with 0 violations, got ${hits.length} violation(s): ${hits.map((v) => v.message).join("; ")}`;
-          results.push({
-            id: probe.id,
-            check: probe.check,
-            kind: probe.kind,
-            status: "fail",
-            reason: message
-          });
-          violations.push({
-            check: "inline-negative-control",
-            path: `probe:${probe.id}`,
-            line: 0,
-            message
-          });
-        }
-      }
-    } finally {
-      rmSync(probeRoot, { recursive: true, force: true });
-    }
-  }
-  if (probes.length > 0 && !results.some((r) => r.kind === "must-fail" && r.status !== "skipped")) {
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${packName} ran 0 active must-fail negative-control probe(s): nothing proves the gate can fail`);
-  }
-  const passed = results.filter((r) => r.status === "pass").length;
-  const failed = results.filter((r) => r.status === "fail").length;
-  const skipped = results.filter((r) => r.status === "skipped").length;
-  return {
-    summary: {
-      total: results.length,
-      passed,
-      failed,
-      skipped,
-      results
-    },
-    violations
-  };
-}
-// tools/kit/src/output.ts
-function formatViolation(pack, violation, rules, guide, severity = "error") {
-  const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
-  const cite = guide === undefined ? "" : ` (${guide})`;
-  const mark = severity === "warning" ? "warning: " : "";
-  return `${mark}${pack}/${violation.check} [${rules.join(",")}] ${at} ${violation.message}${cite}`;
-}
-function envelope(meta, ok, body) {
-  return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
-}
-// tools/kit/src/program.ts
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "fs";
-import { isAbsolute, join as join7, normalize, resolve } from "path";
-
-// tools/kit/src/rules.ts
-import { existsSync as existsSync5, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
-import { join as join5, relative as relative2, sep as sep2 } from "path";
-var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
-function cells(line) {
-  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  const out = [];
-  let current = "";
-  for (let i = 0;i < inner.length; i++) {
-    const char = inner[i];
-    if (char === "\\" && inner[i + 1] === "|") {
-      current += "|";
-      i++;
-    } else if (char === "|") {
-      out.push(current.trim());
-      current = "";
-    } else
-      current += char;
-  }
-  out.push(current.trim());
-  return out;
-}
-var TITLE_LIMIT = 160;
-function titleOf(cell) {
-  const bold = /\*\*(.+?)\*\*/.exec(cell);
-  const text = (bold?.[1] ?? cell).replace(/\s+/g, " ").trim();
-  return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
-}
-function ruleFiles(skillDir) {
-  const reference = join5(skillDir, "reference");
-  const nested = existsSync5(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join5(reference, entry)) : [];
-  return [join5(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync5(file));
-}
-function parseRuleTables(skillDir) {
-  const rules = [];
-  const problems = [];
-  const seen = new Map;
-  for (const full of ruleFiles(skillDir)) {
-    const file = relative2(skillDir, full).split(sep2).join("/");
-    const lines = readFileSync5(full, "utf8").split(`
-`);
-    let fenced = false;
-    let inTable = false;
-    for (let index = 0;index < lines.length; index++) {
-      const line = lines[index] ?? "";
-      if (/^\s*(```|~~~)/.test(line)) {
-        fenced = !fenced;
-        inTable = false;
-        continue;
-      }
-      if (fenced)
-        continue;
-      if (!line.trim().startsWith("|")) {
-        inTable = false;
-        continue;
-      }
-      const row = cells(line);
-      if (!inTable) {
-        const separator = lines[index + 1] ?? "";
-        if (row[0] === "ID" && /^\s*\|?\s*:?-{3,}/.test(separator)) {
-          inTable = true;
-          index++;
-        }
-        continue;
-      }
-      const id = row[0] ?? "";
-      const at = `${file}:${index + 1}`;
-      if (!RULE_ID.test(id)) {
-        problems.push(`${at}: the first cell of a rule row must be a bare id like ERR-10 (got ${JSON.stringify(id)})`);
-        continue;
-      }
-      const earlier = seen.get(id);
-      if (earlier !== undefined) {
-        problems.push(`${at}: rule ${id} is already defined at ${earlier}`);
-        continue;
-      }
-      seen.set(id, at);
-      rules.push({ id, file, title: titleOf(row[1] ?? ""), retired: row.slice(1).join(" | ").includes("\uD3D0\uAE30(") });
-    }
-  }
-  return { rules, problems };
-}
-
-// tools/kit/src/seed.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join6, posix } from "path";
-var SEED_CONFIG_SCHEMA = strictObject({
-  command: array(string2()).min(1).optional(),
-  dirs: record(string2(), string2()).optional()
-});
-var SeedSchema = strictObject({
-  scope: string2(),
-  file: string2().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/),
-  content: string2(),
-  expect: _enum(["fail", "warn", "pass"]),
-  catalogOnly: boolean2().optional(),
-  replaces: boolean2().optional()
-}).superRefine((seed, ctx) => {
-  if (seed.replaces === true && seed.catalogOnly !== true) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["catalogOnly"],
-      message: "replaces: true requires catalogOnly: true"
-    });
-  }
-});
-var SeedFileSchema = strictObject({
-  check: string2(),
-  rules: array(string2().regex(RULE_ID)).optional(),
-  seeds: array(SeedSchema).min(1)
-});
-function readSeedFiles(dir) {
-  if (!existsSync6(dir))
-    return [];
-  return readdirSync3(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
-    const parsed = Bun.YAML.parse(readFileSync6(join6(dir, name), "utf8"));
-    const result = SeedFileSchema.safeParse(parsed);
-    if (!result.success) {
-      const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: ${why}`);
-    }
-    if (`${result.data.check}.yaml` !== name)
-      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
-    return result.data;
-  });
-}
-var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
-function runSeed(run, check, seed, rules = []) {
-  const dir = run.dirs[seed.scope];
-  if (dir === undefined)
-    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
-  const relative = posix.join(dir, seed.file);
-  const full = join6(run.root, relative);
-  if (posix.isAbsolute(dir) || posix.normalize(dir).startsWith(".."))
-    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
-  let created;
-  for (let current = posix.normalize(dir);current !== "." && current !== ""; current = posix.dirname(current))
-    if (!existsSync6(join6(run.root, current)))
-      created = current;
-  const original = existsSync6(full) ? readFileSync6(full) : undefined;
-  if (seed.replaces === true && original === undefined)
-    throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
-  if (seed.replaces !== true && original !== undefined)
-    throw new Unavailable("SEED_EXISTS", `${relative} already exists: remove the leftover seed first`);
-  const hold = () => {};
-  process.on("SIGINT", hold);
-  process.on("SIGTERM", hold);
-  try {
-    if (created !== undefined)
-      mkdirSync2(join6(run.root, dir), { recursive: true });
-    writeFileSync3(full, seed.content);
-    const [program, ...args] = run.command;
-    if (program === undefined)
-      throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
-    const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
-    if (result.signalCode === "SIGINT" || result.signalCode === "SIGTERM" || result.exitCode === 130 || result.exitCode === 143)
-      throw new Unavailable("INTERRUPTED", `${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}; ${relative} is ${original === undefined ? "removed" : "restored"}`);
-    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
-    const qualified = `${run.pack}/${check} [`;
-    const named = output.split(`
-`).some((line) => {
-      const at = line.indexOf(qualified);
-      if (at === -1 || !line.includes(relative))
-        return false;
-      const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
-      return rules.every((rule) => cited.includes(rule));
-    });
-    const exitCode = result.exitCode ?? -1;
-    const caught = seedCaught(seed.expect, exitCode, named);
-    return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
-  } finally {
-    if (original === undefined)
-      rmSync2(full, { force: true });
-    else
-      writeFileSync3(full, original);
-    if (created !== undefined)
-      rmSync2(join6(run.root, created), { recursive: true, force: true });
-    process.off("SIGINT", hold);
-    process.off("SIGTERM", hold);
-  }
-}
-
-// tools/kit/src/program.ts
-var KIT_BUILTIN_CHECKS = {
-  "inline-negative-control": {
-    rules: ["checks/inline-negative-control"],
-    guide: "stack-standard reference/rules.gen.md checks/inline-negative-control"
-  },
-  "waiver-observed-match": {
-    rules: ["checks/waiver-observed-and-raw-total"],
-    guide: "stack-standard reference/rules.gen.md checks/waiver-observed-and-raw-total"
-  }
-};
-var KIT_NON_BASELINABLE_CHECKS = [
-  "inline-negative-control",
-  "waiver-observed-match"
-];
-var PACKAGE_PREFIX = "pack-";
-function packName(packageName) {
-  if (!packageName.startsWith(PACKAGE_PREFIX))
-    throw new Error(`${packageName} is not named ${PACKAGE_PREFIX}<pack>`);
-  return packageName.slice(PACKAGE_PREFIX.length);
-}
-function skillDir(packageRoot, skill) {
-  const candidates = [join7(packageRoot, "skill", skill), join7(packageRoot, "..", "skills", skill)];
-  const found = candidates.find((dir) => existsSync7(join7(dir, "SKILL.md")));
-  if (found === undefined)
-    throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
-  return found;
-}
-var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--readopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
-function parseArgs(argv) {
-  const [command, ...rest] = argv;
-  if (command !== "check" && command !== "seed" && command !== "guide")
-    throw new Unavailable("USAGE", command === undefined ? `a command is required. ${USAGE}` : `${command} is not a command. ${USAGE}`);
-  let root = process.cwd();
-  let json = false;
-  let updateBaseline = false;
-  let adoptCheck;
-  let readoptCheck;
-  let migrate = false;
-  let expires;
-  let issue;
-  let path = "SKILL.md";
-  let catalog = false;
-  for (let i = 0;i < rest.length; i++) {
-    const arg = rest[i];
-    const value = () => {
-      const next = rest[++i];
-      if (next === undefined)
-        throw new Unavailable("USAGE", `${arg} needs a value. ${USAGE}`);
-      return next;
-    };
-    if (arg === "--root")
-      root = resolve(value());
-    else if (arg === "--json")
-      json = true;
-    else if (arg === "--update-baseline" && command === "check")
-      updateBaseline = true;
-    else if (arg === "--adopt-baseline" && command === "check")
-      adoptCheck = value();
-    else if (arg === "--readopt-baseline" && command === "check")
-      readoptCheck = value();
-    else if (arg === "--migrate-baseline" && command === "check")
-      migrate = true;
-    else if (arg === "--expires" && command === "check")
-      expires = value();
-    else if (arg === "--issue" && command === "check")
-      issue = value();
-    else if (arg === "--path" && command === "guide")
-      path = value();
-    else if (arg === "--catalog" && command === "seed")
-      catalog = true;
-    else
-      throw new Unavailable("USAGE", `${arg} is not an option of ${command}. ${USAGE}`);
-  }
-  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
-  if (modeCount > 1)
-    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
-  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
-    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
-  const adoption = (flag, check) => {
-    if (check === undefined)
-      return;
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", `${flag} requires --expires YYYY-MM-DD and --issue <ref>`);
-    return { check, expires, issue };
-  };
-  const adoptBaseline = adoption("--adopt-baseline", adoptCheck);
-  const readoptBaseline = adoption("--readopt-baseline", readoptCheck);
-  let migrateBaselineOption;
-  if (migrate) {
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", "--migrate-baseline requires --expires YYYY-MM-DD and --issue <ref>");
-    migrateBaselineOption = { expires, issue };
-  }
-  return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
-}
-function expandCommand(command) {
-  const self = [process.execPath, process.argv[1] ?? ""];
-  return command.flatMap((token) => token === "{pack}" ? self : [token]);
-}
-
-class Pack {
-  definition;
-  name;
-  meta;
-  rulesById;
-  constructor(definition) {
-    this.definition = definition;
-    this.name = packName(definition.packageJson.name);
-    this.meta = (command) => ({ tool: `pack-${this.name}`, toolVersion: definition.packageJson.version, command });
-  }
-  config(root) {
-    const entry = readPackEntry(root, this.name);
-    const version = this.definition.packageJson.version;
-    if (entry.version !== version)
-      throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${this.name} ${entry.version}, this is pack-${this.name} ${version}: pin the declared version`);
-    const parsed = this.definition.configSchema.safeParse(entry.config ?? {});
-    if (!parsed.success) {
-      const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("CONFIG_INVALID", `packs.${this.name}.config: ${why}`);
-    }
-    return { config: parsed.data, decisions: entry.decisions };
-  }
-  rules() {
-    this.rulesById ??= new Map(parseRuleTables(skillDir(this.definition.packageRoot, this.definition.skill)).rules.map((rule) => [rule.id, rule]));
-    return this.rulesById;
-  }
-  severity(check) {
-    return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
-  }
-  line(violation) {
-    const severity = this.severity(violation.check);
-    const builtin = KIT_BUILTIN_CHECKS[violation.check];
-    if (builtin !== undefined) {
-      return {
-        text: formatViolation(this.name, violation, builtin.rules, builtin.guide),
-        rules: builtin.rules,
-        guide: builtin.guide,
-        severity
-      };
-    }
-    const rules = this.definition.checks.find((check) => check.id === violation.check)?.rules ?? [];
-    const first = rules[0] === undefined ? undefined : this.rules().get(rules[0]);
-    const guide = first === undefined ? undefined : `${this.definition.skill} ${first.file} ${first.id}`;
-    return { text: formatViolation(this.name, violation, rules, guide, severity), rules, guide, severity };
-  }
-}
-function emitCheckOutput(pack, options, config, params) {
-  const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
-  const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
-  const rawFailures = unsuppressedRuleViolations + known + waived;
-  const described = (violations) => violations.map((violation) => ({ violation, ...pack.line(violation) })).sort((a, b) => a.text.localeCompare(b.text));
-  const lines = [...described(warnings), ...described(failures)];
-  const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
-  if (options.json) {
-    const data = {
-      violations: lines.map(({ violation, rules, guide, severity }) => ({
-        ...violation,
-        severity,
-        pack: pack.name,
-        rules,
-        ...guide === undefined ? {} : { guide }
-      })),
-      stale,
-      expired,
-      known,
-      rawFailures,
-      waived,
-      waiverAudits,
-      ...probes !== undefined ? { probes } : {},
-      analysed,
-      ...params.marked !== undefined ? { marked: params.marked } : {}
-    };
-    const body = ok ? { data } : {
-      data,
-      error: {
-        code: "CHECK_FAILED",
-        message: `${failures.length} violation(s), ${stale.length} stale, ${expired.length} expired baseline entr(ies)`
-      }
-    };
-    console.log(envelope(pack.meta("check"), ok, body));
-  } else {
-    for (const { text } of lines)
-      console.log(text);
-    for (const entry of expired)
-      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
-    for (const entry of stale)
-      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
-    const warningPart = warnings.length > 0 ? `, ${warnings.length} warning(s)` : "";
-    const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
-    const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
-    const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
-    console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
-    for (const [check, count] of Object.entries(params.marked ?? {}))
-      console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
-  }
-  return ok ? 0 : 1;
-}
-var sizeOf = (entries = {}) => {
-  const rows = Object.values(entries);
-  return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
-};
-async function check(pack, options, today) {
-  const { config, decisions } = pack.config(options.root);
-  const ids = new Set(pack.definition.checks.map((c) => c.id));
-  const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
-  const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
-  const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
-  const assertBaselinableEntries = (path, baseline) => {
-    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
-    if (forbidden.length > 0) {
-      const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
-      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
-    }
-    for (const [check, entries] of Object.entries(baseline))
-      for (const [key, entry] of Object.entries(entries))
-        if (tooLate(check, entry.expires))
-          throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
-  };
-  let adopting = options.adoptBaseline ?? options.readoptBaseline;
-  if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
-    console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
-    adopting = undefined;
-  }
-  if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
-    throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
-  }
-  if (adopting !== undefined) {
-    if (nonBaselinable.has(adopting.check)) {
-      throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
-    }
-    if (tooLate(adopting.check, adopting.expires)) {
-      throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
-    }
-    if (!ids.has(adopting.check)) {
-      throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
-    }
-  }
-  let preloadedBaseline;
-  if (config.baseline !== undefined && options.migrateBaseline === undefined) {
-    const baselinePath = join7(options.root, config.baseline);
-    preloadedBaseline = readBaseline(baselinePath);
-    assertBaselinableEntries(baselinePath, preloadedBaseline);
-  }
-  const runContext = {
-    decisions,
-    skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
-    today
-  };
-  let probes;
-  if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
-    const probeRun = await runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules);
-    probes = probeRun.summary;
-    if (probeRun.violations.length > 0) {
-      return emitCheckOutput(pack, options, config, {
-        failures: probeRun.violations,
-        warnings: [],
-        stale: [],
-        expired: [],
-        known: 0,
-        waived: 0,
-        waiverAudits: [],
-        probes,
-        analysed: 0
-      });
-    }
-  }
-  const result = await pack.definition.run(options.root, config, runContext);
-  if (result.analysed === 0)
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
-  const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
-  const errors = warnings.length === 0 ? result.violations : result.violations.filter((violation) => pack.severity(violation.check) === "error");
-  let failures = errors;
-  let stale = [];
-  let expired = [];
-  let known = 0;
-  if (config.baseline !== undefined) {
-    const path = join7(options.root, config.baseline);
-    let baseline;
-    if (options.migrateBaseline !== undefined) {
-      const countedFiles = new Set(pack.definition.checks.filter((c) => c.legacyRowCountsFile === true).map((c) => c.id));
-      baseline = migrateBaseline(path, options.migrateBaseline, today, errors, countedFiles);
-      assertBaselinableEntries(path, baseline);
-      writeBaseline(path, baseline);
-    } else {
-      baseline = preloadedBaseline ?? readBaseline(path);
-      assertBaselinableEntries(path, baseline);
-      if (adopting !== undefined) {
-        const meta = { expires: adopting.expires, issue: adopting.issue, edition: pack.definition.packageJson.version };
-        if (options.readoptBaseline === undefined)
-          baseline = adopt(errors, baseline, adopting.check, meta, today);
-        else {
-          const before = baseline[adopting.check];
-          baseline = readopt(errors, baseline, adopting.check, meta, today);
-          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires < today).length;
-          const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
-          console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
-        }
-        writeBaseline(path, baseline);
-      } else if (options.updateBaseline) {
-        baseline = ratchet(errors, baseline, ids);
-        writeBaseline(path, baseline);
-      }
-    }
-    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
-    ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
-  }
-  return emitCheckOutput(pack, options, config, {
-    failures,
-    warnings,
-    stale,
-    expired,
-    known,
-    waived: result.waived ?? 0,
-    waiverAudits: result.waiverAudits ?? [],
-    probes,
-    analysed: result.analysed,
-    marked: result.marked
-  });
-}
-function seed(pack, options) {
-  const { config } = pack.config(options.root);
-  const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
-  const files = readSeedFiles(join7(pack.definition.packageRoot, "seeded"));
-  if (files.length === 0)
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
-  const outcomes = [];
-  let catalogOnly = 0;
-  let off = 0;
-  const offChecks = pack.definition.offChecks?.(config) ?? [];
-  for (const file of files)
-    for (const one of file.seeds) {
-      if (!options.catalog && one.catalogOnly === true)
-        catalogOnly++;
-      else if (offChecks.includes(file.check))
-        off++;
-      else
-        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, one, file.rules));
-    }
-  if (!outcomes.some((outcome) => outcome.expect !== "pass"))
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
-  const missed = outcomes.filter((outcome) => !outcome.caught);
-  if (options.json) {
-    const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
-    console.log(envelope(pack.meta("seed"), missed.length === 0, body));
-  } else {
-    for (const o of outcomes)
-      console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
-    const skippedNote = [
-      catalogOnly === 0 ? "" : `${catalogOnly} catalog-only seed(s) not run here`,
-      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`
-    ].filter((note) => note !== "").map((note) => `; ${note}`).join("");
-    console.error(missed.length === 0 ? `pack-${pack.name} seed: every one of ${outcomes.length} seed(s) behaved as expected${skippedNote}` : `pack-${pack.name} seed: ${missed.length} of ${outcomes.length} seed(s) missed${skippedNote}`);
-  }
-  return missed.length === 0 ? 0 : 1;
-}
-function guide(pack, options) {
-  const relativePath = normalize(options.path);
-  if (isAbsolute(relativePath) || relativePath.startsWith(".."))
-    throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
-  const file = join7(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
-  if (!existsSync7(file))
-    throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
-  process.stdout.write(readFileSync7(file));
-  return 0;
-}
-async function runPack(definition, argv, runtime) {
-  const pack = new Pack(definition);
-  const json = argv.includes("--json");
-  try {
-    const options = parseArgs(argv);
-    const today = runtime?.today ?? isoToday();
-    if (!isValidIsoDate(today))
-      throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
-    if (options.command === "check")
-      return await check(pack, options, today);
-    if (options.command === "seed")
-      return seed(pack, options);
-    return guide(pack, options);
-  } catch (error) {
-    const code = error instanceof Unavailable ? error.code : "INTERNAL";
-    const message = error instanceof Error ? error.message : String(error);
-    if (!(error instanceof Unavailable) && error instanceof Error && error.stack !== undefined)
-      console.error(error.stack);
-    if (json)
-      console.log(envelope(pack.meta(argv[0] ?? ""), false, { error: { code, message } }));
-    else
-      console.error(`pack-${pack.name}: ${code}: ${message}`);
-    return 2;
-  }
-}
 // tools/kit/src/test-path.ts
 var TEST_PATH = /(?:^|\/)(?:tests?|__tests__|fixtures|__fixtures__)\/|\.test\.[^/]+$/;
 var isTestPath = (path) => TEST_PATH.test(path);
-// tools/kit/src/manifests.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync8 } from "fs";
-import { basename as basename2, join as join8, relative as relative3, sep as sep3 } from "path";
-var unreadable = (path, what, error) => new Unavailable("MANIFEST_UNREADABLE", `${path} cannot be ${what}: ${error instanceof Error ? error.message : String(error)}`);
-function readManifest(root, file) {
-  let text;
-  try {
-    text = readFileSync8(join8(root, file), "utf8");
-  } catch (error) {
-    throw unreadable(file, "read", error);
-  }
-  try {
-    if (basename2(file) === "Cargo.toml")
-      Bun.TOML.parse(text);
-    else {
-      const parsed = Bun.JSONC.parse(text);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-        throw new Error("not a JSON object");
-      if (!Bun.deepEquals(parsed, Bun.YAML.parse(text)))
-        throw new Error('the checks read it as YAML and get other data than Bun does: remove its comments and its "<<" keys (a YAML merge key)');
-    }
-  } catch (error) {
-    throw unreadable(file, "parsed", error);
-  }
-  return text;
-}
-function requireReadableManifests(root, exclude) {
-  const visit = (dir) => {
-    const under = relative3(root, dir).split(sep3).join("/");
-    let entries;
-    try {
-      entries = readdirSync4(dir, { withFileTypes: true });
-    } catch (error) {
-      throw unreadable(under === "" ? "." : under, "read", error);
-    }
-    for (const entry of entries) {
-      const path = under === "" ? entry.name : `${under}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (entry.name in DEFAULT_IGNORED_DIRS)
-          continue;
-        if (matchesExclude(path, exclude) || matchesExclude(`${path}/`, exclude))
-          continue;
-        visit(join8(dir, entry.name));
-      } else if (isWalkedFile(entry) && (entry.name === "package.json" || entry.name === "Cargo.toml") && !matchesExclude(path, exclude))
-        readManifest(root, path);
-    }
-  };
-  visit(root);
-}
 // tools/kit/src/sensitive-key.ts
 function isSensitiveKey(rules, key) {
   const lower = key.trim().toLowerCase();
@@ -8621,12 +9038,12 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/effect-ts/checks/src/pack.ts
-import { existsSync as existsSync20 } from "fs";
-import { join as join24 } from "path";
+import { existsSync as existsSync24 } from "fs";
+import { join as join29 } from "path";
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "27.1.1",
+  version: "34.2.2",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
@@ -8645,6 +9062,9 @@ var MAX_FILE_LINES_DEFAULT = 900;
 var MAX_FILE_LINES_WARN = 600;
 var DEFAULT_GENERATED_EXEMPT = ["**/generated/**", "**/*.gen.ts", "**/*.gen.tsx"];
 var DEFAULT_ROOTS = ["modules", "packages", "apps"];
+var DEFAULT_ENTRY = ["apps/*/src/main.ts", "apps/*/src/app-layer*.ts"];
+var DEFAULT_BACKEND = ["modules/*/src/**", "packages/*/src/**", "apps/*/src/**"];
+var DEFAULT_PORT_IMPLEMENTATIONS = ["packages/adapters/src/**"];
 var globs2 = (defaults) => array(string2().min(1)).default([...defaults]);
 var EFFECT_LAYERS_CONFIG_SCHEMA = array(strictObject({
   ...LAYERS_CONFIG_SCHEMA.unwrap().element.shape,
@@ -8686,9 +9106,9 @@ var CONFIG_SCHEMA = strictObject({
     "**/*.gen.tsx"
   ]),
   scopes: strictObject({
-    entry: globs2(["apps/*/src/main.ts", "apps/*/src/app-layer*.ts"]),
-    backend: globs2(["modules/*/src/**", "packages/*/src/**", "apps/*/src/**"]),
-    portImplementations: globs2(["packages/adapters/src/**"]),
+    entry: array(string2().min(1)).default(() => DEFAULT_ENTRY),
+    backend: array(string2().min(1)).default(() => DEFAULT_BACKEND),
+    portImplementations: array(string2().min(1)).default(() => DEFAULT_PORT_IMPLEMENTATIONS),
     browser: globs2([])
   }).prefault({}),
   testGlobals: globs2(["globalThis", "global", "window", "lynx", "NativeModules"]),
@@ -8702,6 +9122,14 @@ var CONFIG_SCHEMA = strictObject({
   requiredImports: REQUIRED_IMPORTS_CONFIG_SCHEMA,
   silentDrop: strictObject({ strict: globs2([]) }).optional(),
   sensitiveLog: strictObject({ client: globs2([]), clientKeys: array(string2().min(1)).default([]) }).optional(),
+  sqlRowType: strictObject({}).optional(),
+  numericDuration: strictObject({}).optional(),
+  handRetry: strictObject({}).optional(),
+  sleepLoop: strictObject({}).optional(),
+  listenerSet: strictObject({}).optional(),
+  joseCall: strictObject({}).optional(),
+  nodeFsCall: strictObject({}).optional(),
+  nodeCryptoCall: strictObject({}).optional(),
   ...INTERNAL_LINT_CONFIG,
   minFiles: number2().int().min(1).optional(),
   tsconfigs: globs2(["tsconfig.json"]),
@@ -8709,15 +9137,15 @@ var CONFIG_SCHEMA = strictObject({
 });
 
 // packs/effect-ts/checks/src/install.ts
-import { existsSync as existsSync9, globSync, readFileSync as readFileSync10, realpathSync } from "fs";
-import { dirname as dirname3, join as join10, matchesGlob } from "path";
+import { existsSync as existsSync11, globSync, readFileSync as readFileSync13, realpathSync } from "fs";
+import { dirname as dirname3, join as join13, matchesGlob } from "path";
 
 // packs/effect-ts/checks/src/tsconfig.ts
-import { existsSync as existsSync8, readFileSync as readFileSync9, statSync } from "fs";
+import { existsSync as existsSync10, readFileSync as readFileSync12, statSync as statSync2 } from "fs";
 import { createRequire } from "module";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join9, posix as posix2, resolve as resolve2 } from "path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join12, posix as posix3, resolve as resolve2 } from "path";
 var field = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
-var isFile = (path) => existsSync8(path) && statSync(path).isFile();
+var isFile = (path) => existsSync10(path) && statSync2(path).isFile();
 function parseJsonc(text) {
   let pos = 0;
   const len = text.length;
@@ -8915,21 +9343,28 @@ function parseJsonc(text) {
     throw new Error(`Unexpected trailing content at position ${pos} in JSONC`);
   return result;
 }
-function resolveExtends(dir, spec, fromFile) {
-  const within = (base) => [base, `${base}.json`, join9(base, "tsconfig.json")].find(isFile);
-  if (spec.startsWith(".") || isAbsolute2(spec))
-    return within(resolve2(dir, spec));
+function holdsPackage(dir, spec) {
   const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
-  let holds = false;
   for (let current = resolve2(dir);; current = dirname2(current)) {
-    const found = within(join9(current, "node_modules", spec));
+    if (isFile(join12(current, "node_modules", name, "package.json")))
+      return true;
+    if (dirname2(current) === current)
+      return false;
+  }
+}
+var isPath = (spec) => spec.startsWith(".") || isAbsolute2(spec);
+function resolveExtends(dir, spec, fromFile) {
+  const within = (base) => [base, `${base}.json`, join12(base, "tsconfig.json")].find(isFile);
+  if (isPath(spec))
+    return within(resolve2(dir, spec));
+  for (let current = resolve2(dir);; current = dirname2(current)) {
+    const found = within(join12(current, "node_modules", spec));
     if (found !== undefined)
       return found;
-    holds ||= isFile(join9(current, "node_modules", name, "package.json"));
     if (dirname2(current) === current)
       break;
   }
-  if (fromFile !== undefined && holds) {
+  if (fromFile !== undefined && holdsPackage(dir, spec)) {
     const req = createRequire(fromFile);
     const candidates = spec.endsWith(".json") ? [spec] : [spec, `${spec}.json`, `${spec}/tsconfig.json`];
     for (const candidate of candidates) {
@@ -9006,10 +9441,10 @@ var CONFIG_DIR = "${configDir}";
 function rebaseGlob(pattern, fromDir, toDir) {
   if (isAbsolute2(pattern) || pattern.startsWith(CONFIG_DIR))
     return pattern;
-  const rel = posix2.relative(toPosix(toDir), toPosix(fromDir));
+  const rel = posix3.relative(toPosix(toDir), toPosix(fromDir));
   if (rel === "" || rel === ".")
     return pattern;
-  const joined = posix2.normalize(posix2.join(rel, toPosix(pattern)));
+  const joined = posix3.normalize(posix3.join(rel, toPosix(pattern)));
   return joined === "." ? "" : joined;
 }
 function mapOverrideGlobs(plugins, rewrite) {
@@ -9068,7 +9503,7 @@ function resolveLeafOverrides(plugins, leafDir) {
       if (typeof glob !== "string" || isAbsolute2(glob))
         return [glob];
       const own = glob.startsWith(CONFIG_DIR) ? glob.slice(CONFIG_DIR.length).replace(/^\/+/, "") : glob;
-      const segments = posix2.normalize(toPosix(own)).split("/");
+      const segments = posix3.normalize(toPosix(own)).split("/");
       const climbs = segments.findIndex((segment) => segment !== "..");
       if (climbs === 0)
         return [own];
@@ -9077,6 +9512,13 @@ function resolveLeafOverrides(plugins, leafDir) {
       return below(segments.slice(climbs), parents.slice(-climbs));
     }))
   ]);
+}
+var writtenAt = (root, { spec, from }) => `"extends": "${spec}" of ${posix3.relative(resolve2(root), from)}`;
+var brokenExtends = (root, unresolved) => unresolved.filter((one) => !one.uninstalled).map((one) => `${writtenAt(root, one)} resolves to nothing, so what it sets is not read: fix the path`);
+function warnUninstalled(check, root, unresolved) {
+  const said = unresolved.filter((one) => one.uninstalled).map((one) => `warning: pack-effect-ts ${check}: ${writtenAt(root, one)} was not judged, no node_modules above it holds that package: install the dependencies first`);
+  for (const line of new Set(said))
+    console.error(line);
 }
 function readChain(path, options) {
   const chain = readLinks(path, options);
@@ -9088,9 +9530,9 @@ function readLinks(path, options, seen = new Set) {
     if (options?.strictExtends === true) {
       throw new Error(`Circular tsconfig extends detected at ${full}`);
     }
-    return { specs: [], plugins: undefined, compilerOptions: {} };
+    return { specs: [], plugins: undefined, compilerOptions: {}, unresolved: [] };
   }
-  const parsed = parseJsonc(readFileSync9(full, "utf8"));
+  const parsed = parseJsonc(readFileSync12(full, "utf8"));
   const raw = field(parsed, "extends");
   const rawSpecs = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
   const specs = [];
@@ -9106,6 +9548,8 @@ function readLinks(path, options, seen = new Set) {
   let plugins;
   const compilerOptions = {};
   const all = [...specs];
+  const unresolved = [];
+  const owned = !full.split(/[\\/]/).includes("node_modules");
   const nextSeen = new Set([...seen, full]);
   const bundled = options?.packBase === undefined ? [] : Array.isArray(options.packBase) ? options.packBase : [options.packBase];
   for (const spec of specs) {
@@ -9119,25 +9563,30 @@ function readLinks(path, options, seen = new Set) {
       if (options?.strictExtends === true) {
         throw new Error(`Unable to resolve tsconfig extends "${spec}" from ${full}`);
       }
+      if (owned) {
+        const uninstalled = !isPath(spec) && !holdsPackage(dirname2(full), spec);
+        unresolved.push({ spec, from: full, uninstalled });
+      }
       continue;
     }
     const base = readLinks(target, options, nextSeen);
     all.push(...base.specs);
+    unresolved.push(...base.unresolved);
     Object.assign(compilerOptions, base.compilerOptions);
     plugins = mergePlugins(plugins, rebasePluginOverrides(base.plugins, dirname2(target), dirname2(full)));
   }
   Object.assign(compilerOptions, isRecord4(ownOptions) ? ownOptions : {});
-  return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions };
+  return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions, unresolved };
 }
 
 // packs/effect-ts/checks/src/install.ts
 var record2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
 function read(root, path) {
-  const text = readFileSync10(join10(root, path), "utf8");
+  const text = readFileSync13(join13(root, path), "utf8");
   return { path, text, json: record2(parseJsonc(text)) };
 }
 function manifests(root) {
-  if (!existsSync9(join10(root, "package.json")))
+  if (!existsSync11(join13(root, "package.json")))
     return [];
   const top = read(root, "package.json");
   const declared = top.json["workspaces"];
@@ -9159,10 +9608,10 @@ function membersOf(root, globs) {
   return [...members].sort((a, b) => a < b ? -1 : 1).map((path) => read(root, path));
 }
 function pnpmMembers(root) {
-  const path = join10(root, "pnpm-workspace.yaml");
-  if (!existsSync9(path))
+  const path = join13(root, "pnpm-workspace.yaml");
+  if (!existsSync11(path))
     return [];
-  const globs = record2(Bun.YAML.parse(readFileSync10(path, "utf8")))["packages"];
+  const globs = record2(Bun.YAML.parse(readFileSync13(path, "utf8")))["packages"];
   return Array.isArray(globs) ? membersOf(root, globs) : [];
 }
 var PATCH = /effect-tsgo\s+patch\b([^&;|]*)/;
@@ -9189,8 +9638,8 @@ var turnsOn = (args, flag) => new RegExp(`(?<!\\S)--${flag}(?![\\w-])(?![= ]fals
 var turnsOff = (args, flag) => new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
 function installed(from, name) {
   for (let dir = from;; dir = dirname3(dir)) {
-    const folder = join10(dir, "node_modules", name);
-    if (existsSync9(join10(folder, "package.json"))) {
+    const folder = join13(dir, "node_modules", name);
+    if (existsSync11(join13(folder, "package.json"))) {
       const { version } = read(folder, "package.json").json;
       return { dir: realpathSync(folder), version: typeof version === "string" ? version : "" };
     }
@@ -9204,8 +9653,8 @@ function lintScopes(cwd) {
 }
 
 // packs/effect-ts/checks/src/source.ts
-import { existsSync as existsSync10, readdirSync as readdirSync5, readFileSync as readFileSync12, statSync as statSync2 } from "fs";
-import { join as join11, relative as relative4, sep as sep4 } from "path";
+import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync15, statSync as statSync3 } from "fs";
+import { join as join14, relative as relative4, sep as sep4 } from "path";
 
 // node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/index.js
 import { createRequire as createRequire3 } from "module";
@@ -9213,7 +9662,7 @@ import { createRequire as createRequire3 } from "module";
 // node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/bindings.js
 import { createRequire as createRequire2 } from "module";
 var require2 = createRequire2(import.meta.url);
-var { readFileSync: readFileSync11 } = require2("fs");
+var { readFileSync: readFileSync14 } = require2("fs");
 var nativeBinding = null;
 var __napiLoadedBindingTarget = "native";
 var loadErrors = [];
@@ -9233,7 +9682,7 @@ var isMusl = () => {
 var isFileMusl = (f) => f.includes("libc.musl-") || f.includes("ld-musl-");
 var isMuslFromFilesystem = () => {
   try {
-    return readFileSync11("/usr/bin/ldd", "utf-8").includes("musl");
+    return readFileSync14("/usr/bin/ldd", "utf-8").includes("musl");
   } catch {
     return null;
   }
@@ -10210,27 +10659,50 @@ function isRawTransferEnabled(options) {
 
 // packs/effect-ts/checks/src/source.ts
 var isNode = (value) => typeof value === "object" && value !== null && "type" in value && typeof value.type === "string" && "start" in value && typeof value.start === "number";
-function* walk(root) {
-  yield root;
-  for (const value of Object.values(root)) {
+var childNodes = (node) => {
+  const out = [];
+  for (const value of Object.values(node)) {
     if (Array.isArray(value)) {
       for (const item of value)
         if (isNode(item))
-          yield* walk(item);
+          out.push(item);
     } else if (isNode(value))
-      yield* walk(value);
+      out.push(value);
+  }
+  return out;
+};
+function gather(node, out) {
+  out.push(node);
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) {
+      for (const item of value)
+        if (isNode(item))
+          gather(item, out);
+    } else if (isNode(value))
+      gather(value, out);
   }
 }
-function* walkWithAncestors(root, ancestors = []) {
-  yield { node: root, ancestors };
-  const below = [...ancestors, root];
-  for (const value of Object.values(root)) {
-    if (Array.isArray(value)) {
-      for (const item of value)
-        if (isNode(item))
-          yield* walkWithAncestors(item, below);
-    } else if (isNode(value))
-      yield* walkWithAncestors(value, below);
+var listed = new WeakMap;
+function walk(root) {
+  const known = listed.get(root);
+  if (known !== undefined)
+    return known;
+  const out = [];
+  gather(root, out);
+  if (root.type === "Program")
+    listed.set(root, out);
+  return out;
+}
+function* walkWithAncestors(root) {
+  const stack = [{ node: root, ancestors: [] }];
+  for (let next = stack.pop();next !== undefined; next = stack.pop()) {
+    yield next;
+    const below = childNodes(next.node);
+    if (below.length === 0)
+      continue;
+    const ancestors = [...next.ancestors, next.node];
+    for (const node of below.toReversed())
+      stack.push({ node, ancestors });
   }
 }
 var child = (node, key) => {
@@ -10247,8 +10719,32 @@ var name = (node) => {
   const value = Reflect.get(node, "name");
   return typeof value === "string" ? value : undefined;
 };
-var lineOf = (text, offset) => text.slice(0, offset).split(`
-`).length;
+var lineStarts = new Map;
+function startsOf(text) {
+  const known = lineStarts.get(text);
+  if (known !== undefined)
+    return known;
+  const starts = [0];
+  for (let at = text.indexOf(`
+`);at !== -1; at = text.indexOf(`
+`, at + 1))
+    starts.push(at + 1);
+  lineStarts.set(text, starts);
+  return starts;
+}
+var lineOf = (text, offset) => {
+  const starts = startsOf(text);
+  let low = 1;
+  let high = starts.length;
+  while (low < high) {
+    const middle = low + high >> 1;
+    if ((starts[middle] ?? 0) <= offset)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  return low;
+};
 var calleeName = (node) => {
   if (node?.type !== "CallExpression")
     return;
@@ -10261,10 +10757,10 @@ var calleeName = (node) => {
 };
 var marked = (file, node, marker) => {
   const line = lineOf(file.text, node.start);
-  return file.text.split(`
-`).slice(Math.max(0, line - 4), line).some((text) => text.includes(marker));
+  const starts = startsOf(file.text);
+  return file.text.slice(starts[Math.max(0, line - 4)], starts[line]).includes(marker);
 };
-var inScope = (path, globs) => globs.some((glob) => new Bun.Glob(glob).match(path));
+var inScope = (path, globs) => globs.some((glob) => globOf(glob).match(path));
 var TEST_GLOBS = [
   "**/test/**",
   "**/tests/**",
@@ -10278,7 +10774,7 @@ var TEST_GLOBS = [
   "**/*.stack.tsx"
 ];
 var NEVER_ENTERED = { ".git": true, node_modules: true };
-var isCargoOutput = (parent, name) => name === "target" && (existsSync10(join11(parent, "Cargo.toml")) || existsSync10(join11(parent, name, "CACHEDIR.TAG")));
+var isCargoOutput = (parent, name) => name === "target" && (existsSync12(join14(parent, "Cargo.toml")) || existsSync12(join14(parent, name, "CACHEDIR.TAG")));
 function unlessGone(read, fallback, also = []) {
   try {
     return read();
@@ -10292,7 +10788,7 @@ function listEntries(dir) {
   return unlessGone(() => readdirSync5(dir, { withFileTypes: true }), []).flatMap((entry) => {
     if (!entry.isSymbolicLink())
       return [{ name: entry.name, isDirectory: entry.isDirectory() }];
-    const target = statSync2(join11(dir, entry.name), { throwIfNoEntry: false });
+    const target = statSync3(join14(dir, entry.name), { throwIfNoEntry: false });
     return target === undefined ? [] : [{ name: entry.name, isDirectory: target.isDirectory() }];
   }).sort((a, b) => a.name < b.name ? -1 : 1);
 }
@@ -10300,7 +10796,7 @@ var relativePath = (root, full) => relative4(root, full).split(sep4).join("/");
 var isTypeScript = (path) => /\.tsx?$/.test(path);
 function collect(root, dir, exclude, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
-    const full = join11(dir, name);
+    const full = join14(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (NEVER_ENTERED[name] !== true && !isCargoOutput(dir, name) && !inScope(`${path}/`, exclude))
@@ -10311,7 +10807,7 @@ function collect(root, dir, exclude, out) {
 }
 function sourcePaths(root, dir, exclude) {
   const out = new Set;
-  collect(root, join11(root, dir), exclude, out);
+  collect(root, join14(root, dir), exclude, out);
   return [...out].filter((path) => !path.endsWith(".d.ts"));
 }
 function parseSource(path, text) {
@@ -10325,14 +10821,14 @@ function parseSource(path, text) {
   return { path, text, program, comments: parsed.comments.map(({ value, start }) => ({ text: value, start: start + 2 })) };
 }
 function readSource(root, path) {
-  const text = unlessGone(() => readFileSync12(join11(root, path), "utf8"), undefined);
+  const text = unlessGone(() => readFileSync15(join14(root, path), "utf8"), undefined);
   return text === undefined ? undefined : parseSource(path, text);
 }
 function loadSources(root, roots, exclude) {
   const paths = new Set;
   for (const one of roots) {
-    const full = join11(root, one);
-    const found = statSync2(full, { throwIfNoEntry: false });
+    const full = join14(root, one);
+    const found = statSync3(full, { throwIfNoEntry: false });
     if (found === undefined)
       continue;
     if (found.isDirectory())
@@ -10356,7 +10852,7 @@ var MATCH_SKIP_DIRS = {
 function scanRootsForGlobs(root, roots, globs) {
   const dirs = new Set;
   for (const dir of roots) {
-    if (existsSync10(join11(root, dir)))
+    if (existsSync12(join14(root, dir)))
       dirs.add(dir);
   }
   for (const pattern of globs) {
@@ -10369,7 +10865,7 @@ function scanRootsForGlobs(root, roots, globs) {
     }
     if (prefix.length > 0) {
       const candidate = prefix.join("/");
-      if (existsSync10(join11(root, candidate)))
+      if (existsSync12(join14(root, candidate)))
         dirs.add(candidate);
     }
   }
@@ -10379,7 +10875,7 @@ function collectMatching(root, dir, includeGlobs, excludeGlobs, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
     if (MATCH_SKIP_DIRS[name] === true)
       continue;
-    const full = join11(dir, name);
+    const full = join14(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (!isCargoOutput(dir, name) && !inScope(`${path}/`, excludeGlobs))
@@ -10389,13 +10885,22 @@ function collectMatching(root, dir, includeGlobs, excludeGlobs, out) {
     }
   }
 }
+var beside = new WeakMap;
+function parsedBeside(sources) {
+  const known = beside.get(sources);
+  if (known !== undefined)
+    return known;
+  const cache = new Map(sources.map((file) => [file.path, file]));
+  beside.set(sources, cache);
+  return cache;
+}
 function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
   if (includeGlobs.length === 0)
     return [];
   const paths = new Set;
   for (const dir of scanRootsForGlobs(root, roots, includeGlobs)) {
-    const full = join11(root, dir);
-    if (statSync2(full).isFile()) {
+    const full = join14(root, dir);
+    if (statSync3(full).isFile()) {
       const rel = relativePath(root, full);
       if (isTypeScript(rel) && !rel.endsWith(".d.ts") && !inScope(rel, excludeGlobs) && inScope(rel, includeGlobs)) {
         paths.add(rel);
@@ -10414,9 +10919,9 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
 }
 
 // packs/effect-ts/checks/src/rules/imports.ts
-import { existsSync as existsSync11, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync3 } from "fs";
+import { existsSync as existsSync13, readdirSync as readdirSync6, readFileSync as readFileSync16, statSync as statSync4 } from "fs";
 import { builtinModules } from "module";
-import { join as join12, posix as posix3 } from "path";
+import { join as join15, posix as posix4 } from "path";
 var BUILTINS = new Set(builtinModules);
 var EXTENSIONS = [
   "",
@@ -10435,6 +10940,7 @@ var MANIFEST_SCHEMA = looseObject({
   name: string2().optional(),
   workspaces: union([array(string2()), looseObject({ packages: array(string2()).optional() })]).optional(),
   exports: unknown().optional(),
+  imports: unknown().optional(),
   main: string2().optional(),
   module: string2().optional()
 });
@@ -10459,8 +10965,13 @@ function importedNames(declaration) {
   });
   return names.length === 0 ? undefined : names;
 }
+var specified = new WeakMap;
 function specifiers(file) {
+  const known = specified.get(file);
+  if (known !== undefined)
+    return known;
   const out = [];
+  specified.set(file, out);
   for (const node of walk(file.program)) {
     if (node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") {
       const source = child(node, "source");
@@ -10508,25 +11019,100 @@ function specifiers(file) {
   return out;
 }
 function resolveTsPath(root, candidateBase) {
-  const base = posix3.normalize(candidateBase).replace(/^\/+/, "");
+  const base = posix4.normalize(candidateBase).replace(/^\/+/, "");
   if (base === "" || base === "." || base.startsWith(".."))
     return;
   const stem = base.replace(/\.(m|c)?jsx?$/, "");
   for (const candidate of [base, ...EXTENSIONS.map((ext) => `${stem}${ext}`)]) {
-    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync11(join12(root, candidate))) {
-      return candidate;
+    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync13(join15(root, candidate))) {
+      return posix4.normalize(candidate);
     }
   }
   return;
 }
-function resolveRelative(root, from, specifier) {
-  const base = posix3.normalize(posix3.join(posix3.dirname(from), specifier));
-  return resolveTsPath(root, base);
+function importConditions(node, typeOnly) {
+  if (typeof node === "string")
+    return [node];
+  if (Array.isArray(node))
+    return node.flatMap((item) => importConditions(item, typeOnly));
+  if (typeof node !== "object" || node === null)
+    return [];
+  for (const [condition, value] of Object.entries(node)) {
+    if (condition !== "bun" && condition !== "node" && condition !== "import" && condition !== "default" && !(typeOnly && condition === "types"))
+      continue;
+    const found = importConditions(value, typeOnly);
+    if (found.length > 0)
+      return found;
+  }
+  return [];
+}
+function importResolver(root) {
+  const scopes = new Map;
+  const scopeOf = (dir) => {
+    if (scopes.has(dir))
+      return scopes.get(dir);
+    let scope;
+    const at = dir === "." ? "" : dir;
+    if (existsSync13(join15(root, at, "package.json"))) {
+      const imports = workspaceManifest(root, at, [])?.imports;
+      scope = {
+        dir: at,
+        imports: typeof imports === "object" && imports !== null ? Object.entries(imports) : []
+      };
+    } else if (at !== "")
+      scope = scopeOf(posix4.dirname(dir));
+    scopes.set(dir, scope);
+    return scope;
+  };
+  const place = (path) => {
+    const file = resolveTsPath(root, path);
+    return { kind: "place", path: file ?? path.replace(/\/+$/, ""), file };
+  };
+  const within = (dir, target) => {
+    const inside = posix4.normalize(target);
+    return target.startsWith("./") && !inside.startsWith("..") ? posix4.join(dir, inside) : undefined;
+  };
+  const source = (file) => file !== undefined && !/\.d\.[cm]?ts$/.test(file);
+  return (from, specifier, typeOnly) => {
+    if (specifier.startsWith("."))
+      return place(posix4.join(posix4.dirname(from), specifier));
+    if (!specifier.startsWith("#"))
+      return { kind: "package", specifier };
+    const scope = scopeOf(posix4.dirname(from));
+    const targets = matchSubpath(scope?.imports ?? [], specifier, (node) => importConditions(node, typeOnly));
+    for (const target of targets) {
+      const path = within(scope?.dir ?? "", target);
+      if (path !== undefined) {
+        const chosen = place(path);
+        if (chosen.kind !== "place" || source(chosen.file) || !/^(?:dist|build|lib)\//.test(posix4.normalize(target)))
+          return chosen;
+        const every = matchSubpath(scope?.imports ?? [], specifier, (node) => {
+          const out = [];
+          collectExportTargets(node, typeOnly, out);
+          return out;
+        });
+        for (const other of every) {
+          const at = within(scope?.dir ?? "", other);
+          const file = at === undefined ? undefined : resolveTsPath(root, at);
+          if (source(file))
+            return { kind: "place", path: file, file };
+        }
+        return chosen;
+      }
+      if (!/^[./#]/.test(target))
+        return { kind: "package", specifier: target };
+    }
+    const manifest = scope === undefined ? "no package.json above it" : posix4.join(scope.dir, "package.json");
+    return {
+      kind: "nowhere",
+      why: `no "imports" entry leads there inside its package (${manifest})`
+    };
+  };
 }
 var isCodeTarget = (resolvedOnDisk, path) => {
   if (resolvedOnDisk !== undefined)
     return true;
-  const base = posix3.basename(path);
+  const base = posix4.basename(path);
   return CODE_EXTENSION.test(base) || !/\.[a-z0-9]+$/i.test(base);
 };
 var packageOf = (specifier) => {
@@ -10535,13 +11121,13 @@ var packageOf = (specifier) => {
 };
 var externalName = (specifier) => !specifier.startsWith("node:") && BUILTINS.has(packageOf(specifier)) ? `node:${specifier}` : specifier;
 function packageNameOf(root, path, cache) {
-  const dir = posix3.dirname(path);
+  const dir = posix4.dirname(path);
   if (cache.has(dir))
     return cache.get(dir);
-  const manifest = join12(root, dir, "package.json");
+  const manifest = join15(root, dir, "package.json");
   let found;
-  if (existsSync11(manifest)) {
-    const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync13(manifest, "utf8")));
+  if (existsSync13(manifest)) {
+    const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync16(manifest, "utf8")));
     found = parsed.success ? parsed.data.name : undefined;
   } else if (dir !== "." && dir !== "/") {
     found = packageNameOf(root, dir, cache);
@@ -10567,6 +11153,28 @@ function collectExportTargets(node, includeTypes, out) {
     }
   }
 }
+function matchSubpath(entries, subpath, targets) {
+  for (const [key, node] of entries)
+    if (key === subpath)
+      return targets(node);
+  let best;
+  for (const [pattern, node] of entries) {
+    const star = pattern.indexOf("*");
+    if (star === -1 || pattern.indexOf("*", star + 1) !== -1)
+      continue;
+    const prefix = pattern.slice(0, star);
+    const suffix = pattern.slice(star + 1);
+    if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= prefix.length + suffix.length && (best === undefined || prefix.length > best.prefix || prefix.length === best.prefix && pattern.length > best.key)) {
+      const captured = subpath.slice(prefix.length, subpath.length - suffix.length);
+      best = {
+        targets: targets(node).map((target) => target.replaceAll("*", captured)),
+        prefix: prefix.length,
+        key: pattern.length
+      };
+    }
+  }
+  return best?.targets ?? [];
+}
 function matchExportSubpath(exportsField, subpath, includeTypes) {
   if (typeof exportsField === "string") {
     return subpath === "." ? [exportsField] : [];
@@ -10589,47 +11197,48 @@ function matchExportSubpath(exportsField, subpath, includeTypes) {
     collectExportTargets(exportsField, includeTypes, out);
     return out;
   }
-  for (const [k, v] of entries) {
-    if (k === subpath) {
-      const out = [];
-      collectExportTargets(v, includeTypes, out);
-      return out;
-    }
-  }
-  let best;
-  for (const [pattern, targetNode] of entries) {
-    const star = pattern.indexOf("*");
-    if (star === -1 || pattern.indexOf("*", star + 1) !== -1)
-      continue;
-    const prefix = pattern.slice(0, star);
-    const suffix = pattern.slice(star + 1);
-    if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= prefix.length + suffix.length) {
-      const captured = subpath.slice(prefix.length, subpath.length - suffix.length);
-      const rawTargets = [];
-      collectExportTargets(targetNode, includeTypes, rawTargets);
-      const substituted = rawTargets.map((t) => t.replaceAll("*", captured));
-      if (best === undefined || prefix.length > best.prefixLen) {
-        best = { targets: substituted, prefixLen: prefix.length };
-      }
-    }
-  }
-  return best?.targets ?? [];
+  return matchSubpath(entries, subpath, (node) => {
+    const out = [];
+    collectExportTargets(node, includeTypes, out);
+    return out;
+  });
 }
-function discoverWorkspaceDirs(root) {
+function leftOut(dir, exclude) {
+  const parts = dir.split("/");
+  if (parts.some((part) => Object.hasOwn(DEFAULT_IGNORED_DIRS, part)))
+    return true;
+  if (/(?:^|\/)evals\/files(?:\/|$)/.test(dir))
+    return true;
+  return inScope(posix4.join(dir, "package.json"), exclude) || parts.some((_, at) => {
+    const folder = parts.slice(0, at + 1).join("/");
+    return inScope(folder, exclude) || inScope(`${folder}/`, exclude);
+  });
+}
+function workspaceManifest(root, dir, exclude) {
+  const file = posix4.join(dir, "package.json");
+  try {
+    const text = unlessGone(() => readFileSync16(join15(root, file), "utf8"), undefined, ["ENOTDIR"]);
+    if (text === undefined)
+      return;
+    const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(text));
+    return parsed.success ? parsed.data : undefined;
+  } catch (error) {
+    const why = `${file} cannot be read or parsed: ${error instanceof Error ? error.message : String(error)}`;
+    if (!leftOut(dir, exclude))
+      throw new Unavailable("MANIFEST_UNREADABLE", why);
+    console.error(`pack-effect-ts: leaves out a manifest: ${why}`);
+    return;
+  }
+}
+function discoverWorkspaceDirs(root, exclude) {
   const patterns = new Set(["packages/*", "modules/*", "plugins/*", "apps/*"]);
-  const rootPkgPath = join12(root, "package.json");
-  if (existsSync11(rootPkgPath)) {
-    try {
-      const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync13(rootPkgPath, "utf8")));
-      if (parsed.success && parsed.data.workspaces !== undefined) {
-        const ws = parsed.data.workspaces;
-        const list = Array.isArray(ws) ? ws : ws.packages ?? [];
-        for (const item of list) {
-          if (!item.startsWith("!"))
-            patterns.add(item);
-        }
-      }
-    } catch {}
+  const ws = workspaceManifest(root, "", exclude)?.workspaces;
+  if (ws !== undefined) {
+    const list = Array.isArray(ws) ? ws : ws.packages ?? [];
+    for (const item of list) {
+      if (!item.startsWith("!"))
+        patterns.add(item);
+    }
   }
   const dirs = new Set;
   for (const pattern of patterns) {
@@ -10637,19 +11246,19 @@ function discoverWorkspaceDirs(root) {
     const parts = clean.split("/");
     const walkDirs = (currentRel, index) => {
       if (index === parts.length) {
-        if (existsSync11(join12(root, currentRel, "package.json")))
+        if (existsSync13(join15(root, currentRel, "package.json")))
           dirs.add(currentRel);
         return;
       }
       const seg = parts[index];
       if (seg === undefined)
         return;
-      const fullCurrent = currentRel === "" ? root : join12(root, currentRel);
-      if (!existsSync11(fullCurrent))
+      const fullCurrent = currentRel === "" ? root : join15(root, currentRel);
+      if (!existsSync13(fullCurrent))
         return;
       if (!seg.includes("*")) {
         const nextRel = currentRel === "" ? seg : `${currentRel}/${seg}`;
-        if (existsSync11(join12(root, nextRel)) && statSync3(join12(root, nextRel)).isDirectory()) {
+        if (existsSync13(join15(root, nextRel)) && statSync4(join15(root, nextRel)).isDirectory()) {
           walkDirs(nextRel, index + 1);
         }
         return;
@@ -10658,8 +11267,8 @@ function discoverWorkspaceDirs(root) {
       for (const entry of readdirSync6(fullCurrent).sort()) {
         if (entry === "node_modules" || entry === ".git" || entry === "dist")
           continue;
-        const entryFull = join12(fullCurrent, entry);
-        if (!statSync3(entryFull).isDirectory())
+        const entryFull = join15(fullCurrent, entry);
+        if (!statSync4(entryFull).isDirectory())
           continue;
         if (glob.match(entry)) {
           const nextRel = currentRel === "" ? entry : `${currentRel}/${entry}`;
@@ -10671,22 +11280,19 @@ function discoverWorkspaceDirs(root) {
   }
   return [...dirs].sort();
 }
-function loadWorkspacePackages(root) {
+function loadWorkspacePackages(root, exclude) {
   const packages = new Map;
-  for (const dir of discoverWorkspaceDirs(root)) {
-    const manifestPath = join12(root, dir, "package.json");
-    try {
-      const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync13(manifestPath, "utf8")));
-      if (!parsed.success || parsed.data.name === undefined)
-        continue;
-      packages.set(parsed.data.name, {
-        name: parsed.data.name,
-        dir,
-        exports: parsed.data.exports,
-        main: parsed.data.main,
-        module: parsed.data.module
-      });
-    } catch {}
+  for (const dir of discoverWorkspaceDirs(root, exclude)) {
+    const manifest = workspaceManifest(root, dir, exclude);
+    if (manifest?.name === undefined)
+      continue;
+    packages.set(manifest.name, {
+      name: manifest.name,
+      dir,
+      exports: manifest.exports,
+      main: manifest.main,
+      module: manifest.module
+    });
   }
   return {
     resolve: (specifier, { includeTypes }) => {
@@ -10706,7 +11312,7 @@ function loadWorkspacePackages(root) {
       }
       const resolved = new Set;
       for (const target of rawTargets) {
-        const joined = posix3.normalize(posix3.join(pkg.dir, target));
+        const joined = posix4.normalize(posix4.join(pkg.dir, target));
         const hit = resolveTsPath(root, joined);
         if (hit !== undefined)
           resolved.add(hit);
@@ -10717,6 +11323,7 @@ function loadWorkspacePackages(root) {
 }
 
 // packs/effect-ts/checks/src/rules/rule.ts
+var everySource = (_config, _root, sources) => sources.length;
 var violation = (check, file, node, message) => ({
   check,
   path: file.path,
@@ -10725,15 +11332,15 @@ var violation = (check, file, node, message) => ({
 });
 
 // packs/effect-ts/checks/src/rules/workspace.ts
-import { existsSync as existsSync13, readFileSync as readFileSync15, realpathSync as realpathSync2 } from "fs";
-import { dirname as dirname4, join as join13 } from "path";
+import { existsSync as existsSync15, readFileSync as readFileSync18, realpathSync as realpathSync2 } from "fs";
+import { dirname as dirname4, join as join16 } from "path";
 
 // packs/effect-ts/checks/src/vite-lint.ts
-import { existsSync as existsSync12, readFileSync as readFileSync14, statSync as statSync4 } from "fs";
-import { posix as posix5 } from "path";
+import { existsSync as existsSync14, readFileSync as readFileSync17, statSync as statSync5 } from "fs";
+import { posix as posix6 } from "path";
 
 // packs/effect-ts/checks/src/repo-scripts.ts
-import { posix as posix4 } from "path";
+import { posix as posix5 } from "path";
 var WORKFLOWS = [".github/workflows/*.{yml,yaml}", ".github/actions/**/action.{yml,yaml}"];
 var SKIPPED = [
   "node_modules",
@@ -10747,7 +11354,7 @@ var SKIPPED = [
   "*.test"
 ].map((folder) => `**/${folder}/**`).concat("**/*.{test,spec}.*", "**/*.d.ts");
 function toolScripts(root, packages) {
-  const folders = packages.flatMap(({ path }) => ["scripts", "tools"].map((folder) => posix4.join(posix4.dirname(path), folder)));
+  const folders = packages.flatMap(({ path }) => ["scripts", "tools"].map((folder) => posix5.join(posix5.dirname(path), folder)));
   const globs = folders.map((folder) => `${folder}/**/*.{ts,mts,cts,tsx,js,mjs,cjs,jsx,sh,bash}`);
   return scanFiles(root, globs, SKIPPED);
 }
@@ -11061,17 +11668,17 @@ function commandsOf(jobs, dir) {
     if (words[0] === "cd") {
       const to = words[1];
       if (to !== undefined && !/[$~`]|^[-/]/.test(to))
-        at = posix5.join(at, to);
+        at = posix6.join(at, to);
       continue;
     }
-    const vp = words.findIndex((word) => posix5.basename(word) === "vp");
+    const vp = words.findIndex((word) => posix6.basename(word) === "vp");
     if (vp === -1) {
       const script = words.findIndex((word) => /^-[a-z]*c$/.test(word));
-      if (script > 0 && SHELL.test(posix5.basename(words[0] ?? "")))
+      if (script > 0 && SHELL.test(posix6.basename(words[0] ?? "")))
         found.push(...commandsOf(parseShell({ text: words[script + 1] ?? "", line: 1 }), at));
       continue;
     }
-    if (!words.slice(0, vp).every((word) => BEFORE_VP.test(word) || BEFORE_VP.test(posix5.basename(word))))
+    if (!words.slice(0, vp).every((word) => BEFORE_VP.test(word) || BEFORE_VP.test(posix6.basename(word))))
       continue;
     const args = words.slice(vp + 1);
     const tool = args.find((arg) => !arg.startsWith("-"));
@@ -11086,7 +11693,7 @@ function commandsOf(jobs, dir) {
       tool,
       typeAware: args.includes("--type-aware"),
       typeCheck: args.includes("--type-check"),
-      config: config === undefined ? undefined : posix5.join(at, config)
+      config: config === undefined ? undefined : posix6.join(at, config)
     });
   }
   return found;
@@ -11097,12 +11704,12 @@ function workflowRuns(value, dir) {
   const step = record2(value);
   const { run } = step;
   const own = step["working-directory"] ?? record2(record2(step["defaults"])["run"])["working-directory"];
-  const at = typeof own === "string" && !own.includes("$") ? posix5.join(".", own) : dir;
+  const at = typeof own === "string" && !own.includes("$") ? posix6.join(".", own) : dir;
   if (typeof run === "string")
     return [{ run, dir: at }];
   return Object.values(value).flatMap((item) => workflowRuns(item, at));
 }
-function toolCommands(path, text, dir) {
+function toolCommands(path, text, dir, unparsed) {
   if (/\.(?:sh|bash)$/.test(path))
     return commandsOf(parseShell({ text, line: 1 }), dir).map((one) => ({
       ...one,
@@ -11114,6 +11721,10 @@ function toolCommands(path, text, dir) {
   } catch (error) {
     if (!(error instanceof Unavailable))
       throw error;
+    if (/(?:^|\/)evals\/files\//.test(path))
+      console.error(`pack-effect-ts prepare-patch: leaves out an eval input: ${error.message}`);
+    else
+      unparsed(path, dir, error.message);
     return [];
   }
   return [...walk(file.program)].flatMap((node) => {
@@ -11135,12 +11746,12 @@ function toolCommands(path, text, dir) {
     return commandsOf(jobs, dir).map((one) => ({ ...one, line: lineOf(text, node.start) }));
   });
 }
-function lintsOf(root, all) {
+function lintsOf(root, all, unparsed) {
   const scripts = all.flatMap((manifest) => Object.entries(record2(manifest.json["scripts"])).flatMap(([script, command]) => {
     if (typeof command !== "string" || !command.includes("vp"))
       return [];
     const line = lineOf(manifest.text, Math.max(0, manifest.text.indexOf(`"${script}"`)));
-    return commandsOf(parseShell({ text: command, line: 1 }), posix5.dirname(manifest.path)).map((one) => ({
+    return commandsOf(parseShell({ text: command, line: 1 }), posix6.dirname(manifest.path)).map((one) => ({
       ...one,
       path: manifest.path,
       line,
@@ -11148,14 +11759,14 @@ function lintsOf(root, all) {
     }));
   }));
   const workflows = scanFiles(root, WORKFLOWS, []).flatMap((path) => {
-    const text = readFileSync14(posix5.join(root, path), "utf8");
+    const text = readFileSync17(posix6.join(root, path), "utf8");
     if (!/\bvp\b/.test(text))
       return [];
     let parsed;
     try {
       parsed = Bun.YAML.parse(text);
-    } catch {
-      return [];
+    } catch (error) {
+      throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
     }
     return workflowRuns(parsed, ".").flatMap(({ run, dir }) => commandsOf(parseShell({ text: run.replace(/\$\{\{[\s\S]*?\}\}/g, "EXPRESSION"), line: 1 }), dir).map((one) => ({
       ...one,
@@ -11165,11 +11776,11 @@ function lintsOf(root, all) {
     })));
   });
   const tools = toolScripts(root, all).flatMap((path) => {
-    const text = readFileSync14(posix5.join(root, path), "utf8");
+    const text = readFileSync17(posix6.join(root, path), "utf8");
     if (!/\bvp\b/.test(text))
       return [];
-    const dir = posix5.join(".", path.replace(/(?:^|\/)(?:scripts|tools)\/.*$/, ""));
-    return toolCommands(path, text, dir).map((one) => ({ ...one, path, by: path }));
+    const dir = posix6.join(".", path.replace(/(?:^|\/)(?:scripts|tools)\/.*$/, ""));
+    return toolCommands(path, text, dir, unparsed).map((one) => ({ ...one, path, by: path }));
   });
   return [...scripts, ...workflows, ...tools];
 }
@@ -11211,13 +11822,15 @@ function changed(file, held) {
 class Configs {
   root;
   files = new Map;
+  resolve;
   constructor(root) {
     this.root = root;
+    this.resolve = importResolver(root);
   }
   load(path) {
     if (!this.files.has(path)) {
-      const full = posix5.join(this.root, path);
-      this.files.set(path, existsSync12(full) && statSync4(full).isFile() ? parseSource(path, readFileSync14(full, "utf8")) : undefined);
+      const full = posix6.join(this.root, path);
+      this.files.set(path, existsSync14(full) && statSync5(full).isFile() ? parseSource(path, readFileSync17(full, "utf8")) : undefined);
     }
     return this.files.get(path);
   }
@@ -11261,9 +11874,10 @@ class Configs {
           return this.binding(file, imported, seen);
         if (imported === "preset" && from.includes("vite-preset"))
           return "preset";
-        if (!from.startsWith("."))
+        const to = this.resolve(file.path, from, false);
+        if (to.kind !== "place")
           return "unknown";
-        const base = posix5.join(posix5.dirname(file.path), from);
+        const base = to.path;
         const target = MODULE_ENDS.map((end) => `${base}${end}`).find((one) => this.load(one) !== undefined);
         const module = target === undefined ? undefined : this.load(target);
         return module === undefined ? "unknown" : this.binding(module, imported, seen);
@@ -11432,10 +12046,10 @@ function readConfig(configs, path) {
   };
 }
 function readJson(root, path) {
-  const full = posix5.join(root, path);
-  if (!existsSync12(full))
+  const full = posix6.join(root, path);
+  if (!existsSync14(full))
     return { path, line: 1, settings: "unknown" };
-  const json = record2(parseJsonc(readFileSync14(full, "utf8")));
+  const json = record2(parseJsonc(readFileSync17(full, "utf8")));
   if (json["extends"] !== undefined)
     return { path, line: 1, settings: "unknown" };
   const options = record2(json["options"]);
@@ -11451,8 +12065,8 @@ function readJson(root, path) {
   };
 }
 function governing(root, configs, dir) {
-  for (let at = dir;; at = posix5.dirname(at)) {
-    const file = VITE_CONFIGS.map((one) => posix5.join(at, one)).find((one) => existsSync12(posix5.join(root, one)));
+  for (let at = dir;; at = posix6.dirname(at)) {
+    const file = VITE_CONFIGS.map((one) => posix6.join(at, one)).find((one) => existsSync14(posix6.join(root, one)));
     const read = file === undefined ? undefined : readConfig(configs, file);
     if (read !== undefined && read.settings !== "none")
       return read;
@@ -11469,13 +12083,13 @@ function lacking(settings, command) {
 }
 var FIX = "Set `lint.options` to `{ typeAware: true, typeCheck: true }` in vite.config.ts, or spread definePreset() of pack-effect-ts/vite-preset.js, also where tsc reports the same diagnostics. A repository that means to lint without them writes --no-tsrs in its install's `effect-tsgo patch`";
 function blindLints(root, all, usesEffect) {
-  const effect = all.filter(usesEffect).map((manifest) => posix5.dirname(manifest.path));
+  const effect = all.filter(usesEffect).map((manifest) => posix6.dirname(manifest.path));
   if (effect.length === 0)
     return [];
   const declined = (manifest) => patchScripts(manifest).some(({ onInstall, runs }) => onInstall && runs.some((args) => turnsOff(args, "tsrs")));
   if (all[0] !== undefined && declined(all[0]))
     return [];
-  const without = new Set(all.filter(declined).map((manifest) => posix5.dirname(manifest.path)));
+  const without = new Set(all.filter(declined).map((manifest) => posix6.dirname(manifest.path)));
   const lintsEffect = (dir) => !without.has(dir) && effect.some((one) => dir === "." || one === "." || one === dir || one.startsWith(`${dir}/`) || dir.startsWith(`${one}/`));
   const configs = new Configs(root);
   const found = new Map;
@@ -11483,7 +12097,16 @@ function blindLints(root, all, usesEffect) {
     if (!found.has(path))
       found.set(path, { check: "prepare-patch", path, line, message: `${message}. ${FIX}` });
   };
-  for (const lint of lintsOf(root, all)) {
+  const unjudged = (path, dir, why) => {
+    if (lintsEffect(dir))
+      found.set(path, {
+        check: "prepare-patch",
+        path,
+        line: 0,
+        message: `${why}: whether its \`vp lint\` runs the Effect diagnostics is not judged`
+      });
+  };
+  for (const lint of lintsOf(root, all, unjudged)) {
     const read = lint.config === undefined ? governing(root, configs, lint.dir) : /\.jsonc?$/.test(lint.config) ? readJson(root, lint.config) : readConfig(configs, lint.config);
     if (!lintsEffect(lint.dir) || read?.settings === "unknown")
       continue;
@@ -11534,7 +12157,8 @@ var singleVersion = {
         }
       ];
     }));
-  }
+  },
+  examined: (_config, root) => manifests(root).length
 };
 var effectFamily = (name) => name === "effect" || name.startsWith("@effect/") && name !== "@effect/tsgo";
 var TOOLCHAIN = ["typescript", "@effect/tsgo", "vite-plus"];
@@ -11596,7 +12220,8 @@ var catalogGroups = {
             out.push({ check: "catalog-groups", path: manifest.path, line: lineOfKey(manifest.text, name), message: `${name} is "${spec}" but the root catalog has no ${name}: add it to the catalog in the root package.json` });
     }
     return out;
-  }
+  },
+  examined: (_config, root) => manifests(root).length
 };
 var HIDDEN_PATCH = new RegExp(`${PATCH.source}\\|\\|\\s*(?:true|exit\\s+0|:)(?![\\w-])`);
 var LINT_INTEGRATIONS = [
@@ -11608,7 +12233,7 @@ var linters = (cwd, packages) => lintScopes(cwd).flatMap((from) => packages.flat
   return found === undefined ? [] : [`${name}@${found.version}`];
 }));
 function unpatchedLinters(root, all) {
-  const folders = all.map((manifest) => ({ manifest, cwd: realpathSync2(join13(root, dirname4(manifest.path))) }));
+  const folders = all.map((manifest) => ({ manifest, cwd: realpathSync2(join16(root, dirname4(manifest.path))) }));
   const patches = folders.flatMap((folder) => patchScripts(folder.manifest).filter((patch) => patch.onInstall).map(({ script, runs }) => ({ ...folder, script, runs })));
   if (patches.length === 0)
     return [];
@@ -11705,8 +12330,8 @@ var patchTrustedDependencies = {
     summary: "`effect-tsgo patch`\uAC00 \uD30C\uC77C\uC744 \uBC14\uAFB8\uB294 \uC124\uCE58\uB41C \uD328\uD0A4\uC9C0\uAC00 \uB8E8\uD2B8 `trustedDependencies`\uC5D0 \uC5C6\uC74C"
   },
   run: (_sources, _config, root) => {
-    const bunfig = join13(root, "bunfig.toml");
-    if (existsSync13(bunfig) && record2(record2(Bun.TOML.parse(readFileSync15(bunfig, "utf8")))["install"])["globalStore"] === false)
+    const bunfig = join16(root, "bunfig.toml");
+    if (existsSync15(bunfig) && record2(record2(Bun.TOML.parse(readFileSync18(bunfig, "utf8")))["install"])["globalStore"] === false)
       return [];
     const all = manifests(root);
     const declared = all[0]?.json["trustedDependencies"];
@@ -11714,7 +12339,7 @@ var patchTrustedDependencies = {
     return all.flatMap((manifest) => patchScripts(manifest).flatMap(({ script, runs, onInstall }) => {
       if (!onInstall)
         return [];
-      const cwd = realpathSync2(join13(root, dirname4(manifest.path)));
+      const cwd = realpathSync2(join16(root, dirname4(manifest.path)));
       const missing = [...new Set(runs.flatMap((args) => patchedPackages(cwd, args)))].filter((name) => !trusted.has(name));
       if (missing.length === 0)
         return [];
@@ -11735,12 +12360,13 @@ var GATE_PLUGINS = `compilerOptions.plugins [{"name":"@effect/language-service",
 
 // packs/effect-ts/checks/src/rules/boundaries.ts
 var backendBody = (file, config) => inScope(file.path, config.scopes.backend) && !inScope(file.path, config.scopes.entry) && !inScope(file.path, config.scopes.browser);
+var backendBodies = (sources, config) => sources.filter((file) => backendBody(file, config));
 var AMBIENT_MARKER = "ambient-time:";
 var AMBIENT_MEMBERS = ["Date.now", "Bun.sleep", "performance.now"];
 var AMBIENT_GLOBALS = ["setTimeout", "setInterval"];
 var noAmbientTime = {
   info: { id: "no-ambient-time", rules: ["SCHED-1"], summary: "\uBC31\uC5D4\uB4DC \uCF54\uB4DC\uC758 Date.now\xB7new Date()\xB7setTimeout \uB4F1 \uC8FC\uBCC0 \uC2DC\uAC04 \uC0AC\uC6A9" },
-  run: (sources, config) => sources.filter((file) => backendBody(file, config)).flatMap((file) => [...walk(file.program)].flatMap((node) => {
+  run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walk(file.program)].flatMap((node) => {
     let what;
     if (node.type === "MemberExpression") {
       const member = `${name(child(node, "object")) ?? ""}.${name(child(node, "property")) ?? ""}`;
@@ -11757,32 +12383,36 @@ var noAmbientTime = {
     return what === undefined || marked(file, node, AMBIENT_MARKER) ? [] : [
       violation("no-ambient-time", file, node, `${what} is ambient time: use Clock/DateTime.now, Effect.sleep/Schedule and timeoutOrElse (or \`// ${AMBIENT_MARKER} <why>\`)`)
     ];
-  }))
+  })),
+  examined: (config, _root, sources) => backendBodies(sources, config).length
 };
 var noEffectPromise = {
   info: { id: "no-effect-promise", rules: ["ERR-10"], summary: "\uAC70\uC808\uC744 defect\uB85C \uB9CC\uB4DC\uB294 Effect.promise" },
-  run: (sources) => sources.flatMap((file) => [...walk(file.program)].filter((node) => node.type === "MemberExpression" && name(child(node, "object")) === "Effect" && name(child(node, "property")) === "promise").map((node) => violation("no-effect-promise", file, node, "Effect.promise makes a rejection a defect: Effect.tryPromise with a tagged error in catch")))
+  run: (sources) => sources.flatMap((file) => [...walk(file.program)].filter((node) => node.type === "MemberExpression" && name(child(node, "object")) === "Effect" && name(child(node, "property")) === "promise").map((node) => violation("no-effect-promise", file, node, "Effect.promise makes a rejection a defect: Effect.tryPromise with a tagged error in catch"))),
+  examined: everySource
 };
 var SYNC_FS = /^(access|appendFile|chmod|chown|close|copyFile|cp|fstat|lstat|mkdir|mkdtemp|open|opendir|read|readdir|readFile|readlink|realpath|rename|rm|rmdir|stat|symlink|truncate|unlink|utimes|write|writeFile)Sync$/;
+var syncFsJudged = (sources, config, root) => {
+  const effectFolders = everyManifest(root).filter((manifest) => usesEffect(manifest) || peersOnEffect(manifest)).map(({ path }) => path.slice(0, -"package.json".length));
+  const effectCode = (file) => effectFolders.some((folder) => file.path.startsWith(folder)) || specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
+  return sources.filter((file) => backendBody(file, config) && effectCode(file));
+};
 var noSyncFsOutsideTry = {
   info: { id: "no-sync-fs-outside-try", rules: ["ERR-10"], summary: "Effect.try \uBC16\uC758 \uB3D9\uAE30 node:fs \uD638\uCD9C (Effect\uB97C \uC4F0\uC9C0 \uC54A\uB294 \uD328\uD0A4\uC9C0\uB294 \uBCF4\uC9C0 \uC54A\uB294\uB2E4)" },
-  run: (sources, config, root) => {
-    const effectFolders = everyManifest(root).filter((manifest) => usesEffect(manifest) || peersOnEffect(manifest)).map(({ path }) => path.slice(0, -"package.json".length));
-    const effectCode = (file) => effectFolders.some((folder) => file.path.startsWith(folder)) || specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
-    return sources.filter((file) => backendBody(file, config) && effectCode(file)).flatMap((file) => [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
-      if (node.type !== "CallExpression")
-        return [];
-      const callee = child(node, "callee");
-      const called = callee?.type === "MemberExpression" ? name(child(callee, "property")) : name(callee);
-      if (called === undefined || !SYNC_FS.test(called))
-        return [];
-      if (ancestors.some((ancestor) => calleeName(ancestor) === "Effect.try"))
-        return [];
-      return [
-        violation("no-sync-fs-outside-try", file, node, `${called} throws synchronously: call it inside Effect.try({ try, catch }) (or use node:fs/promises in Effect.tryPromise)`)
-      ];
-    }));
-  }
+  run: (sources, config, root) => syncFsJudged(sources, config, root).flatMap((file) => [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
+    if (node.type !== "CallExpression")
+      return [];
+    const callee = child(node, "callee");
+    const called = callee?.type === "MemberExpression" ? name(child(callee, "property")) : name(callee);
+    if (called === undefined || !SYNC_FS.test(called))
+      return [];
+    if (ancestors.some((ancestor) => calleeName(ancestor) === "Effect.try"))
+      return [];
+    return [
+      violation("no-sync-fs-outside-try", file, node, `${called} throws synchronously: call it inside Effect.try({ try, catch }) (or use node:fs/promises in Effect.tryPromise)`)
+    ];
+  })),
+  examined: (config, root, sources) => syncFsJudged(sources, config, root).length
 };
 var isJson = (node) => name(node) === "JSON" || node?.type === "MemberExpression" && name(child(node, "property")) === "JSON";
 function parsesJson(node) {
@@ -11963,7 +12593,8 @@ var noJsonParse = {
         return [violation("no-json-parse", file, node, `${what} is untyped: ${fix}`)];
       });
     });
-  }
+  },
+  examined: everySource
 };
 var INLINE_UI_MARKER = "inline-ui:";
 var HTML_RESPONSE_HELPERS = ["c.html", "ctx.html", "context.html", "HttpServerResponse.html", "HttpServerResponse.htmlRaw"];
@@ -11992,7 +12623,7 @@ var helperName = (node) => {
 };
 var noInlineUi = {
   info: { id: "no-inline-ui", rules: ["architecture-review/api-no-inline-ui"], summary: "\uBC31\uC5D4\uB4DC \uCF54\uB4DC\uC758 text/html \uC751\uB2F5\uACFC HTML \uD654\uBA74 \uBB38\uC790\uC5F4" },
-  run: (sources, config) => sources.filter((file) => backendBody(file, config)).flatMap((file) => [...walk(file.program)].flatMap((node) => {
+  run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walk(file.program)].flatMap((node) => {
     let what;
     const helper = helperName(node);
     if (helper !== undefined && HTML_RESPONSE_HELPERS.includes(helper))
@@ -12007,7 +12638,8 @@ var noInlineUi = {
     return what === undefined || marked(file, node, INLINE_UI_MARKER) ? [] : [
       violation("no-inline-ui", file, node, `${what} renders a screen in backend code: screens live in the UI apps, the server sends data (or \`// ${INLINE_UI_MARKER} <why>\`)`)
     ];
-  }))
+  })),
+  examined: (config, _root, sources) => backendBodies(sources, config).length
 };
 var isFunction = (node) => node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
 var isEffectFn = (node) => node?.type === "CallExpression" && (calleeName(node) === "Effect.fn" || calleeName(child(node, "callee")) === "Effect.fn");
@@ -12046,9 +12678,82 @@ var portLiterals = (file) => [...walk(file.program)].flatMap((node) => {
   }
   return [];
 });
+var effectValue = (node) => {
+  if (node?.type !== "CallExpression")
+    return false;
+  const callee = child(node, "callee");
+  const piped = () => children(node, "arguments").some((argument) => effectValue(argument) || name(child(argument, "object")) === "Effect");
+  if (callee?.type !== "MemberExpression")
+    return name(callee) === "pipe" && piped();
+  const object = child(callee, "object");
+  const member = name(child(callee, "property")) ?? "";
+  if (name(object) === "Effect")
+    return !/^(?:run|is|fn)/.test(member);
+  return member === "pipe" && (effectValue(object) || piped());
+};
+var returnsEffect = (method) => {
+  const annotation = child(method, "returnType");
+  const type = annotation === undefined ? undefined : child(annotation, "typeAnnotation");
+  const typeName = type?.type === "TSTypeReference" ? child(type, "typeName") : undefined;
+  if (typeName !== undefined && (name(typeName) === "Effect" || name(child(typeName, "left")) === "Effect"))
+    return true;
+  const body = child(method, "body");
+  if (body === undefined)
+    return false;
+  if (body.type !== "BlockStatement")
+    return effectValue(body);
+  return [...walkWithAncestors(body)].some(({ node, ancestors }) => node.type === "ReturnStatement" && !ancestors.some(isFunction) && effectValue(child(node, "argument")));
+};
+var builtIntoPorts = (file) => {
+  const tags = portTags(file);
+  return new Set([...walk(file.program)].flatMap((node) => {
+    if (node.type !== "CallExpression")
+      return [];
+    const callee = child(node, "callee");
+    const [first, second] = children(node, "arguments");
+    const given = calleeName(node) === "Layer.succeed" ? second : callee?.type === "MemberExpression" && name(child(callee, "property")) === "of" && tags.has(name(child(callee, "object")) ?? "") ? first : undefined;
+    const built = given?.type === "NewExpression" ? name(child(given, "callee")) : undefined;
+    return built === undefined ? [] : [built];
+  }));
+};
+var portTags = (file) => new Set([...walk(file.program)].flatMap((node) => {
+  const ids = node.type === "ImportDeclaration" ? /^effect(?:\/|$)/.test(String(Reflect.get(child(node, "source") ?? {}, "value"))) ? [] : children(node, "specifiers").map((one) => child(one, "local")) : node.type === "VariableDeclarator" || node.type === "ClassDeclaration" ? [child(node, "id")] : [];
+  return ids.map((id) => name(id) ?? "").filter((id) => /^[A-Z]/.test(id));
+}));
+var classMethods = (file, bare) => {
+  const built = builtIntoPorts(file);
+  return [...walk(file.program)].flatMap((node) => {
+    if (node.type !== "ClassDeclaration" && node.type !== "ClassExpression")
+      return [];
+    const own = name(child(node, "id")) ?? "(class)";
+    const implemented = children(node, "implements").map((one) => {
+      const named = child(one, "expression");
+      return name(named?.type === "MemberExpression" ? child(named, "property") : named) ?? "";
+    });
+    const all = built.has(own) || implemented.some((type) => isShape(type));
+    if (!all && implemented.length === 0)
+      return [];
+    const body = child(node, "body");
+    return (body === undefined ? [] : children(body, "body")).flatMap((member) => {
+      const key = child(member, "key");
+      const hidden = Reflect.get(member, "accessibility") === "private" || Reflect.get(member, "accessibility") === "protected";
+      if (hidden || Reflect.get(member, "static") === true || key?.type === "PrivateIdentifier")
+        return [];
+      const value = child(member, "value");
+      const method = member.type === "MethodDefinition" && Reflect.get(member, "kind") === "method" && value?.type !== "TSEmptyBodyFunctionExpression" || member.type === "PropertyDefinition" && bare(value);
+      if (!method)
+        return [];
+      const shaped = isShape(annotatedShape(child(member, "typeAnnotation")));
+      if (!all && !shaped && (value === undefined || !returnsEffect(value)))
+        return [];
+      return [{ node: member, method: `${own}.${name(key) ?? "(computed)"}` }];
+    });
+  });
+};
+var portFiles = (sources, config) => sources.filter((file) => inScope(file.path, config.scopes.portImplementations));
 var effectFnPortMethods = {
   info: { id: "effect-fn-port-methods", rules: ["OBS-1"], summary: "Effect.fn\uC774 \uC544\uB2CC \uD3EC\uD2B8 \uAD6C\uD604 \uBA54\uC11C\uB4DC" },
-  run: (sources, config) => sources.filter((file) => inScope(file.path, config.scopes.portImplementations)).flatMap((file) => {
+  run: (sources, config) => portFiles(sources, config).flatMap((file) => {
     const locals = new Map([...walk(file.program)].flatMap((node) => {
       if (node.type !== "VariableDeclarator")
         return [];
@@ -12067,17 +12772,19 @@ var effectFnPortMethods = {
       const init = child(node, "init");
       return isFunction(init) && !isEffectFn(init) ? [violation("effect-fn-port-methods", file, node, `port method ${name(id) ?? "(pattern)"} is a bare function: Effect.fn("Impl.method")(function* (\u2026) { \u2026 })`)] : [];
     });
-    return [...fromLiterals, ...fromAnnotations];
-  })
+    const fromClasses = classMethods(file, bare).map(({ node, method }) => violation("effect-fn-port-methods", file, node, `port method ${method} of a class is a bare function: readonly ${method.slice(method.indexOf(".") + 1)} = Effect.fn("${method}")(function* (\u2026) { \u2026 })`));
+    return [...fromLiterals, ...fromAnnotations, ...fromClasses];
+  }),
+  examined: (config, _root, sources) => portFiles(sources, config).length
 };
 
 // packs/effect-ts/checks/src/rules/language-service.ts
-import { existsSync as existsSync15, readFileSync as readFileSync17, statSync as statSync6 } from "fs";
-import { dirname as dirname6, join as join15, posix as posix6, resolve as resolve4 } from "path";
+import { existsSync as existsSync17, readFileSync as readFileSync21, statSync as statSync8 } from "fs";
+import { dirname as dirname6, join as join19, posix as posix9, resolve as resolve4 } from "path";
 
 // packs/effect-ts/checks/src/effect-tsgo-rules.ts
-import { existsSync as existsSync14, readFileSync as readFileSync16, statSync as statSync5 } from "fs";
-import { dirname as dirname5, join as join14, resolve as resolve3 } from "path";
+import { existsSync as existsSync16, readFileSync as readFileSync19, statSync as statSync6 } from "fs";
+import { dirname as dirname5, join as join17, resolve as resolve3 } from "path";
 import { fileURLToPath } from "url";
 var VALID_EFFECT_SEVERITIES = {
   error: "error",
@@ -12088,7 +12795,7 @@ var VALID_EFFECT_SEVERITIES = {
 };
 var field2 = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
 var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var isFile2 = (filePath) => existsSync14(filePath) && statSync5(filePath).isFile();
+var isFile2 = (filePath) => existsSync16(filePath) && statSync6(filePath).isFile();
 function toEffectTsgoRuleName(diagnosticKey) {
   const kebab = diagnosticKey.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").toLowerCase();
   return `effecttsgo/${kebab}`;
@@ -12104,12 +12811,12 @@ function parseEffectSeverity(diagnosticKey, severity) {
 function resolveEffectTsgoSchemaPath(fromFile) {
   const files = [
     ...fromFile !== undefined ? [resolve3(fromFile)] : [],
-    join14(process.cwd(), "package.json"),
+    join17(process.cwd(), "package.json"),
     fileURLToPath(import.meta.url)
   ];
   for (const file of files) {
     const tsgo = installed(dirname5(file), "@effect/tsgo");
-    const schemaPath = tsgo === undefined ? undefined : join14(tsgo.dir, "schema.json");
+    const schemaPath = tsgo === undefined ? undefined : join17(tsgo.dir, "schema.json");
     if (schemaPath !== undefined && isFile2(schemaPath))
       return schemaPath;
   }
@@ -12117,7 +12824,7 @@ function resolveEffectTsgoSchemaPath(fromFile) {
 }
 function loadEffectTsgoSchemaDefaults(fromFile) {
   const schemaPath = resolveEffectTsgoSchemaPath(fromFile);
-  const parsed = parseJsonc(readFileSync16(schemaPath, "utf8"));
+  const parsed = parseJsonc(readFileSync19(schemaPath, "utf8"));
   const props = field2(field2(field2(parsed, "definitions"), "effectLanguageServicePluginDiagnosticSeverityDefinition"), "properties");
   if (!isRecord5(props) || Object.keys(props).length === 0) {
     throw new Error(`@effect/tsgo/schema.json at ${schemaPath} is missing diagnosticSeverity default definitions`);
@@ -12128,6 +12835,811 @@ function loadEffectTsgoSchemaDefaults(fromFile) {
   }
   return defaults;
 }
+
+// packs/effect-ts/checks/src/rules/typecheck.ts
+import { readFileSync as readFileSync20, statSync as statSync7 } from "fs";
+import { join as join18, posix as posix8 } from "path";
+
+// packs/effect-ts/checks/src/typecheck-commands.ts
+import { posix as posix7 } from "path";
+var UNKNOWN = "\x00";
+var NOTHING = { direct: [], parallel: [], checks: false, projects: [] };
+var TSC_PATH = /(?:^|\/)(?:\.bin\/tsc|typescript\/(?:bin|lib)\/tsc(?:\.js)?)$/;
+var NO_CHECK_FLAG = /^(?:-v|-h|--(?:version|help|all|init|showConfig|listFilesOnly))$/;
+var QUIET = {
+  echo: true,
+  printf: true,
+  grep: true,
+  egrep: true,
+  rg: true,
+  sed: true,
+  awk: true,
+  test: true,
+  "[": true,
+  "[[": true,
+  which: true,
+  type: true,
+  hash: true,
+  ls: true,
+  rm: true,
+  cp: true,
+  mv: true,
+  cat: true,
+  ln: true,
+  chmod: true,
+  mkdir: true,
+  touch: true,
+  for: true,
+  case: true,
+  select: true,
+  git: true,
+  trap: true,
+  find: true
+};
+var WRAPPERS = {
+  env: true,
+  sudo: true,
+  command: true,
+  exec: true,
+  nohup: true,
+  nice: true,
+  stdbuf: true,
+  setsid: true,
+  timeout: true,
+  "cross-env": true
+};
+var RUNNERS = { bunx: true, npx: true, pnpx: true };
+var PACKAGE_MANAGERS = { bun: true, npm: true, pnpm: true, yarn: true };
+var SHELLS = { sh: true, bash: true, zsh: true, dash: true };
+var VALUE_FLAGS = {
+  "-p": true,
+  "--package": true,
+  "--registry": true,
+  "--cwd": true,
+  "--dir": true,
+  "-C": true,
+  "--prefix": true,
+  "--filter": true,
+  "-F": true,
+  "--env-file": true,
+  "--preload": true,
+  "-r": true,
+  "--import": true,
+  "--require": true,
+  "-u": true,
+  "-n": true,
+  "-k": true,
+  "--conditions": true,
+  "--config": true
+};
+var XARGS_VALUE_FLAGS = {
+  "-P": true,
+  "-n": true,
+  "-I": true,
+  "-L": true,
+  "-d": true,
+  "-s": true,
+  "-a": true,
+  "-E": true,
+  "--max-procs": true,
+  "--max-args": true
+};
+var CONCURRENTLY_VALUE_FLAGS = {
+  "-n": true,
+  "--names": true,
+  "-c": true,
+  "--prefix-colors": true,
+  "-p": true,
+  "--prefix": true,
+  "-m": true,
+  "--max-processes": true,
+  "-s": true,
+  "--success": true
+};
+var ASSIGNMENT = /^([A-Za-z_]\w*)=([\s\S]*)$/;
+var VARIABLE = /^\$\{?([A-Za-z_]\w*)\}?$/;
+var programOf = (word) => word.slice(word.lastIndexOf("/") + 1);
+var UNREADABLE = /[$*?{}\0]/;
+var DIRECTORY_FLAGS = ["--cwd", "--dir", "-C", "--prefix"];
+var into = (cwd, to) => cwd === UNKNOWN || UNREADABLE.test(to) || to.startsWith("/") ? UNKNOWN : posix7.join(cwd, to);
+function projectNames(args) {
+  const build = args.some((arg) => arg === "-b" || arg === "--build");
+  const named = build ? args.filter((arg) => !arg.startsWith("-")) : args.flatMap((arg, at) => {
+    if (arg === "-p" || arg === "--project")
+      return [args[at + 1] ?? ""];
+    const [, joined] = /^(?:-p|--project)=(.+)$/.exec(arg) ?? [];
+    return joined === undefined ? [] : [joined];
+  });
+  if (build && named.length === 0)
+    return ["tsconfig.json"];
+  return named.filter((path) => path !== "" && !UNREADABLE.test(path));
+}
+var checksNothing2 = (args) => args.some((arg) => NO_CHECK_FLAG.test(arg));
+var starts = (words, args, line, cwd) => ({
+  ...NOTHING,
+  checks: true,
+  projects: projectNames(args).map((path) => ({ path, cwd, command: words.join(" "), line }))
+});
+function splitFlags(words, values = VALUE_FLAGS) {
+  let at = 0;
+  while (at < words.length) {
+    const word = words[at] ?? "";
+    if (word === "--")
+      return { flags: words.slice(0, at), rest: words.slice(at + 1) };
+    if (!word.startsWith("-") || word === "-")
+      break;
+    at += values[word] === true ? 2 : 1;
+  }
+  return { flags: words.slice(0, at), rest: words.slice(at) };
+}
+var flagValues = (flags, names) => flags.flatMap((flag, at) => {
+  const long = names.find((name) => flag.startsWith(`${name}=`));
+  if (long !== undefined)
+    return [flag.slice(long.length + 1)];
+  const next = flags[at + 1];
+  return names.includes(flag) && next !== undefined ? [next] : [];
+});
+var merge2 = (scans) => ({
+  direct: scans.flatMap((scan) => scan.direct),
+  parallel: scans.flatMap((scan) => scan.parallel),
+  checks: scans.some((scan) => scan.checks),
+  projects: scans.flatMap((scan) => scan.projects)
+});
+
+class TypecheckCommands {
+  packages;
+  checking = new Set;
+  constructor(packages) {
+    this.packages = packages;
+    for (let before = -1;before !== this.checking.size; ) {
+      before = this.checking.size;
+      for (const owner of packages)
+        for (const [script, command] of Object.entries(owner.scripts))
+          if (this.script(command, 0, owner).checks)
+            this.checking.add(`${owner.path}#${script}`);
+    }
+  }
+  get scriptNames() {
+    return new Set([...this.checking].map((entry) => entry.slice(entry.indexOf("#") + 1)));
+  }
+  script(text, line, owner) {
+    return this.source({ text, line }, { variables: new Map, functions: new Set, owner, cwd: "." });
+  }
+  words(words, line) {
+    return this.command(words, line, {
+      variables: new Map,
+      functions: new Set,
+      owner: undefined,
+      cwd: "."
+    });
+  }
+  source(source, shell) {
+    return this.jobs(parseShell(source), shell, false);
+  }
+  jobs(jobs, shell, loop) {
+    const scans = [];
+    let running = 0;
+    for (const [index, job] of jobs.entries()) {
+      const line = lineOf2(job);
+      if (isWait(job))
+        running = 0;
+      const scan = merge2(job.steps.map((step) => this.step(step, shell, loop)));
+      const next = jobs[index + 1];
+      const waited = next !== undefined && isWait(next);
+      const fans = scan.checks && (job.background && loop && !waited || running > 0);
+      if (scan.checks && job.background)
+        running += 1;
+      scans.push(fans ? { ...scan, parallel: [...scan.parallel, line] } : scan);
+    }
+    return merge2(scans);
+  }
+  step(step, shell, loop) {
+    if (step.kind === "simple")
+      return merge2([
+        ...step.substitutions.map((source) => this.source(source, shell)),
+        this.command(step.words, step.line, shell)
+      ]);
+    if (step.defines === undefined)
+      return this.apart(shell, () => this.jobs(step.body, shell, loop || step.loop));
+    const scan = this.apart(shell, () => this.jobs(step.body, shell, false));
+    if (scan.checks)
+      shell.functions.add(step.defines);
+    return { ...scan, checks: false };
+  }
+  apart(shell, read) {
+    const { cwd } = shell;
+    const scan = read();
+    shell.cwd = cwd;
+    return scan;
+  }
+  command(all, line, shell) {
+    const first = all.findIndex((word) => !ASSIGNMENT.test(word));
+    if (first === -1 || all[0] === "export" || all[0] === "readonly" || all[0] === "local" || all[0] === "declare") {
+      for (const word of all) {
+        const [, name, value] = ASSIGNMENT.exec(word) ?? [];
+        if (name !== undefined && value !== undefined)
+          shell.variables.set(name, value);
+      }
+      return NOTHING;
+    }
+    const [head = "", ...args] = all.slice(first);
+    const variable = shell.variables.get(VARIABLE.exec(head)?.[1] ?? "");
+    if (variable !== undefined) {
+      const words = variable.split(/\s+/).filter((word) => word !== "");
+      return VARIABLE.test(words[0] ?? "") ? NOTHING : this.command([...words, ...args], line, shell);
+    }
+    if (shell.functions.has(head))
+      return { ...NOTHING, checks: true };
+    if (head === "cd") {
+      shell.cwd = into(shell.cwd, args.find((arg) => !arg.startsWith("-")) ?? "$HOME");
+      return NOTHING;
+    }
+    const program = programOf(head);
+    if (program === "tsc" || TSC_PATH.test(head))
+      return checksNothing2(args) ? NOTHING : { ...starts([head, ...args], args, line, shell.cwd), direct: [line] };
+    if (/^@effect\/tsgo(?:@.*)?$/.test(head) || program === "effect-tsgo") {
+      const [tool = "", ...given] = splitFlags(args).rest;
+      return /^(?:tsc|tsrs)(?:@.*)?$|^diagnostics$/.test(tool) && !checksNothing2(given) ? starts([head, ...args], given, line, shell.cwd) : NOTHING;
+    }
+    if (program === "tsgo")
+      return checksNothing2(args) ? NOTHING : starts([head, ...args], args, line, shell.cwd);
+    if (QUIET[program] === true)
+      return NOTHING;
+    if (RUNNERS[program] === true)
+      return this.command(splitFlags(args).rest, line, shell);
+    if (PACKAGE_MANAGERS[program] === true)
+      return this.packageManager(program, args, line, shell);
+    if (WRAPPERS[program] === true) {
+      const { flags, rest } = splitFlags(args, program === "command" ? {} : VALUE_FLAGS);
+      if (program === "command" && flags.some((flag) => /^-p*[vV]/.test(flag)))
+        return NOTHING;
+      return this.command(program === "timeout" ? rest.slice(1) : rest, line, shell);
+    }
+    if (program === "node")
+      return this.command(splitFlags(args).rest, line, shell);
+    if (SHELLS[program] === true) {
+      const at = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
+      return at === -1 ? NOTHING : this.apart(shell, () => this.source({ text: args[at + 1] ?? "", line }, shell));
+    }
+    if (program === "eval")
+      return this.source({ text: args.join(" "), line }, shell);
+    if (program === "xargs") {
+      const { flags, rest } = splitFlags(args, XARGS_VALUE_FLAGS);
+      const processes = flagValues(flags, ["-P", "--max-procs"])[0] ?? flags.map((flag) => /^-P(.+)$/.exec(flag)?.[1]).find((value) => value !== undefined) ?? "1";
+      return several(this.command(rest, line, shell), processes !== "1", line);
+    }
+    if (program === "parallel")
+      return several(this.command(splitFlags(args, { "-j": true, "--jobs": true }).rest, line, shell), true, line);
+    if (program === "concurrently") {
+      const scans = splitFlags(args, CONCURRENTLY_VALUE_FLAGS).rest.map((text) => this.source({ text, line }, shell));
+      return several(merge2(scans), scans.filter((scan) => scan.checks).length > 1, line);
+    }
+    const nested = args.findIndex((arg, at) => (arg === "tsc" || TSC_PATH.test(arg)) && args[at + 1]?.startsWith("-") === true || arg === "effect-tsgo" || RUNNERS[arg] === true || SHELLS[arg] === true && /^-[a-z]*c$/.test(args[at + 1] ?? ""));
+    return nested === -1 ? NOTHING : this.command(args.slice(nested), line, shell);
+  }
+  packageManager(manager, args, line, shell) {
+    const before = splitFlags(args);
+    const [verb = "", ...others] = before.rest;
+    const started = (flags, words) => this.apart(shell, () => {
+      const [to] = flagValues(flags, DIRECTORY_FLAGS);
+      if (to !== undefined)
+        shell.cwd = into(shell.cwd, to);
+      if (flags.some((flag) => /^(?:--filter|-F|--workspaces)(?:=|$)/.test(flag)))
+        shell.cwd = UNKNOWN;
+      return this.command(words, line, shell);
+    });
+    if (verb === "x" || verb === "exec" || verb === "dlx") {
+      const inner = splitFlags(others);
+      return started([...before.flags, ...inner.flags], inner.rest);
+    }
+    const runs = verb === "run" || verb === "run-script";
+    const after = runs ? splitFlags(others) : { flags: [], rest: before.rest };
+    const flags = [...before.flags, ...after.flags];
+    const [script = "", ...rest] = after.rest;
+    const filters = flagValues(flags, ["--filter", "-F"]);
+    const everywhere = flags.includes("--workspaces");
+    const parallel = flags.includes("--parallel");
+    const across = everywhere || filters.length > 0;
+    if (manager === "bun" && !runs && !across && !parallel && /^(?:build|test)$/.test(script))
+      return NOTHING;
+    const names = parallel ? after.rest.filter((word) => !word.startsWith("-")) : [script];
+    const elsewhere = flags.some((flag) => /^(?:--cwd|--dir|-C|--prefix)(?:=|$)/.test(flag));
+    const among = this.packages.filter((one) => {
+      if (everywhere)
+        return one !== this.packages[0];
+      if (filters.length > 0)
+        return filters.some((filter) => selects(filter, one));
+      return elsewhere || shell.owner === undefined || one === shell.owner;
+    });
+    const named = (one) => Object.keys(one.scripts).filter((name) => names.some((pattern) => new Bun.Glob(pattern).match(name)));
+    const checking = (one) => named(one).filter((name) => this.checking.has(`${one.path}#${name}`));
+    const [root] = this.packages;
+    const here = !across && !elsewhere && shell.owner === undefined && root !== undefined && named(root).length ? [root] : among;
+    if ((script === "tsc" || TSC_PATH.test(script)) && !here.some((one) => Object.hasOwn(one.scripts, script)))
+      return started(flags, [script, ...rest]);
+    const counts = here.map((one) => checking(one).length);
+    const atOnce = across ? counts.reduce((sum, count) => sum + count, 0) : Math.max(0, ...counts);
+    const fans = (across || parallel) && !flags.includes("--sequential") && atOnce > 1;
+    return several({ ...NOTHING, checks: among.some((one) => checking(one).length > 0) }, fans, line);
+  }
+}
+var several = (scan, fans, line) => scan.checks && fans ? { ...scan, parallel: [...scan.parallel, line] } : scan;
+function selects(filter, one) {
+  if (!filter.startsWith("./"))
+    return one.name !== undefined && (filter === "*" || new Bun.Glob(filter).match(one.name));
+  return new Bun.Glob(filter.slice(2).replace(/\/$/, "")).match(one.path.slice(0, -"/package.json".length));
+}
+var isWait = (job) => job.steps.some((step) => step.kind === "simple" && step.words[0] === "wait");
+function lineOf2(job) {
+  const step = job.steps[0];
+  if (step === undefined)
+    return 0;
+  if (step.kind === "simple")
+    return step.line;
+  const inner = step.body[0];
+  return inner === undefined ? 0 : lineOf2(inner);
+}
+
+// packs/effect-ts/checks/src/typecheck-scripts.ts
+var SPAWNS = {
+  spawn: "async",
+  execFile: "async",
+  exec: "async",
+  execa: "async",
+  fork: "async",
+  execaCommand: "async",
+  spawnSync: "sync",
+  execFileSync: "sync",
+  execSync: "sync",
+  execaSync: "sync",
+  execaCommandSync: "sync"
+};
+var SHELL_TEXT = {
+  exec: true,
+  execSync: true,
+  execaCommand: true,
+  execaCommandSync: true
+};
+var REPEATS = { map: true, flatMap: true, forEach: true };
+var FUNCTIONS2 = {
+  ArrowFunctionExpression: true,
+  FunctionExpression: true,
+  FunctionDeclaration: true
+};
+var LOOPS = {
+  ForStatement: true,
+  ForOfStatement: true,
+  ForInStatement: true,
+  WhileStatement: true,
+  DoWhileStatement: true
+};
+var TRANSPARENT = {
+  AwaitExpression: true,
+  TSAsExpression: true,
+  TSSatisfiesExpression: true,
+  TSNonNullExpression: true,
+  TSTypeAssertion: true
+};
+var FLAG = /^--?[A-Za-z][\w-]*(?:=\S*)?$/;
+var calledName = (call) => {
+  const callee = child(call, "callee");
+  return name(callee?.type === "MemberExpression" ? child(callee, "property") : callee);
+};
+
+class ToolScript {
+  file;
+  shell;
+  named = new Map;
+  commands = new Map;
+  direct = [];
+  projects = [];
+  checking = new Map;
+  constructor(file, shell) {
+    this.file = file;
+    this.shell = shell;
+    for (const node of walk(file.program)) {
+      const id = name(child(node, "id"));
+      const value = node.type === "VariableDeclarator" ? child(node, "init") : node.type === "FunctionDeclaration" ? child(node, "body") : undefined;
+      if (id !== undefined && value !== undefined && !this.named.has(id))
+        this.named.set(id, value);
+    }
+    this.collect();
+  }
+  scan() {
+    return {
+      direct: this.direct,
+      parallel: this.parallel(),
+      checks: this.reaches(this.file.program),
+      projects: this.projects
+    };
+  }
+  value(node, depth = 0) {
+    if (node === undefined || depth > 8)
+      return node;
+    if (TRANSPARENT[node.type] === true)
+      return this.value(child(node, node.type === "AwaitExpression" ? "argument" : "expression"), depth + 1);
+    const init = node.type === "Identifier" ? this.named.get(name(node) ?? "") : undefined;
+    return init === undefined ? node : this.value(init, depth + 1);
+  }
+  text(expression, depth = 0) {
+    const node = this.value(expression);
+    if (node === undefined || depth > 8)
+      return UNKNOWN;
+    if (node.type === "Literal") {
+      const literal = Reflect.get(node, "value");
+      return typeof literal === "string" ? literal : UNKNOWN;
+    }
+    if (node.type === "TemplateLiteral") {
+      const parts = children(node, "expressions");
+      return children(node, "quasis").map((quasi, at) => {
+        const cooked = Reflect.get(Object(Reflect.get(quasi, "value")), "cooked");
+        const part = parts[at];
+        return (typeof cooked === "string" ? cooked : UNKNOWN) + (part === undefined ? "" : this.text(part, depth + 1));
+      }).join("");
+    }
+    const last = node.type === "CallExpression" ? children(node, "arguments").at(-1) : undefined;
+    const called = calledName(node) ?? "";
+    if (last !== undefined && /^(?:join|resolve|which)$/.test(called))
+      return called === "which" ? this.text(last, depth + 1) : `${UNKNOWN}/${this.text(last, depth + 1)}`;
+    return UNKNOWN;
+  }
+  words(array, depth = 0) {
+    const words = [];
+    let written = false;
+    for (const element of children(array, "elements")) {
+      const spread = element.type === "SpreadElement" ? this.value(child(element, "argument")) : undefined;
+      if (spread?.type === "ArrayExpression" && depth < 4) {
+        const inner = this.words(spread, depth + 1);
+        words.push(...inner.words);
+        written ||= inner.written || this.isCommand(inner.words);
+      } else
+        words.push(element.type === "SpreadElement" ? UNKNOWN : this.text(element));
+    }
+    return { words, written };
+  }
+  isCommand(words) {
+    return words.some((word) => FLAG.test(word)) && this.shell.words(words, 1).direct.length > 0;
+  }
+  record(node, scan, started, async, written) {
+    if (!scan.checks)
+      return;
+    this.commands.set(node, { node, checks: true, started, async });
+    const line = lineOf(this.file.text, node.start);
+    this.projects.push(...scan.projects.map((project) => ({ ...project, line })));
+    if (scan.direct.length > 0 && !written)
+      this.direct.push(line);
+  }
+  collect() {
+    const taken = new Set;
+    for (const node of walk(this.file.program)) {
+      if (node.type === "TaggedTemplateExpression") {
+        const tag = child(node, "tag");
+        const quasi = child(node, "quasi");
+        if (quasi !== undefined && (name(tag) === "$" || name(tag === undefined ? undefined : child(tag, "property")) === "$"))
+          this.record(node, this.shell.script(this.text(quasi), 1), true, true, false);
+      } else if (node.type === "CallExpression") {
+        const called = calledName(node) ?? "";
+        const spawn = SPAWNS[called];
+        const [first, second] = children(node, "arguments");
+        const head = this.value(first);
+        if (first === undefined || head === undefined)
+          continue;
+        if (SHELL_TEXT[called] === true && head.type !== "ArrayExpression") {
+          this.record(node, this.shell.script(this.text(first), 1), true, spawn === "async", false);
+          continue;
+        }
+        const cmd = head.type === "ObjectExpression" ? children(head, "properties").find((property) => name(child(property, "key")) === "cmd") : undefined;
+        const list = cmd === undefined ? head : this.value(child(cmd, "value"));
+        const rest = this.value(second);
+        let words;
+        let written = false;
+        if (list?.type === "ArrayExpression") {
+          ({ words, written } = this.words(list));
+          written ||= list !== first && cmd === undefined && this.isCommand(words);
+          taken.add(list);
+        } else if (rest?.type === "ArrayExpression") {
+          const args = this.words(rest);
+          words = [this.text(first), ...args.words];
+          written = args.written;
+          taken.add(rest);
+        } else
+          words = children(node, "arguments").map((argument) => this.text(argument));
+        if (spawn === undefined && !words.some((word) => FLAG.test(word))) {
+          if (list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression")
+            continue;
+          const scan = this.shell.words(words, 1);
+          if (scan.direct.length === 0)
+            this.record(node, scan, true, false, false);
+          continue;
+        }
+        const [program = ""] = words;
+        if (spawn === undefined && list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression" && !/(?:^|\/)(?:tsc|tsgo|effect-tsgo|bunx|npx)$/.test(program))
+          continue;
+        this.record(node, this.shell.words(words, 1), true, spawn === "async", written);
+        if (written && list !== undefined)
+          taken.delete(list);
+      } else if (node.type === "ArrayExpression" && !taken.has(node)) {
+        const { words, written } = this.words(node);
+        if (this.isCommand(words) || words.length > 1 && this.shell.words(words, 1).checks && this.shell.words(words, 1).direct.length === 0)
+          this.record(node, this.shell.words(words, 1), false, false, written);
+      }
+    }
+  }
+  reaches(node, data = true) {
+    const stack = [node];
+    for (let current = stack.pop();current !== undefined; current = stack.pop()) {
+      const command = this.commands.get(current);
+      if (command !== undefined && (data || command.started))
+        return true;
+      if (current.type === "Identifier" && this.startsCheck(name(current) ?? ""))
+        return true;
+      for (const [key, value] of Object.entries(current)) {
+        if ((key === "property" || key === "key") && Reflect.get(current, "computed") !== true)
+          continue;
+        for (const item of Array.isArray(value) ? value : [value])
+          if (isNode(item))
+            stack.push(item);
+      }
+    }
+    return false;
+  }
+  startsCheck(id) {
+    const known = this.checking.get(id);
+    if (known !== undefined)
+      return known;
+    const body = this.named.get(id);
+    this.checking.set(id, false);
+    const isFunction = body !== undefined && (body.type === "BlockStatement" || [...walk(body)].some((node) => FUNCTIONS2[node.type] === true));
+    const starts = isFunction && this.reaches(body, false);
+    this.checking.set(id, starts);
+    return starts;
+  }
+  copies(node) {
+    const items = this.value(node);
+    if (items === undefined)
+      return 0;
+    if (items.type === "ConditionalExpression")
+      return Math.max(this.copies(child(items, "consequent")), this.copies(child(items, "alternate")));
+    if (items.type === "LogicalExpression")
+      return Math.max(Reflect.get(items, "operator") === "&&" ? 0 : this.copies(child(items, "left")), this.copies(child(items, "right")));
+    if (items.type === "ArrayExpression")
+      return children(items, "elements").reduce((sum, element) => sum + (element.type === "SpreadElement" ? this.copies(child(element, "argument")) : this.reaches(element) ? 1 : 0), 0);
+    const callee = items.type === "CallExpression" ? child(items, "callee") : undefined;
+    if (callee?.type === "MemberExpression" && calledName(items) === "filter")
+      return this.copies(child(callee, "object"));
+    const base = callee?.type === "MemberExpression" && REPEATS[calledName(items) ?? ""] === true ? this.value(child(callee, "object")) : undefined;
+    if (base?.type === "ArrayExpression" && !children(items, "arguments").some((argument) => this.reaches(argument)))
+      return this.copies(base);
+    return this.reaches(items) ? 2 : 0;
+  }
+  fans(call) {
+    const callee = child(call, "callee");
+    if (callee?.type !== "MemberExpression")
+      return false;
+    const object = name(child(callee, "object"));
+    const method = calledName(call) ?? "";
+    const args = children(call, "arguments");
+    if (object === "Promise" && /^(?:all|allSettled|any|race)$/.test(method))
+      return this.copies(args[0]) > 1;
+    const options = this.value(args.at(-1));
+    const concurrency = options?.type === "ObjectExpression" ? children(options, "properties").find((property) => name(child(property, "key")) === "concurrency") : undefined;
+    if (concurrency === undefined || Reflect.get(Object(child(concurrency, "value")), "value") === 1)
+      return false;
+    if (method === "all")
+      return this.copies(args[0]) > 1;
+    return args.some((argument) => argument !== args.at(-1) && this.reaches(argument));
+  }
+  parallel() {
+    const lines = [];
+    const reported = new Set;
+    for (const { node, ancestors } of walkWithAncestors(this.file.program)) {
+      if (node.type !== "CallExpression" && node.type !== "TaggedTemplateExpression")
+        continue;
+      if (ancestors.some((ancestor) => reported.has(ancestor)))
+        continue;
+      if (node.type === "CallExpression" && this.fans(node)) {
+        const items = this.value(children(node, "arguments")[0]);
+        if (items !== undefined && [...walk(items)].some((one) => reported.has(one)))
+          continue;
+      } else if (this.commands.get(node)?.async !== true || !unwaitedLoop(node, ancestors))
+        continue;
+      reported.add(node);
+      lines.push(lineOf(this.file.text, node.start));
+    }
+    return lines;
+  }
+}
+function unwaitedLoop(node, ancestors) {
+  let inner = node;
+  for (const ancestor of ancestors.toReversed()) {
+    if (LOOPS[ancestor.type] === true && child(ancestor, "body") === inner)
+      return ![...walk(inner)].some((one) => one.type === "AwaitExpression");
+    if (FUNCTIONS2[inner.type] === true)
+      return ancestor.type === "CallExpression" && REPEATS[calledName(ancestor) ?? ""] === true;
+    inner = ancestor;
+  }
+  return false;
+}
+var scanToolScript = (file, shell) => new ToolScript(file, shell).scan();
+
+// packs/effect-ts/checks/src/rules/typecheck.ts
+var DIRECT = "no-direct-tsc";
+var PARALLEL = "no-parallel-typecheck";
+function workflowRuns2(value, inherited = ".") {
+  if (typeof value !== "object" || value === null)
+    return [];
+  const set = record2(record2(record2(value)["defaults"])["run"])["working-directory"];
+  const fallback = typeof set === "string" ? set : inherited;
+  const steps = Reflect.get(value, "steps");
+  const own = (Array.isArray(steps) ? steps : []).flatMap((step) => {
+    const { run, shell, "working-directory": directory } = record2(step);
+    return typeof run === "string" && (typeof shell !== "string" || /^(?:ba|z|da)?sh\b/.test(shell)) ? [{ run, directory: typeof directory === "string" ? directory : fallback }] : [];
+  });
+  return [
+    ...own,
+    ...Object.entries(value).flatMap(([key, item]) => key === "steps" ? [] : workflowRuns2(item, fallback))
+  ];
+}
+function workflowScan(path, text, commands) {
+  let parsed;
+  try {
+    parsed = Bun.YAML.parse(text);
+  } catch (error) {
+    throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
+  }
+  const lines = text.split(`
+`);
+  const at = (run, line) => {
+    const wanted = (run.split(`
+`)[line - 1] ?? "").trim();
+    return lines.findIndex((one) => !one.trimStart().startsWith("#") && one.includes(wanted)) + 1;
+  };
+  const scans = workflowRuns2(parsed).map(({ run, directory }) => {
+    const scan = commands.script(run.replace(/\$\{\{[\s\S]*?\}\}/g, (expression) => `EXPRESSION${`
+`.repeat(expression.split(`
+`).length - 1)}`), 1);
+    return {
+      direct: scan.direct.map((line) => at(run, line)),
+      parallel: scan.parallel.map((line) => at(run, line)),
+      projects: scan.projects.map((project) => ({
+        ...project,
+        cwd: project.cwd === UNKNOWN ? UNKNOWN : posix8.join(directory, project.cwd),
+        line: at(run, project.line)
+      }))
+    };
+  });
+  return {
+    direct: scans.flatMap((scan) => scan.direct),
+    parallel: scans.flatMap((scan) => scan.parallel),
+    checks: false,
+    projects: scans.flatMap((scan) => scan.projects)
+  };
+}
+function scanRepo(root, check) {
+  const files = manifests(root);
+  const packages = files.map(({ path, json }) => ({
+    path,
+    name: typeof json["name"] === "string" ? json["name"] : undefined,
+    scripts: Object.fromEntries(Object.entries(record2(json["scripts"])).filter((entry) => typeof entry[1] === "string"))
+  }));
+  const commands = new TypecheckCommands(packages);
+  const scripts = files.flatMap(({ path, text }, index) => {
+    const owner = packages[index];
+    return Object.entries(owner?.scripts ?? {}).map(([script, command]) => {
+      const line = lineOfKey(text, script);
+      const { direct, parallel, checks, projects } = commands.script(command, line, owner);
+      return {
+        path,
+        script,
+        from: [posix8.dirname(path)],
+        scan: {
+          direct: direct.map(() => line),
+          parallel: parallel.map(() => line),
+          checks,
+          projects: projects.map((project) => ({ ...project, line }))
+        }
+      };
+    });
+  });
+  const scripted = [...commands.scriptNames].flatMap((name) => [name, name.split(":")[0] ?? name]);
+  const names = ["tsc", "tsgo", "--parallel", ...scripted];
+  const folders = packages.map((one) => posix8.dirname(one.path)).sort((a, b) => b.length - a.length);
+  const tools = toolScripts(root, packages).flatMap((path) => {
+    const text = readFileSync20(join18(root, path), "utf8");
+    if (!names.some((name) => text.includes(name)))
+      return [];
+    const from = [folders.find((folder) => path.startsWith(`${folder}/`)) ?? ".", "."];
+    if (/\.(?:sh|bash)$/.test(path))
+      return [{ path, from, scan: commands.script(text, 1) }];
+    let file;
+    try {
+      file = parseSource(path, text);
+    } catch (error) {
+      if (!(error instanceof Unavailable))
+        throw error;
+      if (/(?:^|\/)evals\/files\//.test(path)) {
+        console.error(`pack-effect-ts ${check}: leaves out an eval input: ${error.message}`);
+        return [];
+      }
+      const scan = { direct: [], parallel: [], checks: false, projects: [] };
+      return [{ path, from, scan, unparsed: error.message }];
+    }
+    return [{ path, from, scan: scanToolScript(file, commands) }];
+  });
+  const workflows = scanFiles(root, WORKFLOWS, []).map((path) => ({
+    path,
+    from: ["."],
+    scan: workflowScan(path, readFileSync20(join18(root, path), "utf8"), commands)
+  }));
+  return [...scripts, ...tools, ...workflows];
+}
+function projectFile(root, target) {
+  const found = statSync7(join18(root, target), { throwIfNoEntry: false });
+  if (found === undefined || target.startsWith(".."))
+    return;
+  if (!found.isDirectory())
+    return target;
+  const inside = posix8.join(target, "tsconfig.json");
+  return statSync7(join18(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
+}
+function namedProjects(root, exclude) {
+  const named = new Map;
+  for (const { path, script, scan, from } of scanRepo(root, DIRECT))
+    for (const project of scan.projects) {
+      if (project.cwd === UNKNOWN || project.path.startsWith("/"))
+        continue;
+      for (const folder of from) {
+        const file = projectFile(root, posix8.join(folder, project.cwd, project.path));
+        if (file === undefined)
+          continue;
+        if (!named.has(file) && !inScope(file, exclude)) {
+          const where = script === undefined ? `${path}:${project.line}` : `${path} script ${script}`;
+          named.set(file, `${where} (\`${project.command}\`)`);
+        }
+        break;
+      }
+    }
+  return named;
+}
+var examined = (_config, root) => {
+  const all = manifests(root);
+  return all.length + toolScripts(root, all).length + scanFiles(root, WORKFLOWS, []).length;
+};
+var report = (check, lines, message) => (_sources, _config, root) => scanRepo(root, check).flatMap(({ path, script, scan, unparsed }) => {
+  if (unparsed !== undefined)
+    return [
+      {
+        check,
+        path,
+        line: 0,
+        message: `${unparsed}: the type checks it starts are not judged`
+      }
+    ];
+  return lines(scan).map((line) => ({
+    check,
+    path,
+    line,
+    message: `${script === undefined ? "" : `script ${script} `}${message}`
+  }));
+});
+var noDirectTsc = {
+  info: {
+    id: DIRECT,
+    rules: ["enforcement/no-direct-tsc"],
+    summary: "package.json scripts\xB7`scripts/`\xB7`tools/`\xB7CI workflow\uC5D0\uC11C `effect-tsgo tsc` \uB300\uC2E0 `tsc`\uB97C \uC9C1\uC811 \uC2E4\uD589"
+  },
+  run: report(DIRECT, (scan) => scan.direct, "calls tsc itself: call `effect-tsgo tsc` with the same arguments, the fast compiler with the Effect diagnostics whether or not `prepare` patched node_modules"),
+  examined
+};
+var noParallelTypecheck = {
+  info: {
+    id: PARALLEL,
+    rules: ["enforcement/no-parallel-typecheck"],
+    summary: "\uD0C0\uC785 \uAC80\uC0AC \uD504\uB85C\uC138\uC2A4(`tsc`\xB7`tsgo`)\uB97C \uC5EC\uB7EC \uAC1C \uB3D9\uC2DC\uC5D0 \uB744\uC6B0\uB294 \uB798\uD37C"
+  },
+  run: report(PARALLEL, (scan) => scan.parallel, "starts several type checks at once: make one `effect-tsgo tsc --noEmit -p <tsconfig>` call over a tsconfig that includes every package"),
+  examined
+};
 
 // packs/effect-ts/checks/src/rules/language-service.ts
 var CHECK = "language-service-gate";
@@ -12140,7 +13652,7 @@ var ROOT_TSCONFIG = "tsconfig.json";
 var at = (path, message) => ({ check: CHECK, path, line: 0, message });
 function ownKeys(root, path) {
   try {
-    return record2(parseJsonc(readFileSync17(join15(root, path), "utf8")));
+    return record2(parseJsonc(readFileSync21(join19(root, path), "utf8")));
   } catch {
     return {};
   }
@@ -12153,8 +13665,8 @@ function solutionProjects(root, path) {
     const to = record2(reference)["path"];
     if (typeof to !== "string")
       return [];
-    const target = posix6.join(posix6.dirname(path), to);
-    return [existsSync15(join15(root, target)) && statSync6(join15(root, target)).isDirectory() ? posix6.join(target, ROOT_TSCONFIG) : target];
+    const target = posix9.join(posix9.dirname(path), to);
+    return [existsSync17(join19(root, target)) && statSync8(join19(root, target)).isDirectory() ? posix9.join(target, ROOT_TSCONFIG) : target];
   });
 }
 function toolConfigsOnly(root, path) {
@@ -12162,16 +13674,50 @@ function toolConfigsOnly(root, path) {
   const inputs = [...Array.isArray(files) ? files : [], ...Array.isArray(include) ? include : []];
   return inputs.length > 0 && inputs.every((input) => typeof input === "string" && /\.config\.[cm]?[jt]sx?$/.test(input));
 }
+function ungatedIn(root) {
+  const all = manifests(root);
+  const members = all.slice(1).sort((a, b) => b.path.length - a.path.length);
+  const rootUsesEffect = all[0] !== undefined && usesEffect(all[0]);
+  return (path) => {
+    if (toolConfigsOnly(root, path))
+      return true;
+    const owner = members.find((member) => path.startsWith(`${posix9.dirname(member.path)}/`));
+    return owner !== undefined && !rootUsesEffect && !usesEffect(owner);
+  };
+}
+function withReferences(config, root, named, ungated, origins) {
+  const paths = new Set;
+  for (const path of named) {
+    const projects = solutionProjects(root, path);
+    if (projects === undefined)
+      paths.add(path);
+    else
+      for (const project of projects) {
+        if (inScope(project, config.exclude) || ungated(project))
+          continue;
+        const origin = origins.get(path);
+        if (origin !== undefined && !origins.has(project))
+          origins.set(project, origin);
+        named.add(project);
+      }
+  }
+  return paths;
+}
+function commandedProjects(config, root, ungated = ungatedIn(root)) {
+  const commands = new Map([...namedProjects(root, config.exclude)].filter(([path]) => !ungated(path)));
+  const paths = withReferences(config, root, new Set(commands.keys()), ungated, commands);
+  return new Map([...paths].flatMap((path) => commands.has(path) ? [[path, commands.get(path) ?? ""]] : []));
+}
 function targets(config, root) {
   const named = new Set;
   const missing = [];
-  const exists = (path) => existsSync15(join15(root, path));
+  const exists = (path) => existsSync17(join19(root, path));
   for (const pattern of config.tsconfigs) {
     if (/[*?[{]/.test(pattern))
       for (const path of [...new Bun.Glob(pattern).scanSync({ cwd: root })].sort())
-        named.add(path);
+        named.add(posix9.normalize(path));
     else if (exists(pattern))
-      named.add(pattern);
+      named.add(posix9.normalize(pattern));
     else
       missing.push(at(pattern, "the configured tsconfig does not exist"));
   }
@@ -12179,8 +13725,8 @@ function targets(config, root) {
   if (configured && named.size === 0 && missing.length === 0)
     missing.push(at(DECLARATION_FILE, `config.tsconfigs (${config.tsconfigs.join(", ")}) matches no file`));
   const nearest = (dir) => {
-    for (let folder = dir;folder !== "."; folder = posix6.dirname(folder)) {
-      const path = posix6.join(folder, ROOT_TSCONFIG);
+    for (let folder = dir;folder !== "."; folder = posix9.dirname(folder)) {
+      const path = posix9.join(folder, ROOT_TSCONFIG);
       if (exists(path) && !inScope(path, config.exclude))
         return path;
     }
@@ -12190,38 +13736,35 @@ function targets(config, root) {
   for (const manifest of all) {
     if (!usesEffect(manifest))
       continue;
-    const dir = posix6.dirname(manifest.path);
+    const dir = posix9.dirname(manifest.path);
     const found = nearest(dir);
     if (found !== undefined)
       named.add(found);
     else if (!configured)
-      missing.push(at(manifest.path, `the package depends on Effect but neither ${posix6.join(dir, ROOT_TSCONFIG)} nor a ${ROOT_TSCONFIG} above it exists: the Effect diagnostics never reach tsc`));
+      missing.push(at(manifest.path, `the package depends on Effect but neither ${posix9.join(dir, ROOT_TSCONFIG)} nor a ${ROOT_TSCONFIG} above it exists: the Effect diagnostics never reach tsc`));
   }
-  const members = all.slice(1).sort((a, b) => b.path.length - a.path.length);
-  const rootUsesEffect = all[0] !== undefined && usesEffect(all[0]);
-  const withoutEffect = (path) => {
-    const owner = members.find((member) => path.startsWith(`${posix6.dirname(member.path)}/`));
-    return owner !== undefined && !rootUsesEffect && !usesEffect(owner);
-  };
-  const paths = new Set;
-  for (const path of named) {
-    const projects = solutionProjects(root, path);
-    if (projects === undefined)
-      paths.add(path);
-    else
-      for (const project of projects)
-        if (!inScope(project, config.exclude) && !withoutEffect(project) && !toolConfigsOnly(root, project))
-          named.add(project);
-  }
-  return { paths, missing };
+  const ungated = ungatedIn(root);
+  const commands = new Map(commandedProjects(config, root, ungated));
+  for (const path of commands.keys())
+    named.add(path);
+  return { paths: withReferences(config, root, named, ungated, commands), missing, commands };
 }
-function judge(root, path) {
-  let plugins;
+var typeCheckedBy = (violation, commands) => {
+  const command = commands.get(violation.path);
+  return command === undefined ? violation : { ...violation, message: `${violation.message} (type-checked by ${command})` };
+};
+function judge(root, path, unresolved = []) {
+  let chain;
   try {
-    plugins = readChain(join15(root, path)).plugins;
+    chain = readChain(join19(root, path));
   } catch (error) {
     return [at(path, `not readable as JSONC: ${String(error)}`)];
   }
+  unresolved.push(...chain.unresolved);
+  const broken = brokenExtends(root, chain.unresolved);
+  if (broken.length > 0)
+    return broken.map((message) => at(path, message));
+  const { plugins } = chain;
   const carried = Array.isArray(plugins) && plugins.some((entry) => record2(entry)["name"] === "@effect/language-service");
   const problems = gateProblems({ compilerOptions: { plugins } });
   return problems.map((problem) => at(path, carried ? problem : `${problem}. Add ${GATE_PLUGINS} to ${path}, or "extends" a tsconfig that has it`));
@@ -12230,13 +13773,16 @@ var languageServiceGate = {
   info: { id: CHECK, rules: ["ENF-1", "ENF-3"], summary: "tsc\uB97C \uB9C9\uC9C0 \uBABB\uD558\uB294 Effect language service \uC124\uC815" },
   examined: (config, root) => targets(config, root).paths.size,
   run: (_sources, config, root) => {
-    const { paths, missing } = targets(config, root);
-    return [...missing, ...[...paths].flatMap((path) => judge(root, path))];
+    const { paths, missing, commands } = targets(config, root);
+    const unresolved = [];
+    const found = [...paths].flatMap((path) => judge(root, path, unresolved));
+    warnUninstalled(CHECK, root, unresolved);
+    return [...missing, ...found.map((one) => typeCheckedBy(one, commands))];
   }
 };
 var PACKAGE_CHECK = "package-rules-as-root";
 function globMatcher(glob, exclude) {
-  let segments = posix6.normalize(glob).replace(/\/$/, "").split("/").filter((segment) => segment !== ".");
+  let segments = posix9.normalize(glob).replace(/\/$/, "").split("/").filter((segment) => segment !== ".");
   if (segments.at(-1) === "**") {
     if (!exclude)
       return () => false;
@@ -12258,7 +13804,7 @@ var strings = (value) => Array.isArray(value) ? value.filter((one) => typeof one
 function inputsOf(path, leaf, seen = new Set) {
   if (seen.has(path))
     return {};
-  const own = record2(parseJsonc(readFileSync17(path, "utf8")));
+  const own = record2(parseJsonc(readFileSync21(path, "utf8")));
   const specs = Array.isArray(own["extends"]) ? own["extends"] : [own["extends"]];
   let inputs = {};
   for (const spec of strings(specs)) {
@@ -12304,14 +13850,7 @@ function levels(plugin, defaults) {
     }
   };
 }
-function pluginOf(root, path) {
-  try {
-    const { plugins } = readChain(join15(root, path));
-    return Array.isArray(plugins) ? plugins.map(record2).find((entry) => entry["name"] === "@effect/language-service") : undefined;
-  } catch {
-    return;
-  }
-}
+var pluginIn = (plugins) => Array.isArray(plugins) ? plugins.map(record2).find((entry) => entry["name"] === "@effect/language-service") : undefined;
 function schemaDefaults(from) {
   try {
     return loadEffectTsgoSchemaDefaults(from);
@@ -12320,18 +13859,34 @@ function schemaDefaults(from) {
   }
 }
 function weakerThanRoot(config, root) {
-  const paths = [...targets(config, root).paths].filter((path) => path !== ROOT_TSCONFIG);
-  const rootPlugin = paths.length === 0 ? undefined : pluginOf(root, ROOT_TSCONFIG);
-  if (rootPlugin === undefined)
+  const { paths: judged, commands } = targets(config, root);
+  const paths = [...judged].filter((path) => path !== ROOT_TSCONFIG);
+  if (paths.length === 0 || !existsSync17(join19(root, ROOT_TSCONFIG)))
     return [];
+  const onRoot = (message) => ({ check: PACKAGE_CHECK, path: ROOT_TSCONFIG, line: 0, message });
+  let chain;
+  try {
+    chain = readChain(join19(root, ROOT_TSCONFIG));
+  } catch (error) {
+    return [onRoot(`not readable as JSONC with its extends, so no package is held to it: ${String(error)}`)];
+  }
+  const broken = brokenExtends(root, chain.unresolved);
+  if (broken.length > 0)
+    return broken.map(onRoot);
+  const unresolved = [...chain.unresolved];
+  const rootPlugin = pluginIn(chain.plugins);
+  if (rootPlugin === undefined) {
+    warnUninstalled(PACKAGE_CHECK, root, unresolved);
+    return [];
+  }
   const defaults = schemaDefaults(resolve4(root, ROOT_TSCONFIG));
   const top = levels(rootPlugin, defaults);
-  return paths.flatMap((path) => {
-    const plugin = judge(root, path).length > 0 ? undefined : pluginOf(root, path);
+  const found = paths.flatMap((path) => {
+    const plugin = judge(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join19(root, path)).plugins);
     if (plugin === undefined)
       return [];
     const own = levels(plugin, defaults);
-    const dir = posix6.dirname(path);
+    const dir = posix9.dirname(path);
     const taken = covers(resolve4(root, path));
     const seen = new Set;
     const weaker = new Set;
@@ -12339,7 +13894,7 @@ function weakerThanRoot(config, root) {
       if (!taken(resolve4(root, file)))
         continue;
       const above = top.takes(file);
-      const here = own.takes(posix6.relative(dir, file));
+      const here = own.takes(posix9.relative(dir, file));
       if (seen.has(`${above};${here}`))
         continue;
       seen.add(`${above};${here}`);
@@ -12351,7 +13906,7 @@ function weakerThanRoot(config, root) {
     if (weaker.size === 0)
       return [];
     const names = [...weaker].sort();
-    const to = posix6.relative(dir, ROOT_TSCONFIG);
+    const to = posix9.relative(dir, ROOT_TSCONFIG);
     return [
       {
         check: PACKAGE_CHECK,
@@ -12361,22 +13916,154 @@ function weakerThanRoot(config, root) {
       }
     ];
   });
+  warnUninstalled(PACKAGE_CHECK, root, unresolved);
+  return found.map((one) => typeCheckedBy(one, commands));
 }
 var packageRulesAsRoot = {
   info: { id: PACKAGE_CHECK, rules: ["ENF-1", "ENF-13"], summary: "Effect \uD328\uD0A4\uC9C0\uC758 tsconfig\uAC00 \uB8E8\uD2B8 tsconfig.json\uBCF4\uB2E4 Effect \uC9C4\uB2E8\uC744 \uC57D\uD558\uAC8C \uB460" },
-  examined: (config, root) => targets(config, root).paths.size,
+  examined: (config, root) => existsSync17(join19(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
   run: (_sources, config, root) => weakerThanRoot(config, root)
 };
 
+// packs/effect-ts/checks/src/rules/cycles.ts
+var byPath = (a, b) => a.file.path < b.file.path ? -1 : 1;
+function graphOf(sources, root, exclude) {
+  const nodes = sources.map((file) => ({ file, imports: new Map, order: -1, low: 0, open: false })).sort(byPath);
+  const known = new Map(nodes.map((node) => [node.file.path, node]));
+  const workspace = loadWorkspacePackages(root, exclude);
+  const resolve = importResolver(root);
+  const lost = [];
+  for (const node of nodes) {
+    const found = new Map;
+    for (const spec of specifiers(node.file)) {
+      if (spec.typeOnly || spec.names?.every((one) => one.typeOnly) === true)
+        continue;
+      const to = resolve(node.file.path, spec.value, false);
+      if (to.kind === "nowhere")
+        lost.push({
+          check: "import-cycles",
+          path: node.file.path,
+          line: lineOf(node.file.text, spec.node.start),
+          message: `the file imports ${spec.value}: ${to.why}, so what it closes is not judged: fix the path or the "imports"`
+        });
+      const paths = to.kind === "place" ? [to.file] : to.kind === "package" ? workspace.resolve(to.specifier, { includeTypes: false }) : [];
+      for (const path of paths) {
+        const target = path === undefined ? undefined : known.get(path);
+        if (target !== undefined)
+          found.set(target, Math.min(found.get(target) ?? spec.node.start, spec.node.start));
+      }
+    }
+    node.imports = new Map([...found].sort(([a], [b]) => byPath(a, b)));
+  }
+  return { nodes, lost };
+}
+function components(nodes) {
+  const found = [];
+  const stack = [];
+  const calls = [];
+  let seen = 0;
+  const enter = (node) => {
+    node.order = node.low = seen++;
+    node.open = true;
+    stack.push(node);
+    calls.push({ node, rest: node.imports.keys() });
+  };
+  for (const start of nodes) {
+    if (start.order !== -1)
+      continue;
+    enter(start);
+    for (let call = calls.at(-1);call !== undefined; call = calls.at(-1)) {
+      const { node, rest } = call;
+      const next = rest.next();
+      if (next.done !== true) {
+        if (next.value.order === -1)
+          enter(next.value);
+        else if (next.value.open)
+          node.low = Math.min(node.low, next.value.order);
+        continue;
+      }
+      calls.pop();
+      const parent = calls.at(-1)?.node;
+      if (parent !== undefined)
+        parent.low = Math.min(parent.low, node.low);
+      if (node.low !== node.order)
+        continue;
+      const component = stack.splice(stack.lastIndexOf(node));
+      for (const member of component)
+        member.open = false;
+      found.push(component);
+    }
+  }
+  return found;
+}
+function closedPath(start, component) {
+  const members = new Set(component);
+  const from = new Map;
+  const queue = [start];
+  for (const node of queue) {
+    for (const target of node.imports.keys()) {
+      if (target === start) {
+        if (node === start && members.size > 1)
+          continue;
+        const back = [start];
+        for (let at = node;at !== undefined && at !== start; at = from.get(at))
+          back.push(at);
+        back.push(start);
+        return back.reverse();
+      }
+      if (members.has(target) && !from.has(target)) {
+        from.set(target, node);
+        queue.push(target);
+      }
+    }
+  }
+  return;
+}
+function cycleOf(component) {
+  const sorted = [...component].sort(byPath);
+  const [first] = sorted;
+  if (first === undefined)
+    return [];
+  const path = closedPath(first, component);
+  const [, second] = path ?? [];
+  const at = second === undefined ? undefined : first.imports.get(second);
+  if (path === undefined || at === undefined)
+    return [];
+  const shown = path.map((node) => node.file.path).join(" -> ");
+  return [
+    {
+      check: "import-cycles",
+      path: first.file.path,
+      line: lineOf(first.file.text, at),
+      members: sorted.map((node) => node.file.path),
+      metric: component.length,
+      message: component.length === 1 ? `the file imports itself (${shown}): remove that import` : `import cycle of ${component.length} files, the shortest through this one is ${shown}: move what they need from each other into a third file, or make the import type-only (\`import type\`)`
+    }
+  ];
+}
+var importCycles = {
+  info: {
+    id: "import-cycles",
+    rowIsSize: true,
+    rules: ["ENF-4"],
+    summary: "\uC2E4\uD589 \uC2DC\uC810\uC5D0 \uB0A8\uB294 import\uC758 \uC21C\uD658: \uC11C\uB85C \uC774\uC5B4\uC9C0\uB294 \uD30C\uC77C \uBB36\uC74C(2\uAC1C \uC774\uC0C1)\uACFC \uC790\uAE30 \uC790\uC2E0\uC758 import"
+  },
+  run: (sources, config, root) => {
+    const { nodes, lost } = graphOf(sources, root, config.stackPolicy?.exclude ?? []);
+    return [...components(nodes).flatMap(cycleOf), ...lost];
+  },
+  examined: everySource
+};
+
 // packs/effect-ts/checks/src/rules/layers.ts
-import { posix as posix7 } from "path";
+import { posix as posix10 } from "path";
 var BARREL_FILE = /^index(?:\.(?:[mc]?[jt]sx?))?$/;
 function moduleRoot(path, boundaries) {
   if (boundaries.length === 0)
     return;
   const parts = path.split("/");
   for (const pattern of boundaries) {
-    const glob = new Bun.Glob(pattern);
+    const glob = globOf(pattern);
     for (let len = 1;len < parts.length; len++) {
       const prefix = parts.slice(0, len).join("/");
       if (glob.match(prefix))
@@ -12395,19 +14082,19 @@ function layerOfPackage(layers, specifier) {
   return best?.layer;
 }
 function barrelDir(layer, path) {
-  const glob = layer.paths.find((candidate) => new Bun.Glob(candidate).match(path));
+  const glob = layer.paths.find((candidate) => globOf(candidate).match(path));
   if (glob === undefined)
     return;
   const segments = glob.split("/");
   if (segments.at(-1) !== "**")
-    return posix7.dirname(path);
+    return posix10.dirname(path);
   const prefixGlob = segments.slice(0, -1).join("/");
   if (prefixGlob === "")
     return ".";
   const parts = path.split("/");
   for (let length = 1;length < parts.length; length++) {
     const prefix = parts.slice(0, length).join("/");
-    if (new Bun.Glob(prefixGlob).match(prefix))
+    if (globOf(prefixGlob).match(prefix))
       return prefix;
   }
   return;
@@ -12416,7 +14103,7 @@ function isBarrelTarget(layer, targetPath) {
   const dir = barrelDir(layer, targetPath);
   if (dir === undefined)
     return false;
-  const rel = dir === "." ? targetPath : posix7.relative(dir, targetPath);
+  const rel = dir === "." ? targetPath : posix10.relative(dir, targetPath);
   return !rel.includes("/") && BARREL_FILE.test(rel);
 }
 function expectedBarrelHint(target, targetPath, value) {
@@ -12440,8 +14127,15 @@ var layerImports = {
     const packageNames = new Map;
     if (layers.length === 0)
       return [];
+    const resolve = importResolver(root);
+    const placed = new Map;
+    const layerAt = (path) => {
+      if (!placed.has(path))
+        placed.set(path, layerOfPath(layers, path));
+      return placed.get(path);
+    };
     return sources.flatMap((file) => {
-      const own = layerOfPath(layers, file.path);
+      const own = layerAt(file.path);
       if (own === undefined)
         return [
           {
@@ -12467,21 +14161,25 @@ var layerImports = {
         const at = { check: "layer-imports", path: file.path, line: lineOf(file.text, node.start) };
         let target;
         let targetPath;
-        if (value.startsWith(".")) {
-          const resolvedOnDisk = resolveRelative(root, file.path, value);
-          let resolved = (resolvedOnDisk ?? posix7.normalize(posix7.join(posix7.dirname(file.path), value))).replace(/\/+$/, "");
+        const to = resolve(file.path, value, typeOnly);
+        if (to.kind === "nowhere")
+          return [{ ...at, message: `${own.name} imports ${value}: ${to.why}, so its layer is not judged: fix the path or the "imports" (layers/declared-in-config)` }];
+        const specifier = to.kind === "package" ? to.specifier : value;
+        if (to.kind === "place") {
+          const resolvedOnDisk = to.file;
+          let resolved = to.path;
           if (srcModule !== undefined && isCodeTarget(resolvedOnDisk, resolved) && resolved !== srcModule && !resolved.startsWith(`${srcModule}/`)) {
             return [
               {
                 ...at,
-                message: `${own.name} imports ${value} (${resolved}): relative import crosses module boundary ${srcModule}; import through its package entry instead (layers/declared-in-config)`
+                message: `${own.name} imports ${value} (${resolved}): ${value.startsWith(".") ? "relative import" : "import"} crosses module boundary ${srcModule}; import through its package entry instead (layers/declared-in-config)`
               }
             ];
           }
-          target = layerOfPath(layers, resolved);
-          if (target === undefined && resolvedOnDisk === undefined && !/\.[a-z0-9]+$/i.test(posix7.basename(resolved))) {
+          target = layerAt(resolved);
+          if (target === undefined && resolvedOnDisk === undefined && !/\.[a-z0-9]+$/i.test(posix10.basename(resolved))) {
             const barrelCandidate = `${resolved}/index.ts`;
-            const barrelLayer = layerOfPath(layers, barrelCandidate);
+            const barrelLayer = layerAt(barrelCandidate);
             if (barrelLayer !== undefined) {
               resolved = barrelCandidate;
               target = barrelLayer;
@@ -12494,26 +14192,27 @@ var layerImports = {
         } else {
           if (forbidSelfPackage) {
             const ownPkg = packageNameOf(root, file.path, packageNames);
-            if (ownPkg !== undefined && packageOf(value) === ownPkg) {
+            if (ownPkg !== undefined && packageOf(specifier) === ownPkg) {
+              const instead = resolve(file.path, "#/_", false).kind === "place" ? "`#/\u2026`" : "a relative import";
               return [
                 {
                   ...at,
-                  message: `${own.name} imports ${value}: file inside package ${ownPkg} may not import its own package by name; use a relative import instead (layers/declared-in-config)`
+                  message: `${own.name} imports ${value}: file inside package ${ownPkg} may not import its own package by name; use ${instead} instead (layers/declared-in-config)`
                 }
               ];
             }
           }
-          target = layerOfPackage(layers, value);
+          target = layerOfPackage(layers, specifier);
         }
         if (target !== undefined) {
           if (target.name === own.name) {
-            const same = targetPath === undefined ? packageOf(value) === packageNameOf(root, file.path, packageNames) : isolationUnit(own, targetPath) === isolationUnit(own, file.path);
+            const same = targetPath === undefined ? packageOf(specifier) === packageNameOf(root, file.path, packageNames) : isolationUnit(own, targetPath) === isolationUnit(own, file.path);
             if (same)
               return [];
             if (own.isolated)
               return [{ ...at, message: `${own.name} is isolated: ${file.path} imports ${value}, another unit of ${own.name}; units of ${own.name} may not import each other` }];
             if (own.barrelOnly) {
-              const allowed = targetPath === undefined ? target.packages.includes(value) : isBarrelTarget(target, targetPath);
+              const allowed = targetPath === undefined ? target.packages.includes(specifier) : isBarrelTarget(target, targetPath);
               if (!allowed)
                 return [
                   {
@@ -12529,7 +14228,7 @@ var layerImports = {
             return [{ ...at, message: `${own.name} imports ${value} (${target.name}): ${own.name} may import ${allowed}` }];
           }
           if (target.barrelOnly) {
-            const allowed = targetPath === undefined ? target.packages.includes(value) : isBarrelTarget(target, targetPath);
+            const allowed = targetPath === undefined ? target.packages.includes(specifier) : isBarrelTarget(target, targetPath);
             if (!allowed)
               return [
                 {
@@ -12540,122 +14239,170 @@ var layerImports = {
           }
           return [];
         }
-        const name = externalName(value);
+        const name = externalName(specifier);
         const allowedBy = own.externals.allow;
-        if (allowedBy !== undefined && !allowedBy.some((glob) => new Bun.Glob(glob).match(name)))
+        if (allowedBy !== undefined && !allowedBy.some((glob) => globOf(glob).match(name)))
           return [{ ...at, message: `${own.name} imports ${value}: ${own.name} may import only ${allowedBy.join(", ")} from outside` }];
-        if (own.externals.deny.some((glob) => new Bun.Glob(glob).match(name)))
+        if (own.externals.deny.some((glob) => globOf(glob).match(name)))
           return [{ ...at, message: `${own.name} imports ${value}: ${own.name} reaches outside only through ports` }];
         return [];
       });
     });
-  }
+  },
+  examined: (config, _root, sources) => config.layers.length === 0 ? 0 : sources.length
 };
 
 // packs/effect-ts/checks/src/rules/reach.ts
-import { existsSync as existsSync16, readFileSync as readFileSync18 } from "fs";
-import { join as join16 } from "path";
+import { existsSync as existsSync18, readFileSync as readFileSync22 } from "fs";
+import { join as join20, posix as posix11 } from "path";
+function resolverOf(root, workspace) {
+  const resolve = importResolver(root);
+  const targets = new Map;
+  const packaged = new Map;
+  return {
+    target: (from, specifier, typeOnly) => {
+      const key = `${posix11.dirname(from)}\x00${typeOnly}\x00${specifier}`;
+      const known = targets.get(key);
+      if (known !== undefined)
+        return known;
+      const to = resolve(from, specifier, typeOnly);
+      targets.set(key, to);
+      return to;
+    },
+    packaged: (specifier, includeTypes) => {
+      const key = `${includeTypes}\x00${specifier}`;
+      const known = packaged.get(key);
+      if (known !== undefined)
+        return known;
+      const found = workspace.resolve(specifier, { includeTypes });
+      packaged.set(key, found);
+      return found;
+    }
+  };
+}
 function getOrParse(root, path, cache) {
   const cached = cache.get(path);
   if (cached !== undefined)
     return cached;
-  const full = join16(root, path);
-  if (!existsSync16(full))
+  const full = join20(root, path);
+  if (!existsSync18(full))
     return;
-  const parsed = parseSource(path, readFileSync18(full, "utf8"));
+  const parsed = parseSource(path, readFileSync22(full, "utf8"));
   cache.set(path, parsed);
   return parsed;
 }
-function checkOneReachRule(rule, root, roots, cache, workspace) {
-  const entries = loadMatchingSources(root, roots, rule.from, rule.exclude ?? [], cache);
+var entriesOf = (rule, root, roots, cache) => loadMatchingSources(root, roots, rule.from, rule.exclude ?? [], cache);
+function stepsOf(rule, refused, resolve, file) {
+  return specifiers(file).flatMap((spec) => {
+    if (spec.typeOnly && rule.allowTypeImports)
+      return [];
+    const at = spec.node.start;
+    const to = resolve.target(file.path, spec.value, spec.typeOnly);
+    if (to.kind === "nowhere")
+      return [{ at, target: spec.value, kind: "lost", why: to.why }];
+    if (to.kind === "place") {
+      const target = to.file;
+      if (target === undefined)
+        return [];
+      return [{ at, target, kind: refused(target) ? "forbidden" : "on", tail: [target] }];
+    }
+    const ext = externalName(to.specifier);
+    const extMatched = refused(ext);
+    if (extMatched || refused(spec.value)) {
+      const shown = extMatched ? ext : spec.value;
+      return [{ at, target: shown, kind: "forbidden", tail: [shown] }];
+    }
+    return resolve.packaged(to.specifier, !rule.allowTypeImports).map((target) => {
+      if (refused(target))
+        return { at, target, kind: "forbidden", tail: [spec.value, target] };
+      return { at, target, kind: "on", tail: [`${spec.value} (${target})`] };
+    });
+  });
+}
+function reaching(graph) {
+  const importers = new Map;
+  const found = new Set;
+  for (const [path, steps] of graph)
+    for (const step of steps) {
+      if (step.kind !== "on")
+        found.add(path);
+      else {
+        const known = importers.get(step.target);
+        if (known === undefined)
+          importers.set(step.target, [path]);
+        else
+          known.push(path);
+      }
+    }
+  for (const path of found)
+    for (const from of importers.get(path) ?? [])
+      found.add(from);
+  return found;
+}
+var chainOf = (visit) => {
+  const parts = [];
+  for (let at = visit;at !== undefined; at = at.from)
+    parts.push(at.tail);
+  return parts.reverse().flat();
+};
+function checkOneReachRule(rule, root, roots, cache, resolve) {
+  const entries = entriesOf(rule, root, roots, cache);
   if (entries.length === 0)
     return [];
-  const forbidGlobs = rule.forbid.map((pattern) => new Bun.Glob(pattern));
+  const forbidGlobs = rule.forbid.map(globOf);
+  const judged = new Map;
+  const refused = (target) => {
+    let known = judged.get(target);
+    if (known === undefined) {
+      known = forbidGlobs.some((glob) => glob.match(target));
+      judged.set(target, known);
+    }
+    return known;
+  };
+  const graph = new Map;
+  const pending = [...entries];
+  for (const file of pending) {
+    if (graph.has(file.path))
+      continue;
+    const steps = stepsOf(rule, refused, resolve, file);
+    graph.set(file.path, steps);
+    for (const step of steps) {
+      if (step.kind !== "on" || graph.has(step.target))
+        continue;
+      const next = getOrParse(root, step.target, cache);
+      if (next !== undefined)
+        pending.push(next);
+    }
+  }
+  const bad = reaching(graph);
   const violations = [];
   for (const start of entries) {
+    if (!bad.has(start.path))
+      continue;
     const visited = new Set([start.path]);
     const reportedTargets = new Set;
-    const queue = [{ file: start, chain: [start.path], firstLine: 1 }];
-    let head = 0;
-    while (head < queue.length) {
-      const current = queue[head++];
-      if (current === undefined)
-        break;
-      const isStart = current.file.path === start.path;
-      for (const spec of specifiers(current.file)) {
-        if (spec.typeOnly && rule.allowTypeImports)
-          continue;
-        const firstLine = isStart ? lineOf(start.text, spec.node.start) : current.firstLine;
-        if (spec.value.startsWith(".")) {
-          const resolved = resolveRelative(root, current.file.path, spec.value);
-          if (resolved === undefined)
-            continue;
-          if (forbidGlobs.some((glob) => glob.match(resolved))) {
-            if (!reportedTargets.has(resolved)) {
-              reportedTargets.add(resolved);
-              violations.push({
-                check: "layer-reach",
-                path: start.path,
-                line: firstLine,
-                message: `reach/${rule.name}: ${start.path} reaches forbidden ${resolved} via ${[...current.chain, resolved].join(" -> ")} (layers/declared-in-config)`
-              });
-            }
-            continue;
-          }
-          if (!visited.has(resolved)) {
-            visited.add(resolved);
-            const nextFile = getOrParse(root, resolved, cache);
-            if (nextFile !== undefined) {
-              queue.push({
-                file: nextFile,
-                chain: [...current.chain, resolved],
-                firstLine
-              });
-            }
+    const queue = [
+      { path: start.path, tail: [start.path], from: undefined, firstLine: 1 }
+    ];
+    for (const current of queue) {
+      for (const step of graph.get(current.path) ?? []) {
+        const firstLine = current.from === undefined ? lineOf(start.text, step.at) : current.firstLine;
+        if (step.kind === "on") {
+          if (bad.has(step.target) && !visited.has(step.target)) {
+            visited.add(step.target);
+            queue.push({ path: step.target, tail: step.tail, from: current, firstLine });
           }
           continue;
         }
-        const ext = externalName(spec.value);
-        const extMatched = forbidGlobs.some((glob) => glob.match(ext));
-        if (extMatched || forbidGlobs.some((glob) => glob.match(spec.value))) {
-          const shown = extMatched ? ext : spec.value;
-          if (!reportedTargets.has(shown)) {
-            reportedTargets.add(shown);
-            violations.push({
-              check: "layer-reach",
-              path: start.path,
-              line: firstLine,
-              message: `reach/${rule.name}: ${start.path} reaches forbidden ${shown} via ${[...current.chain, shown].join(" -> ")} (layers/declared-in-config)`
-            });
-          }
+        if (reportedTargets.has(step.target))
           continue;
-        }
-        const targets = workspace.resolve(spec.value, { includeTypes: !rule.allowTypeImports });
-        for (const targetFile of targets) {
-          if (forbidGlobs.some((glob) => glob.match(targetFile))) {
-            if (!reportedTargets.has(targetFile)) {
-              reportedTargets.add(targetFile);
-              violations.push({
-                check: "layer-reach",
-                path: start.path,
-                line: firstLine,
-                message: `reach/${rule.name}: ${start.path} reaches forbidden ${targetFile} via ${[...current.chain, spec.value, targetFile].join(" -> ")} (layers/declared-in-config)`
-              });
-            }
-            continue;
-          }
-          if (!visited.has(targetFile)) {
-            visited.add(targetFile);
-            const nextFile = getOrParse(root, targetFile, cache);
-            if (nextFile !== undefined) {
-              queue.push({
-                file: nextFile,
-                chain: [...current.chain, `${spec.value} (${targetFile})`],
-                firstLine
-              });
-            }
-          }
-        }
+        reportedTargets.add(step.target);
+        violations.push({
+          check: "layer-reach",
+          path: start.path,
+          line: firstLine,
+          message: step.kind === "lost" ? `reach/${rule.name}: ${current.path} imports ${step.target}: ${step.why}, so what it reaches is not judged: fix the path or the "imports" (layers/declared-in-config)` : `reach/${rule.name}: ${start.path} reaches forbidden ${step.target} via ${[...chainOf(current), ...step.tail].join(" -> ")} (layers/declared-in-config)`
+        });
       }
     }
   }
@@ -12671,11 +14418,470 @@ var layerReach = {
     const reachRules = config.reach ?? [];
     if (reachRules.length === 0)
       return [];
-    const cache = new Map(sources.map((file) => [file.path, file]));
-    const workspace = loadWorkspacePackages(root);
-    return reachRules.flatMap((rule) => checkOneReachRule(rule, root, config.roots, cache, workspace));
+    const cache = parsedBeside(sources);
+    const resolve = resolverOf(root, loadWorkspacePackages(root, config.stackPolicy?.exclude ?? []));
+    return reachRules.flatMap((rule) => checkOneReachRule(rule, root, config.roots, cache, resolve));
+  },
+  examined: (config, root, sources) => {
+    const cache = parsedBeside(sources);
+    return new Set((config.reach ?? []).flatMap((rule) => entriesOf(rule, root, config.roots, cache).map((file) => file.path))).size;
   }
 };
+
+// packs/effect-ts/checks/src/rules/habits.ts
+var backend = (sources, config) => sources.filter((file) => inScope(file.path, config.scopes.backend) && !inScope(file.path, config.scopes.browser));
+var EFFECT_MODULE = /^(?:effect(?:\/|$)|@effect\/)/;
+var OTHER_SQL = /^(?:postgres|pg|bun:sqlite|slonik|mysql2|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/;
+var SQL_CLIENT = /(?:^|\.)(?:SqlClient|PgClient|SqliteClient|MysqlClient|MssqlClient|ClickhouseClient|LibsqlClient|D1Client)$/;
+var dotted = (node) => {
+  if (node === undefined)
+    return "";
+  if (node.type === "MemberExpression")
+    return `${dotted(child(node, "object"))}.${name(child(node, "property")) ?? ""}`;
+  if (node.type === "TSQualifiedName")
+    return `${dotted(child(node, "left"))}.${name(child(node, "right")) ?? ""}`;
+  return name(node) ?? "";
+};
+var typedClient = (node) => {
+  const type = child(child(node, "typeAnnotation") ?? node, "typeAnnotation");
+  return type?.type === "TSTypeReference" && SQL_CLIENT.test(dotted(child(type, "typeName")));
+};
+function clientNames(file) {
+  const names = new Set;
+  for (const node of walk(file.program)) {
+    let id;
+    if (node.type === "VariableDeclarator") {
+      const init = child(node, "init");
+      if (init?.type === "YieldExpression" && SQL_CLIENT.test(dotted(child(init, "argument"))))
+        id = child(node, "id");
+    } else if (node.type === "Identifier" && typedClient(node))
+      id = node;
+    else if (node.type === "TSPropertySignature" && typedClient(node))
+      id = child(node, "key");
+    const bound = name(id);
+    if (bound !== undefined)
+      names.add(bound);
+  }
+  return names;
+}
+function rowTypes(file) {
+  if (!file.text.includes("`"))
+    return [];
+  const tagged = [...walk(file.program)].filter((node) => node.type === "TaggedTemplateExpression" && child(node, "typeArguments") !== undefined);
+  if (tagged.length === 0)
+    return [];
+  const bound = clientNames(file);
+  const modules = specifiers(file).map(({ value }) => value);
+  const effectFile = modules.some((value) => EFFECT_MODULE.test(value)) && !modules.some((value) => OTHER_SQL.test(value));
+  const imported = new Set([...walk(file.program)].flatMap((node) => node.type === "ImportSpecifier" ? [name(child(node, "local"))] : []));
+  return tagged.filter((node) => {
+    const tag = child(node, "tag");
+    const called = tag?.type === "MemberExpression" ? name(child(tag, "property")) : name(tag);
+    return called !== undefined && (bound.has(called) || called === "sql" && effectFile && !imported.has(called));
+  });
+}
+var sqlRowType = {
+  info: {
+    id: "sql-row-type",
+    rules: ["SCH-2"],
+    summary: "\uD589\uC758 \uD0C0\uC785\uC744 \uC801\uAE30\uB9CC \uD558\uACE0 \uD480\uC9C0 \uC54A\uB294 `sql<T>` (config.sqlRowType). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
+  },
+  run: (sources, config) => backend(sources, config).flatMap((file) => rowTypes(file).map((node) => violation("sql-row-type", file, node, "the row type of this sql template is asserted and never decoded: query through SqlSchema (findAll, findOne, findOneOption, void) with a Schema for Result"))),
+  examined: (config, _root, sources) => backend(sources, config).length
+};
+var TIME_NAME = /(?:[a-z0-9](?:Ms|Millis|Milliseconds|Seconds|Secs|Sec|Minutes|Mins|Hours|Days)|_(?:MS|MILLIS|MILLISECONDS|SECONDS|SECS|SEC|MINUTES|MINS|HOURS|DAYS|ms|millis|milliseconds|seconds|secs|sec|minutes|mins|hours|days))$/;
+var POINT_IN_TIME = /(?:At|Since|Until)(?:Ms|Millis|Seconds|Sec)$|_(?:at|AT)_(?:ms|MS|seconds|SECONDS)$|epoch/i;
+function numberOf(node) {
+  if (node === undefined)
+    return;
+  if (node.type === "Literal") {
+    const value = Reflect.get(node, "value");
+    return typeof value === "number" ? value : undefined;
+  }
+  if (node.type === "UnaryExpression") {
+    const value = numberOf(child(node, "argument"));
+    const operator = Reflect.get(node, "operator");
+    if (value === undefined)
+      return;
+    return operator === "-" ? -value : operator === "+" ? value : undefined;
+  }
+  if (node.type !== "BinaryExpression")
+    return;
+  const left = numberOf(child(node, "left"));
+  const right = numberOf(child(node, "right"));
+  if (left === undefined || right === undefined)
+    return;
+  const operator = Reflect.get(node, "operator");
+  if (operator === "*")
+    return left * right;
+  if (operator === "+")
+    return left + right;
+  if (operator === "-")
+    return left - right;
+  if (operator === "/")
+    return left / right;
+  return operator === "**" ? left ** right : undefined;
+}
+var TIMED = new Map([
+  ["Effect.sleep", ([length]) => length],
+  ["Effect.timeout", ([first, second]) => second ?? first],
+  ["Schedule.spaced", ([length]) => length],
+  ["Schedule.exponential", ([base]) => base]
+]);
+function ofSchema(node) {
+  let current = node;
+  while (current !== undefined && (current.type === "CallExpression" || current.type === "MemberExpression"))
+    current = child(current, current.type === "CallExpression" ? "callee" : "object");
+  return name(current) === "Schema";
+}
+function declared(node) {
+  if (node.type === "VariableDeclarator")
+    return [name(child(node, "id")), child(node, "init")];
+  if (node.type === "AssignmentPattern")
+    return [name(child(node, "left")), child(node, "right")];
+  if (node.type !== "Property" && node.type !== "PropertyDefinition")
+    return [undefined, undefined];
+  const key = child(node, "key");
+  const literal = key?.type === "Literal" ? Reflect.get(key, "value") : undefined;
+  return [typeof literal === "string" ? literal : name(key), child(node, "value")];
+}
+function numericDurations(file) {
+  const found = [];
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type === "CallExpression") {
+      const callee = calleeName(node) ?? "";
+      const length = TIMED.get(callee)?.(children(node, "arguments"));
+      if (length !== undefined && (numberOf(length) ?? 0) > 0)
+        found.push({ node: length, what: `the number given to ${callee}` });
+      continue;
+    }
+    const [id, value] = declared(node);
+    if (id === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id) || (numberOf(value) ?? 0) <= 0)
+      continue;
+    if (ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor)))
+      continue;
+    found.push({ node, what: id });
+  }
+  return found;
+}
+var numericDuration = {
+  info: {
+    id: "numeric-duration",
+    rules: ["SCHED-10"],
+    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790\uC640 `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790 (config.numericDuration). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
+  },
+  run: (sources, config) => backend(sources, config).flatMap((file) => numericDurations(file).map(({ node, what }) => violation("numeric-duration", file, node, `${what} is a length of time written as a number: write it as a Duration (\`Duration.seconds(30)\`), and Duration.toMillis where an API takes a number`))),
+  examined: (config, _root, sources) => backend(sources, config).length
+};
+var ATTEMPTS = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
+var LOOPS2 = new Set([
+  "ForStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForOfStatement",
+  "ForInStatement"
+]);
+var FUNCTIONS3 = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression"
+]);
+var lastName = (node) => node?.type === "MemberExpression" ? name(child(node, "property")) : name(node);
+function counters(loop) {
+  const each = loop.type === "ForOfStatement" || loop.type === "ForInStatement";
+  const head = each ? [child(loop, "left")] : [child(loop, "init"), child(loop, "test"), child(loop, "update")];
+  const nodes = head.flatMap((part) => part === undefined ? [] : [...walk(part)]);
+  const body = child(loop, "body");
+  const counted = each || body === undefined ? [] : [...walk(body)].flatMap((node) => {
+    if (node.type === "UpdateExpression")
+      return [lastName(child(node, "argument"))];
+    const operator = node.type === "AssignmentExpression" ? Reflect.get(node, "operator") : undefined;
+    return operator === "+=" || operator === "-=" ? [lastName(child(node, "left"))] : [];
+  });
+  return [...nodes.map((node) => name(node)), ...counted].filter((one) => one !== undefined);
+}
+function yields(node) {
+  const pending = [node];
+  for (let next = pending.pop();next !== undefined; next = pending.pop()) {
+    if (next.type === "YieldExpression" && Reflect.get(next, "delegate") === true)
+      return true;
+    if (FUNCTIONS3.has(next.type))
+      continue;
+    for (const value of Object.values(next))
+      for (const one of Array.isArray(value) ? value : [value])
+        if (isNode(one))
+          pending.push(one);
+  }
+  return false;
+}
+function handRetries(file) {
+  if (!file.text.includes("yield*"))
+    return [];
+  return [...walk(file.program)].filter((node) => {
+    if (!LOOPS2.has(node.type) || !counters(node).some((counter) => ATTEMPTS.test(counter)))
+      return false;
+    const body = child(node, "body");
+    return body !== undefined && yields(body);
+  });
+}
+var handRetry = {
+  info: {
+    id: "hand-retry",
+    rules: ["SCHED-3"],
+    summary: "\uD69F\uC218(`attempt`\xB7`tries`\xB7`retries`)\uB97C \uC190\uC73C\uB85C \uC138\uBA70 Effect\uB97C \uB418\uD480\uC774\uD558\uB294 \uBC18\uBCF5\uBB38 (config.handRetry). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
+  },
+  run: (sources, config) => backend(sources, config).flatMap((file) => handRetries(file).map((node) => violation("hand-retry", file, node, "this loop counts attempts around an effect: Effect.retry or Effect.retryOrElse with a Schedule (`Effect.retry({ times, while })`)"))),
+  examined: (config, _root, sources) => backend(sources, config).length
+};
+var HABIT_CHECKS = [
+  [sqlRowType, "sqlRowType"],
+  [numericDuration, "numericDuration"],
+  [handRetry, "handRetry"]
+];
+
+// packs/effect-ts/checks/src/effect-source.ts
+var readModule = (module) => `read it first: effect/${module}`;
+
+// packs/effect-ts/checks/src/rules/handmade.ts
+var buildsEffects = (file) => /\bEffect\.[a-zA-Z]/.test(file.text) && specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
+var judged = new WeakMap;
+var effectSources = (sources) => sources.filter((file) => {
+  let is = judged.get(file);
+  if (is === undefined)
+    judged.set(file, is = !isTestPath(file.path) && buildsEffects(file));
+  return is;
+});
+var dotted2 = (node) => node?.type === "MemberExpression" ? `${dotted2(child(node, "object"))}.${name(child(node, "property")) ?? ""}` : name(node) ?? "";
+function handmade(id, summary, find) {
+  const marker = `${id}:`;
+  const said = `Where Effect cannot replace it, say why above the line: \`// ${marker} <why>\``;
+  const places = new WeakMap;
+  const of = (file) => {
+    let found = places.get(file);
+    if (found === undefined)
+      places.set(file, found = find(file));
+    return found;
+  };
+  return {
+    info: { id, rules: [`enforcement/${id}`], summary: `${summary}. Effect\uB97C \uB9CC\uB4DC\uB294 \uD30C\uC77C\uB9CC \uBCF8\uB2E4` },
+    run: (sources, config) => effectSources(sources).flatMap((file) => of(file).filter(({ node }) => !marked(file, node, marker)).map(({ node, message }) => violation(id, file, node, `${message(config)}. ${said}`))),
+    marked: (sources) => effectSources(sources).reduce((total, file) => total + of(file).filter(({ node }) => marked(file, node, marker)).length, 0),
+    examined: (_config, _root, sources) => effectSources(sources).length
+  };
+}
+var LOOP = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
+var ATTEMPTS2 = /^(?:attempt\w*|tries|try|retry|retries)$/i;
+var forks = (node) => node !== undefined && dotted2(node.type === "CallExpression" ? child(node, "callee") : node).startsWith("Effect.fork");
+var isFork = (node) => node.type === "CallExpression" && (forks(node) || dotted2(child(node, "callee")).endsWith(".pipe") && children(node, "arguments").some(forks));
+var sleeps = (node, delayed) => node.type === "CallExpression" && (calleeName(node) === "Effect.sleep" || delayed && calleeName(node) === "Effect.delay");
+var waits = (part) => [...walkWithAncestors(part)].some(({ node, ancestors }) => sleeps(node, true) && !ancestors.some(isFork) && !isFork(node));
+function sleepLoops(file) {
+  if (!file.text.includes("Effect.sleep") && !file.text.includes("Effect.delay"))
+    return [];
+  const found = new Set;
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (sleeps(node, false)) {
+      const at = ancestors.findLastIndex((one) => LOOP.has(one.type) || /^For(?:Of|In)/.test(one.type));
+      const loop = ancestors[at];
+      if (loop !== undefined && LOOP.has(loop.type) && !ancestors.slice(at + 1).some(isFork)) {
+        const counted = ["init", "test", "update"].some((key) => {
+          const part = child(loop, key);
+          return part !== undefined && [...walk(part)].some((one) => one.type === "Identifier" && ATTEMPTS2.test(name(one) ?? ""));
+        });
+        if (!counted)
+          found.add(loop);
+      }
+    }
+    if (node.type === "CallExpression") {
+      if (calleeName(node) === "Effect.forever" && children(node, "arguments").some(waits))
+        found.add(node);
+      const callee = child(node, "callee");
+      const chain = [
+        callee?.type === "MemberExpression" ? child(callee, "object") : undefined,
+        ...children(node, "arguments")
+      ];
+      const forever = chain.findIndex((part) => dotted2(part) === "Effect.forever");
+      const repeated = forever === -1 ? undefined : chain[forever];
+      if (repeated !== undefined && chain.slice(0, forever).some((part) => part !== undefined && waits(part)))
+        found.add(repeated);
+    }
+    if (node.type === "VariableDeclarator") {
+      const own = name(child(node, "id"));
+      const init = child(node, "init");
+      if (own === undefined || init === undefined)
+        continue;
+      const inside = [...walk(init)];
+      if (inside.some((one) => sleeps(one, false)) && inside.some((one) => one.type === "CallExpression" && name(child(one, "callee")) === own))
+        found.add(node);
+    }
+  }
+  return [...found];
+}
+var sleepLoop = handmade("sleep-loop", "`Effect.sleep`\uC744 \uB450\uACE0 \uB3C4\uB294 \uBC18\uBCF5\uBB38\xB7`Effect.forever`\xB7\uC790\uAE30\uB97C \uB2E4\uC2DC \uBD80\uB974\uB294 \uD568\uC218 (config.sleepLoop)", (file) => sleepLoops(file).map((node) => ({
+  node,
+  message: () => `a loop that sleeps is a Schedule written by hand: Effect.repeat or Effect.retry with Schedule.spaced (\`until\`, \`while\`, \`times\`), Cron for a calendar; ${readModule("Schedule")}`
+})));
+function handedIn(file) {
+  const names = new Map;
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type !== "CallExpression")
+      continue;
+    const callee = child(node, "callee");
+    if (callee?.type !== "MemberExpression" || !/^(?:add|push)$/.test(name(child(callee, "property")) ?? ""))
+      continue;
+    const argument = name(children(node, "arguments")[0]);
+    if (argument === undefined)
+      continue;
+    const at = ancestors.findLastIndex((one) => children(one, "params").some((param) => name(param) === argument));
+    if (at === -1)
+      continue;
+    const object = child(callee, "object");
+    const kept = name(object?.type === "MemberExpression" ? child(object, "property") : object);
+    if (kept === undefined)
+      continue;
+    const made = ancestors[at - 1];
+    const waiter = made?.type === "NewExpression" && name(child(made, "callee")) === "Promise";
+    names.set(kept, waiter && (names.get(kept) ?? true));
+  }
+  return names;
+}
+function listenerSets(file) {
+  if (!file.text.includes("=>"))
+    return [];
+  const kept = handedIn(file);
+  if (kept.size === 0)
+    return [];
+  const aliases = new Map([...walk(file.program)].flatMap((node) => node.type === "TSTypeAliasDeclaration" ? [[name(child(node, "id")) ?? "", child(node, "typeAnnotation")]] : []));
+  const isFunctionType = (type, depth = 0) => {
+    if (type === undefined || depth > 4)
+      return false;
+    if (type.type === "TSFunctionType")
+      return true;
+    if (type.type === "TSParenthesizedType")
+      return isFunctionType(child(type, "typeAnnotation"), depth + 1);
+    return type.type === "TSTypeReference" && isFunctionType(aliases.get(name(child(type, "typeName")) ?? ""), depth + 1);
+  };
+  const argument = (node) => {
+    const given = node === undefined ? undefined : child(node, "typeArguments");
+    return given === undefined ? undefined : children(given, "params")[0];
+  };
+  const holdsFunctions = (node, id) => {
+    const init = child(node, "init") ?? child(node, "value");
+    if (init?.type === "NewExpression" && name(child(init, "callee")) === "Set")
+      return isFunctionType(argument(init));
+    if (init?.type !== "ArrayExpression" || children(init, "elements").length > 0)
+      return false;
+    const annotation = child(id ?? node, "typeAnnotation") ?? child(node, "typeAnnotation");
+    const type = annotation === undefined ? undefined : child(annotation, "typeAnnotation");
+    if (type?.type === "TSArrayType")
+      return isFunctionType(child(type, "elementType"));
+    return type?.type === "TSTypeReference" && name(child(type, "typeName")) === "Array" && isFunctionType(argument(type));
+  };
+  return [...walk(file.program)].flatMap((node) => {
+    if (node.type !== "VariableDeclarator" && node.type !== "PropertyDefinition")
+      return [];
+    const id = child(node, node.type === "VariableDeclarator" ? "id" : "key");
+    const waiters = kept.get(name(id) ?? "");
+    return waiters !== undefined && holdsFunctions(node, id) ? [{ node, waiters }] : [];
+  });
+}
+var UI_LIBRARY = /^(?:react|react-dom|react-native|@lynx-js\/react)(?:\/|$)/;
+var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
+var listenerSet = handmade("listener-set", "\uBD80\uB974\uB294 \uCABD\uC774 \uB9E1\uAE34 \uD568\uC218\uB97C `Set`\xB7\uBC30\uC5F4\uC5D0 \uBAA8\uC544 \uB450\uB294 \uC190 \uAD6C\uB3C5\uACFC \uB300\uAE30 \uBAA9\uB85D (config.listenerSet)", (file) => listenerSets(file).map(({ node, waiters }) => ({
+  node,
+  message: (config) => {
+    if (waiters)
+      return `waiters kept by hand: a Deferred is one value fibers wait for, a Latch a gate they pass once it opens; ${readModule("Deferred")}`;
+    return ofScreen(file, config) ? `listeners kept by hand: a UI store holds its state in reactivity/Atom (its registry subscribes and tells); ${readModule("reactivity/Atom")}` : `listeners kept by hand: SubscriptionRef for a state and its changes, PubSub for events; ${readModule("SubscriptionRef")}`;
+  }
+})));
+var EFFECT_BODY = /^Effect\.(?:gen|fn|fnUntraced|tryPromise|try|sync|promise|suspend)$/;
+var inEffect = (ancestors) => ancestors.some((node) => {
+  if (node.type !== "CallExpression")
+    return false;
+  const callee = child(node, "callee");
+  return EFFECT_BODY.test(dotted2(callee)) || callee?.type === "CallExpression" && EFFECT_BODY.test(dotted2(child(callee, "callee")));
+});
+var refusedByCompiler = (path) => /^(?:apps|packages|modules)\/[^/]+\/src\//.test(path) && !/(?:^|\/)(?:main\.ts|app-layer[^/]*\.ts)$|(?:^|\/)adapters\//.test(path);
+function boundFrom(file, from) {
+  return new Set([...walk(file.program)].flatMap((node) => {
+    if (node.type !== "ImportDeclaration" || Reflect.get(node, "importKind") === "type")
+      return [];
+    if (!from.test(String(Reflect.get(child(node, "source") ?? {}, "value"))))
+      return [];
+    return children(node, "specifiers").flatMap((one) => {
+      const local = name(child(one, "local"));
+      return local === undefined || Reflect.get(one, "importKind") === "type" ? [] : [local];
+    });
+  }));
+}
+function callsInEffect(file, from) {
+  const bound = boundFrom(file, from);
+  if (bound.size === 0)
+    return [];
+  return [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
+    if (node.type !== "CallExpression" && node.type !== "NewExpression")
+      return [];
+    const callee = child(node, "callee");
+    const of = name(callee?.type === "MemberExpression" ? child(callee, "object") : callee);
+    if (of === undefined || !bound.has(of) || !inEffect(ancestors))
+      return [];
+    const called = dotted2(callee).split(".").at(-1) ?? "";
+    if (/^create(?:Hash|Hmac)$/.test(called)) {
+      const next = ancestors.at(-1);
+      if (next?.type !== "MemberExpression" || name(child(next, "property")) !== "update")
+        return [];
+    }
+    return [{ node, called }];
+  });
+}
+var moduleOf = (called, table, otherwise) => table.find(([pattern]) => pattern.test(called))?.[1] ?? otherwise;
+var JOSE_MODULES = [
+  [/JWKSet/, "jose/Jwks"],
+  [/jwt/i, "jose/Jwt"],
+  [/(?:Encrypt|Decrypt)$/i, "jose/Jwe"],
+  [/^(?:import|export|generate|calculate)/, "jose/Jwk"],
+  [/(?:Sign|verify)$|^(?:compact|flattened|general)/i, "jose/Jws"]
+];
+var CRYPTO_MODULES = [
+  [/^random|^getRandom/, "crypto/SecureRandom"],
+  [/Hmac|^timingSafeEqual$/, "crypto/Mac"],
+  [/^(?:hkdf|pbkdf2|scrypt|argon2)/, "crypto/Kdf"],
+  [/^(?:sign|verify|createSign|createVerify|generateKey)/i, "crypto/Signature"],
+  [/Cipher|Decipher/, "crypto/Cipher"]
+];
+function callRule(id, summary, from, compiler, message) {
+  return handmade(id, summary, (file) => compiler && refusedByCompiler(file.path) ? [] : callsInEffect(file, from).map(({ node, called }) => ({
+    node,
+    message: () => message(called)
+  })));
+}
+var joseCall = callRule("jose-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `jose` (config.joseCall)", /^jose(?:\/|$)/, false, (called) => `${called} of jose is called inside an Effect: effect/jose (Jwt, Jwks, Jwk, Jws, Jwe) fails with typed errors and reads the Clock; ${readModule(moduleOf(called, JOSE_MODULES, "jose/Jwt"))}`);
+var nodeFsCall = callRule("node-fs-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:fs` (config.nodeFsCall)", /^(?:node:)?fs(?:\/promises)?$/, true, (called) => `${called} of node:fs is called inside an Effect: the FileSystem service does it; ${readModule("FileSystem")}`);
+var nodeCryptoCall = callRule("node-crypto-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:crypto` (config.nodeCryptoCall)", /^(?:node:)?crypto$/, true, (called) => `${called} of node:crypto is called inside an Effect: effect/crypto does it; ${readModule(moduleOf(called, CRYPTO_MODULES, "crypto/Digest"))}`);
+var HANDMADE_CHECKS = [
+  [sleepLoop, "sleepLoop"],
+  [listenerSet, "listenerSet"],
+  [joseCall, "joseCall"],
+  [nodeFsCall, "nodeFsCall"],
+  [nodeCryptoCall, "nodeCryptoCall"]
+];
+
+// packs/effect-ts/checks/src/rules/until-named.ts
+var UNTIL_NAMED = [
+  ...HABIT_CHECKS.map(([rule, key]) => ({
+    rule,
+    key,
+    looksAt: "are backend",
+    ifNone: "name the server folders in scopes.backend, or take the key out"
+  })),
+  ...HANDMADE_CHECKS.map(([rule, key]) => ({
+    rule,
+    key,
+    looksAt: "use Effect",
+    ifNone: "take the key out"
+  }))
+];
 
 // packs/effect-ts/checks/src/rules/required-imports.ts
 var ID = "required-imports";
@@ -12738,7 +14944,7 @@ var unitLayer = (row) => ({
   empty: false
 });
 function judgeRequiredImports(sources, config, root) {
-  const cache = new Map(sources.map((file) => [file.path, file]));
+  const cache = parsedBeside(sources);
   const violations = [];
   const rows = (config.requiredImports ?? []).map((row) => {
     const area = row.from.join(", ");
@@ -12784,7 +14990,113 @@ var requiredImports = {
     summary: "`requiredImports` \uD589\uC758 \uC601\uC5ED(`perUnit`\uC774\uBA74 \uB2E8\uC704\uB9C8\uB2E4)\uC774 \uC815\uD55C \uD328\uD0A4\uC9C0\uB97C \uAC12\uC73C\uB85C import\uD558\uC9C0 \uC54A\uC74C"
   },
   run: (sources, config, root) => judgeRequiredImports(sources, config, root).violations,
-  examined: (config, root) => judgeRequiredImports([], config, root).rows.reduce((total, row) => total + row.files, 0)
+  examined: (config, root, sources) => judgeRequiredImports(sources, config, root).rows.reduce((total, row) => total + row.files, 0)
+};
+
+// packs/effect-ts/checks/src/rules/scopes.ts
+import { existsSync as existsSync19 } from "fs";
+import { join as join21 } from "path";
+var ID2 = "scope-reads-nothing";
+var CODE = /\.[cm]?[jt]sx?$/;
+var KEY = "packs.effect-ts.config";
+var DEFAULT_WORKFLOWS = ".github/workflows/*.yml .github/workflows/*.yaml";
+var finding = (message) => ({
+  check: ID2,
+  path: ".agent-packs.yaml",
+  line: 0,
+  message
+});
+var unmatched = (key, patterns, matches, read = "the check reads (.ts/.tsx under roots, after exclude)") => patterns.filter((pattern) => !matches(new Bun.Glob(pattern))).map((pattern) => finding(`${KEY}.${key}: \`${pattern}\` matches no file ${read}, so nothing is judged under it: point it at the code, or take it out of the list (\`[]\` says there is none)`));
+var among = (paths) => (glob) => paths.some((path) => glob.match(path));
+var above = (paths) => (glob) => paths.some((path) => path.split("/").slice(0, -1).some((_, at, parts) => glob.match(parts.slice(0, at + 1).join("/"))));
+function scopes(sources, config) {
+  const paths = sources.map((file) => file.path);
+  const backend = paths.some((path) => inScope(path, config.scopes.backend) && !inScope(path, config.scopes.browser));
+  const lists = [
+    ["entry", config.scopes.entry, DEFAULT_ENTRY],
+    ["backend", config.scopes.backend, DEFAULT_BACKEND],
+    ["portImplementations", config.scopes.portImplementations, DEFAULT_PORT_IMPLEMENTATIONS],
+    ["browser", config.scopes.browser, undefined]
+  ];
+  return lists.flatMap(([scope, patterns, defaults]) => {
+    if (patterns !== defaults)
+      return unmatched(`scopes.${scope}`, patterns, among(paths));
+    if (!backend || paths.some((path) => inScope(path, patterns)))
+      return [];
+    return [
+      finding(`${KEY}.scopes.${scope} is left to its default (${patterns.join(", ")}), which matches no file while scopes.backend does: name the folder that holds it, or write \`scopes.${scope}: []\``)
+    ];
+  });
+}
+function layerLists(sources, config, root) {
+  const include = config.layerInclude ?? [];
+  const extra = include.length === 0 ? [] : loadMatchingSources(root, config.roots, include, config.layerExclude ?? [], parsedBeside(sources));
+  const paths = [...new Set([...sources, ...extra].map((file) => file.path))];
+  const exclude = [...config.layerExclude ?? [], "**/node_modules/**"];
+  const placed = (glob) => {
+    if (among(paths)(glob))
+      return true;
+    for (const path of glob.scanSync({ cwd: root, dot: true }))
+      if (CODE.test(path) && !inScope(path, exclude))
+        return true;
+    return false;
+  };
+  return [
+    ...config.layers.flatMap((layer) => layer.empty ? [] : unmatched(`layers.${layer.name}.paths`, layer.paths, placed, "of code in the repository, the excluded ones counted")),
+    ...unmatched("moduleBoundary", config.moduleBoundary ?? [], above(paths)),
+    ...unmatched("layerInclude", include, among(paths))
+  ];
+}
+function areas(sources, config, root) {
+  const reach = config.reach ?? [];
+  const required = config.requiredImports ?? [];
+  const globs = [...reach, ...required].flatMap((row) => row.from);
+  if (globs.length === 0)
+    return [];
+  const paths = loadMatchingSources(root, config.roots, globs, [], parsedBeside(sources)).map((file) => file.path);
+  const without = (exclude) => paths.filter((path) => !inScope(path, exclude));
+  return [
+    ...reach.flatMap((rule) => unmatched(`reach.${rule.name}.from`, rule.from, among(without(rule.exclude ?? [])))),
+    ...required.flatMap((row) => {
+      const found = among(without([...row.exclude, ...TEST_GLOBS, ...DEFAULT_GENERATED_EXEMPT]));
+      return row.from.some((glob) => found(new Bun.Glob(glob))) ? unmatched(`requiredImports.${row.name}.from`, row.from, found) : [];
+    })
+  ];
+}
+function fileLists(config, root) {
+  const onDisk = (glob) => [...new Bun.Glob(glob).scanSync({ cwd: root })].length > 0;
+  const tsconfigs = config.tsconfigs.filter((pattern) => /[*?[{]/.test(pattern));
+  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync19(join21(root, pattern)));
+  const tests = config.testNames;
+  const workflows = config.ciWorkflow?.workflows ?? [];
+  const someWorkflow = workflows.join(" ") !== DEFAULT_WORKFLOWS && scanFiles(root, workflows, []).length > 0;
+  return [
+    ...namesOne ? tsconfigs.filter((pattern) => !onDisk(pattern)).map((pattern) => finding(`${KEY}.tsconfigs: \`${pattern}\` matches no file: name the tsconfigs that exist, or take it out of the list`)) : [],
+    ...(tests?.globs ?? []).filter((pattern) => scanFiles(root, [pattern], tests?.exclude ?? []).length === 0).map((pattern) => finding(`${KEY}.testNames.globs: \`${pattern}\` matches no file, so no test name is judged under it: point it at the tests or take it out`)),
+    ...someWorkflow ? workflows.filter((pattern) => scanFiles(root, [pattern], []).length === 0).map((pattern) => finding(`${KEY}.ciWorkflow.workflows: \`${pattern}\` matches no file: point it at the workflows or take it out`)) : []
+  ];
+}
+var unjudged = (sources, config, root) => UNTIL_NAMED.filter(({ rule, key }) => config[key] !== undefined && rule.examined(config, root, sources) === 0).map(({ rule, key, looksAt, ifNone }) => finding(`${KEY}.${key}: ${rule.info.id} looked at no file (0 of ${sources.length} files ${looksAt}), so nothing was judged: ${ifNone}`));
+var scopeReadsNothing = {
+  info: {
+    id: ID2,
+    rules: ["ENF-5"],
+    summary: "\uC544\uBB34 \uD30C\uC77C\uB3C4 \uB9DE\uC9C0 \uC54A\uB294 \uC124\uC815\uC758 glob, \uCF30\uB294\uB370 \uBCF8 \uD30C\uC77C\uC774 0\uAC1C\uC778 \uC190\uBC84\uB987 \uAC80\uC0AC: \uAC80\uC0AC\uAC00 \uB9D0\uC5C6\uC774 \uBE44\uC5B4 \uC9C0\uB098\uAC04\uB2E4"
+  },
+  run: (sources, config, root) => {
+    const paths = sources.map((file) => file.path);
+    const server = sources.filter((file) => !inScope(file.path, config.scopes.browser)).map((file) => file.path);
+    return [
+      ...scopes(sources, config),
+      ...layerLists(sources, config, root),
+      ...areas(sources, config, root),
+      ...unmatched("silentDrop.strict", config.silentDrop?.strict ?? [], among(server)),
+      ...unmatched("sensitiveLog.client", config.sensitiveLog?.client ?? [], among(paths)),
+      ...fileLists(config, root),
+      ...unjudged(sources, config, root)
+    ];
+  },
+  examined: everySource
 };
 
 // packs/effect-ts/checks/src/rules/internal-lint.ts
@@ -12923,13 +15235,15 @@ var taggedErrorTags = {
       const first = all.find((other) => other.tag === error.tag);
       return first !== undefined && first !== error ? [at(`tag "${error.tag}" is already declared at ${first.file.path}:${lineOf(first.file.text, first.node.start)}: tags are unique`)] : [];
     });
-  }
+  },
+  examined: everySource
 };
 var insideTheProgram = (file, config) => !inScope(file.path, config.scopes.entry) && !inScope(file.path, config.scopes.browser);
+var programFiles = (sources, config) => sources.filter((file) => insideTheProgram(file, config));
 var RUN = /^run(Promise|Fork|Sync|Callback)(Exit|With)?$|^runMain$/;
 var runOnlyAtEntry = {
   info: { id: "effect-run-only-at-entry", rules: ["RUN-1", "LAY-7"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C Effect\uB97C \uC2E4\uD589\uD558\uB294 run*\xB7ManagedRuntime.make" },
-  run: (sources, config) => sources.filter((file) => insideTheProgram(file, config)).flatMap((file) => [...walk(file.program)].filter((node) => {
+  run: (sources, config) => programFiles(sources, config).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type === "MemberExpression") {
       const object = name(child(node, "object"));
       const property = name(child(node, "property"));
@@ -12938,16 +15252,18 @@ var runOnlyAtEntry = {
     if (node.type === "ObjectPattern")
       return children(node, "properties").some((property) => RUN.test(name(child(property, "key")) ?? ""));
     return false;
-  }).map((node) => violation("effect-run-only-at-entry", file, node, "Effects run only at the entry: return the Effect instead")))
+  }).map((node) => violation("effect-run-only-at-entry", file, node, "Effects run only at the entry: return the Effect instead"))),
+  examined: (config, _root, sources) => programFiles(sources, config).length
 };
 var envOnlyAtEntry = {
   info: { id: "env-only-at-entry", rules: ["CFG-1"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C process.env\xB7Bun.env \uC9C1\uC811 \uC77D\uAE30" },
-  run: (sources, config) => sources.filter((file) => insideTheProgram(file, config)).flatMap((file) => [...walk(file.program)].filter((node) => {
+  run: (sources, config) => programFiles(sources, config).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type !== "MemberExpression" || name(child(node, "property")) !== "env")
       return false;
     const object = name(child(node, "object"));
     return object === "process" || object === "Bun";
-  }).map((node) => violation("env-only-at-entry", file, node, "the environment is read through Config (or by the entry), never directly")))
+  }).map((node) => violation("env-only-at-entry", file, node, "the environment is read through Config (or by the entry), never directly"))),
+  examined: (config, _root, sources) => programFiles(sources, config).length
 };
 var sized = (sources, config) => sources.flatMap((file) => {
   const limit = inScope(file.path, TEST_GLOBS) ? undefined : resolveFileLineLimit(file.path, config.maxFileLines);
@@ -12956,7 +15272,7 @@ var sized = (sources, config) => sources.flatMap((file) => {
 var maxFileLines = {
   info: {
     id: "max-file-lines",
-    legacyRowCountsFile: true,
+    rowIsSize: true,
     rules: ["ARC-10"],
     summary: "\uC124\uC815\uB41C \uC904 \uC218 \uC0C1\uD55C(\uAE30\uBCF8 900\uC904)\uC744 \uB118\uB294 \uC18C\uC2A4 \uD30C\uC77C(\uC0DD\uC131 \uD30C\uC77C\uACFC \uC2DC\uD5D8 \uC81C\uC678)"
   },
@@ -12968,11 +15284,13 @@ var maxFileLines = {
       metric: lines,
       message: `${lines} lines: a file this long is searched, no longer read; split it by meaning, never to meet a number (limit ${limit})`
     }
-  ] : [])
+  ] : []),
+  examined: (config, _root, sources) => sized(sources, config).length
 };
 var longFile = {
   info: {
     id: "long-file",
+    rowIsSize: true,
     rules: ["ARC-10"],
     severity: "warning",
     summary: "\uACBD\uACE0 \uC904 \uC218(\uAE30\uBCF8 600\uC904)\uB97C \uB118\uACE0 \uC0C1\uD55C \uC774\uD558\uC778 \uC18C\uC2A4 \uD30C\uC77C. \uC54C\uB9AC\uAE30\uB9CC \uD55C\uB2E4"
@@ -12988,7 +15306,8 @@ var longFile = {
         message: `${lines} lines: a hint, not a limit (fails above ${limit}); split only where it holds more than one responsibility`
       }
     ] : []);
-  }
+  },
+  examined: (config, _root, sources) => sized(sources, config).length
 };
 var lineSlack = (config) => (check, path) => {
   if (check !== maxFileLines.info.id)
@@ -13132,7 +15451,8 @@ var noSilentSwallow = {
       }
       return message === undefined ? [] : [violation("no-silent-swallow", file, target, message)];
     });
-  })
+  }),
+  examined: everySource
 };
 
 // packs/effect-ts/checks/src/rules/observability.ts
@@ -13267,7 +15587,7 @@ var pipeOf = (node) => {
   const [object, method] = member(callee.type === "CallExpression" ? child(callee, "callee") : callee) ?? [];
   return object === "Effect" && (method === "fn" || method === "fnUntraced") ? { source: undefined, steps: args.slice(1) } : undefined;
 };
-var NOTHING = { error: false, defect: false, tags: new Set };
+var NOTHING2 = { error: false, defect: false, tags: new Set };
 var tagsOf = (node) => {
   const all = node?.type === "ArrayExpression" ? children(node, "elements") : node === undefined ? [] : [node];
   const tags = all.flatMap((one) => stringOf(one) ?? []);
@@ -13365,31 +15685,31 @@ var answersOnly = (handler) => {
 var after = (before, step, dataFirst = false) => {
   const [object, method = ""] = combinator(step) ?? [];
   if (object !== "Effect")
-    return NOTHING;
+    return NOTHING2;
   if (/^tap(?:Error|Cause|Defect)/.test(method))
     return tapped(step, before);
   if (NO_NEW_FAILURE.has(method))
     return before;
   if (step.type !== "CallExpression")
-    return NOTHING;
+    return NOTHING2;
   const args = children(step, "arguments").slice(dataFirst ? 1 : 0);
   if (method === "tap")
-    return tapsALog(args[0]) ? before : NOTHING;
+    return tapsALog(args[0]) ? before : NOTHING2;
   if (!HANDLERS.has(method))
-    return NOTHING;
+    return NOTHING2;
   const handlers = args.slice(method === "catchTag" || method === "catchIf" ? 1 : 0).flatMap((argument) => argument.type === "ObjectExpression" ? children(argument, "properties").map((one) => child(one, "value") ?? one) : [argument]);
-  return handlers.every(answersOnly) ? before : NOTHING;
+  return handlers.every(answersOnly) ? before : NOTHING2;
 };
 var coveredBy = (node) => {
   if (node === undefined)
-    return NOTHING;
+    return NOTHING2;
   const pipe = pipeOf(node);
   if (pipe !== undefined)
     return pipe.steps.reduce((covered, step) => after(covered, step), coveredBy(pipe.source));
   if (node.type !== "CallExpression" || member(child(node, "callee"))?.[0] !== "Effect")
-    return NOTHING;
+    return NOTHING2;
   const [first, ...rest] = children(node, "arguments");
-  return first === undefined || rest.length === 0 || isFunction2(first) || stringOf(first) !== undefined ? NOTHING : after(coveredBy(first), node, true);
+  return first === undefined || rest.length === 0 || isFunction2(first) || stringOf(first) !== undefined ? NOTHING2 : after(coveredBy(first), node, true);
 };
 var onRecord = (covered, method, args) => {
   if (method === "catchCause")
@@ -13522,6 +15842,7 @@ function dropsOf(file, strict) {
   }
   return found;
 }
+var serverFiles = (sources, config) => sources.filter((file) => !inScope(file.path, config.scopes.browser));
 var silentDrop = {
   info: {
     id: "silent-drop",
@@ -13532,16 +15853,15 @@ var silentDrop = {
     const on = config.silentDrop;
     if (on === undefined)
       return [];
-    return sources.flatMap((file) => {
-      if (inScope(file.path, config.scopes.browser))
-        return [];
+    return serverFiles(sources, config).flatMap((file) => {
       const found = dropsOf(file, inScope(file.path, on.strict));
       if (found.length === 0)
         return [];
       const swallowed = new Set(noSilentSwallow.run([file], config, root).map((one) => one.line));
       return found.map((drop) => violation("silent-drop", file, drop.node, `${drop.what} with no log, metric or rethrow: record the cause (a failure-policy comment does not excuse this check)`)).filter((one) => !swallowed.has(one.line));
     });
-  }
+  },
+  examined: (config, _root, sources) => config.silentDrop === undefined ? 0 : serverFiles(sources, config).length
 };
 var isText = (node) => node?.type === "TemplateLiteral" || stringOf(node) !== undefined;
 var ANNOTATE = new Set([
@@ -13624,12 +15944,13 @@ var sensitiveLog = {
   run: (sources, config) => {
     const on = config.sensitiveLog;
     return on === undefined ? [] : sources.flatMap((file) => leaksIn(file, on));
-  }
+  },
+  examined: (config, _root, sources) => config.sensitiveLog === undefined ? 0 : sources.length
 };
 
 // packs/effect-ts/checks/src/rules/repo.ts
-import { existsSync as existsSync17, readFileSync as readFileSync19 } from "fs";
-import { join as join17 } from "path";
+import { existsSync as existsSync20, readFileSync as readFileSync23 } from "fs";
+import { join as join22 } from "path";
 var LOCKFILE = "bun.lock";
 var BUN_VERSION = /^bun@\d+\.\d+\.\d+(?:[-+].+)?$/;
 function ignoredAt(text, name) {
@@ -13645,7 +15966,7 @@ function ignoredAt(text, name) {
   }
   return at;
 }
-var examined = (root) => existsSync17(join17(root, "package.json")) ? 1 : 0;
+var examined2 = (root) => existsSync20(join22(root, "package.json")) ? 1 : 0;
 var lockfileRule = {
   info: {
     id: "lockfile",
@@ -13654,10 +15975,10 @@ var lockfileRule = {
     severity: "warning"
   },
   run: (_sources, _config, root) => {
-    if (examined(root) === 0)
+    if (examined2(root) === 0)
       return [];
-    const gitignore = join17(root, ".gitignore");
-    const line = existsSync17(gitignore) ? ignoredAt(readFileSync19(gitignore, "utf8"), LOCKFILE) : 0;
+    const gitignore = join22(root, ".gitignore");
+    const line = existsSync20(gitignore) ? ignoredAt(readFileSync23(gitignore, "utf8"), LOCKFILE) : 0;
     if (line > 0)
       return [
         {
@@ -13667,7 +15988,7 @@ var lockfileRule = {
           message: `.gitignore ignores ${LOCKFILE}: remove the line and commit the lockfile`
         }
       ];
-    if (existsSync17(join17(root, LOCKFILE)))
+    if (existsSync20(join22(root, LOCKFILE)))
       return [];
     return [
       {
@@ -13678,7 +15999,7 @@ var lockfileRule = {
       }
     ];
   },
-  examined: (_config, root) => examined(root)
+  examined: (_config, root) => examined2(root)
 };
 var toolchainPinnedRule = {
   info: {
@@ -13704,23 +16025,28 @@ var toolchainPinnedRule = {
       }
     ];
   },
-  examined: (_config, root) => examined(root)
+  examined: (_config, root) => examined2(root)
 };
 
 // packs/effect-ts/checks/src/rules/std.ts
+import { existsSync as existsSync21 } from "fs";
+import { join as join23 } from "path";
 var COMMANDS = ["bun run check", "vp lint", "pack-effect-ts check"];
 var TEST_FILES = ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/test/**/*.ts", "**/tests/**/*.ts"];
 var ciWorkflowRule = {
   info: stdCheckInfo("ci-workflow", ["ENF-15"]),
-  run: (_sources, config, root) => config.ciWorkflow === undefined ? [] : ciWorkflow(root, { stack: "ts", config: config.ciWorkflow, commands: COMMANDS })
+  run: (_sources, config, root) => config.ciWorkflow === undefined ? [] : ciWorkflow(root, { stack: "ts", config: config.ciWorkflow, commands: COMMANDS }),
+  examined: (config, root) => config.ciWorkflow === undefined ? 0 : scanFiles(root, config.ciWorkflow.workflows, []).length
 };
 var renovatePresetRule = {
   info: stdCheckInfo("renovate-preset", ["ENF-14"]),
-  run: (_sources, config, root) => config.renovatePreset === undefined ? [] : renovatePreset(root, config.renovatePreset)
+  run: (_sources, config, root) => config.renovatePreset === undefined ? [] : renovatePreset(root, config.renovatePreset),
+  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync21(join23(root, file))) === true ? 1 : 0
 };
 var testNamesRule = {
   info: stdCheckInfo("test-names", ["TST-13"]),
-  run: (_sources, config, root) => config.testNames === undefined ? [] : testNames(root, config.testNames, TEST_FILES)
+  run: (_sources, config, root) => config.testNames === undefined ? [] : testNames(root, config.testNames, TEST_FILES),
+  examined: (config, root) => config.testNames === undefined ? 0 : scanFiles(root, config.testNames.globs ?? TEST_FILES, config.testNames.exclude).length
 };
 var STACK_POLICY_CHECKS = [
   {
@@ -13746,8 +16072,8 @@ var STACK_POLICY_CHECKS = [
 ];
 
 // packs/effect-ts/checks/src/rules/tsconfig-base.ts
-import { existsSync as existsSync18 } from "fs";
-import { join as join18 } from "path";
+import { existsSync as existsSync22 } from "fs";
+import { join as join24 } from "path";
 // packs/effect-ts/checks/tsconfig.compiler.json
 var tsconfig_compiler_default = {
   compilerOptions: {
@@ -13774,11 +16100,14 @@ var MODULE_PAIRS = [
   [module, moduleResolution],
   ["NodeNext", "NodeNext"]
 ];
-var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync18(join18(root, file)));
+var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync22(join24(root, file)));
 var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
 var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
+var SHIPPED = new Set(["noEmit", "target"]);
+var emits = (options) => options["noEmit"] === false && (options["outDir"] !== undefined || options["declaration"] === true);
 function optionDifferences(options) {
-  const differing = Object.entries(flags).flatMap(([key, value]) => caseBlind(options[key]) === caseBlind(value) ? [] : [`${key} is ${written(options[key])} (write ${JSON.stringify(value)})`]);
+  const building = emits(options);
+  const differing = Object.entries(flags).flatMap(([key, value]) => building && SHIPPED.has(key) || caseBlind(options[key]) === caseBlind(value) ? [] : [`${key} is ${written(options[key])} (write ${JSON.stringify(value)})`]);
   const pair = [options["module"], options["moduleResolution"]];
   if (MODULE_PAIRS.some((allowed) => allowed.every((value, index) => caseBlind(pair[index]) === caseBlind(value))))
     return differing;
@@ -13797,25 +16126,31 @@ function difference(chain) {
   ];
   return found.length === 0 ? undefined : found.join(". ");
 }
+function heldMessage(root, path) {
+  try {
+    return difference(readLinks(join24(root, path), { strictExtends: true }));
+  } catch (error) {
+    return `not readable as JSONC with its extends: ${String(error)}`;
+  }
+}
+function judged2(root, commands) {
+  const own = rootConfig(root);
+  return new Set([...own === undefined ? [] : [own], ...commands.keys()]);
+}
 var tsconfigBase = {
   info: {
     id: "tsconfig-base",
     rules: ["ENF-13"],
     summary: "\uB8E8\uD2B8 tsconfig\uC758 compilerOptions\uAC00 \uD329\uC758 \uCEF4\uD30C\uC77C\uB7EC \uBC14\uD0D5\uACFC \uB2E4\uB974\uAC70\uB098 @effect/language-service \uC124\uC815\uC774 tsc\uB97C \uB9C9\uC9C0 \uBABB\uD568"
   },
-  run: (_sources, _config, root) => {
-    const path = rootConfig(root);
-    if (path === undefined)
-      return [];
-    let message;
-    try {
-      message = difference(readLinks(join18(root, path), { strictExtends: true }));
-    } catch (error) {
-      message = `not readable as JSONC with its extends: ${String(error)}`;
-    }
-    return message === undefined ? [] : [{ check: "tsconfig-base", path, line: 0, message }];
+  run: (_sources, config, root) => {
+    const commands = commandedProjects(config, root);
+    return [...judged2(root, commands)].flatMap((path) => {
+      const message = heldMessage(root, path);
+      return message === undefined ? [] : [typeCheckedBy({ check: "tsconfig-base", path, line: 0, message }, commands)];
+    });
   },
-  examined: (_config, root) => rootConfig(root) === undefined ? 0 : 1
+  examined: (config, root) => judged2(root, commandedProjects(config, root)).size
 };
 var probe = (id, kind, compilerOptions, expectedMessage) => ({
   id,
@@ -13967,10 +16302,10 @@ var forkedIn = (node) => {
     if (call.type !== "CallExpression")
       continue;
     const pipe = pipeOf(call);
-    const fork = pipe?.steps.find((step) => isFork(step));
+    const fork = pipe?.steps.find((step) => isFork2(step));
     if (fork !== undefined)
       spans.push([call.start, fork.start]);
-    if (!isFork(call))
+    if (!isFork2(call))
       continue;
     const [first] = children(call, "arguments");
     if (first !== undefined && first.type !== "ObjectExpression")
@@ -13978,7 +16313,7 @@ var forkedIn = (node) => {
   }
   return spans;
 };
-var isFork = (node) => {
+var isFork2 = (node) => {
   const [object, method = ""] = combinator(node) ?? [];
   return object === "Effect" && method.startsWith("fork");
 };
@@ -14051,7 +16386,8 @@ var loopDefect = {
     summary: "\uC2E4\uD328\uB294 \uCC98\uB9AC\uD558\uACE0 defect\uB294 \uADF8\uB0E5 \uB118\uAE30\uB294 \uBC18\uBCF5 \uACE0\uB9AC: defect \uD558\uB098\uC5D0 \uACE0\uB9AC\uAC00 \uB05D\uB09C\uB2E4. \uC54C\uB9AC\uAE30\uB9CC \uD55C\uB2E4"
   },
   run: (sources) => sources.flatMap((file) => loopsIn(file).flatMap((at) => marked(file, at, REASON) ? [] : [violation("loop-defect", file, at, MESSAGE)])),
-  marked: (sources) => sources.reduce((sum, file) => sum + loopsIn(file).filter((at) => marked(file, at, REASON)).length, 0)
+  marked: (sources) => sources.reduce((sum, file) => sum + loopsIn(file).filter((at) => marked(file, at, REASON)).length, 0),
+  examined: (_config, _root, sources) => sources.filter((file) => !isTestPath(file.path)).length
 };
 
 // packs/effect-ts/checks/src/rules/repeats.ts
@@ -14117,16 +16453,17 @@ var repeatedElement = {
       const found = againIn(file, node);
       return (found?.again ?? []).map((copy) => violation("repeated-element", file, copy, `\`${file.text.slice(copy.start, copy.end).slice(0, 60)}\` is in ${found?.what} twice: a merge without a conflict keeps both copies of a line; remove one`));
     });
-  })
+  }),
+  examined: (_config, _root, sources) => sources.filter((file) => !isTestPath(file.path)).length
 };
 
 // packs/effect-ts/checks/src/rules/test-globals.ts
-import { readFileSync as readFileSync21 } from "fs";
-import { dirname as dirname7, join as join20 } from "path";
+import { readFileSync as readFileSync25 } from "fs";
+import { join as join26 } from "path";
 
 // packs/effect-ts/checks/src/rules/test-source.ts
-import { readdirSync as readdirSync7, readFileSync as readFileSync20 } from "fs";
-import { join as join19 } from "path";
+import { readdirSync as readdirSync7, readFileSync as readFileSync24 } from "fs";
+import { join as join25 } from "path";
 var TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 var SKIPPED2 = {
   ".git": true,
@@ -14142,7 +16479,6 @@ var SKIPPED2 = {
   ".turbo": true,
   ".next": true
 };
-var UNREADABLE = ["EACCES", "EPERM", "ENOTDIR", "EISDIR", "ELOOP"];
 var SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 var NARROWING = { filter: true, endsWith: true, test: true };
 var CONTENT_READS = /^(?:readFile(?:Sync|String)?|text|json)$/;
@@ -14160,12 +16496,19 @@ var FS_MODULES = {
 };
 var FS_READS = { readFile: true, readFileSync: true };
 var ITERATORS = { map: true, flatMap: true, forEach: true, filter: true };
-function testFiles(root, under = "") {
-  const dir = join19(root, under);
-  return unlessGone(() => readdirSync7(dir, { withFileTypes: true }), [], UNREADABLE).flatMap((entry) => {
+function readThere(path, read, none) {
+  try {
+    return unlessGone(read, none, ["ENOTDIR"]);
+  } catch (error) {
+    throw new Unavailable("TEST_UNREADABLE", `${path === "" ? "." : path} cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+function testFiles(root, exclude, under = "") {
+  const dir = join25(root, under);
+  return readThere(under, () => readdirSync7(dir, { withFileTypes: true }), []).flatMap((entry) => {
     const path = under === "" ? entry.name : `${under}/${entry.name}`;
     if (entry.isDirectory())
-      return SKIPPED2[entry.name] === true || isCargoOutput(dir, entry.name) ? [] : testFiles(root, path);
+      return SKIPPED2[entry.name] === true || isCargoOutput(dir, entry.name) || inScope(path, exclude) || inScope(`${path}/`, exclude) ? [] : testFiles(root, exclude, path);
     return entry.isFile() && TEST_FILE.test(entry.name) ? [path] : [];
   });
 }
@@ -14174,7 +16517,7 @@ function parseTest(path, text) {
     return parseSource(path, text);
   } catch (error) {
     if (error instanceof Unavailable && error.code === "PARSE_FAILED")
-      return;
+      return { path, why: error.message };
     throw error;
   }
 }
@@ -14184,7 +16527,7 @@ var stringValue = (node) => {
   const value = Reflect.get(node, "value");
   return typeof value === "string" ? value : undefined;
 };
-var UNKNOWN = { text: "\x00", anchored: false };
+var UNKNOWN2 = { text: "\x00", anchored: false };
 var HERE = { text: ".", anchored: true };
 function bindingOf(names, id) {
   const around = (names.bound.get(name(id) ?? "") ?? []).filter((binding) => binding.from <= id.start && id.start <= binding.to);
@@ -14326,12 +16669,12 @@ var isPathCall = (callee) => {
 };
 function pathOf(names, node, depth = 0) {
   if (node === undefined || depth > 8)
-    return UNKNOWN;
+    return UNKNOWN2;
   const at = (next) => pathOf(names, next, depth + 1);
   switch (node.type) {
     case "Literal": {
       const value = stringValue(node);
-      return value === undefined ? UNKNOWN : { text: value, anchored: value !== "" && !value.startsWith("/") && !SCHEME.test(value) };
+      return value === undefined ? UNKNOWN2 : { text: value, anchored: value !== "" && !value.startsWith("/") && !SCHEME.test(value) };
     }
     case "TemplateLiteral": {
       const quasis = children(node, "quasis").map((quasi) => {
@@ -14353,7 +16696,7 @@ function pathOf(names, node, depth = 0) {
       const callee = child(node, "callee");
       const args = children(node, "arguments");
       if (callee === undefined)
-        return UNKNOWN;
+        return UNKNOWN2;
       if (isPathCall(callee)) {
         const parts = args.map(at);
         return {
@@ -14367,12 +16710,12 @@ function pathOf(names, node, depth = 0) {
         const inner = at(args[0]);
         return { text: `${inner.text}/..`, anchored: inner.anchored };
       }
-      return name(child(callee, "object")) === "process" && name(child(callee, "property")) === "cwd" ? HERE : UNKNOWN;
+      return name(child(callee, "object")) === "process" && name(child(callee, "property")) === "cwd" ? HERE : UNKNOWN2;
     }
     case "NewExpression": {
       const [path, base] = children(node, "arguments");
       if (name(child(node, "callee")) !== "URL" || base === undefined)
-        return UNKNOWN;
+        return UNKNOWN2;
       const written = at(path).text;
       return { text: written, anchored: !SCHEME.test(written) && at(base).anchored };
     }
@@ -14380,7 +16723,7 @@ function pathOf(names, node, depth = 0) {
       const object = child(node, "object");
       if (object?.type === "MetaProperty")
         return HERE;
-      return ["pathname", "href"].includes(name(child(node, "property")) ?? "") ? at(object) : UNKNOWN;
+      return ["pathname", "href"].includes(name(child(node, "property")) ?? "") ? at(object) : UNKNOWN2;
     }
     case "Identifier": {
       if (name(node) === "__dirname" || name(node) === "__filename")
@@ -14393,7 +16736,7 @@ function pathOf(names, node, depth = 0) {
     case "AwaitExpression":
       return at(child(node, "argument"));
     default:
-      return UNKNOWN;
+      return UNKNOWN2;
   }
 }
 function picksSources(names, nodes, depth = 0) {
@@ -14531,11 +16874,15 @@ var testReadsSourceRule = {
     summary: "\uC18C\uC2A4 \uD30C\uC77C\uC758 \uAE00\uC744 \uC77D\uC5B4 \uB2E8\uC5B8\uD558\uB294 \uD14C\uC2A4\uD2B8",
     severity: "warning"
   },
-  run: (_sources, _config, root) => testFiles(root).flatMap((path) => {
-    const text = unlessGone(() => readFileSync20(join19(root, path), "utf8"), "", UNREADABLE);
+  run: (_sources, config, root) => testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
+    const text = readThere(path, () => readFileSync24(join25(root, path), "utf8"), "");
     const file = MAY_READ.test(text) ? parseTest(path, text) : undefined;
     if (file === undefined)
       return [];
+    if ("why" in file)
+      return [
+        { check: "test-reads-source", path, line: 0, message: `${file.why}: it is not judged` }
+      ];
     return sourceReads(file).flatMap(({ node, read }) => {
       const line = lineOf(file.text, node.start);
       if (excused(file, line))
@@ -14550,7 +16897,7 @@ var testReadsSourceRule = {
       ];
     });
   }),
-  examined: (_config, root) => testFiles(root).length
+  examined: (config, root) => testFiles(root, config.stackPolicy?.exclude ?? []).length
 };
 
 // packs/effect-ts/checks/src/rules/test-globals.ts
@@ -14743,30 +17090,39 @@ var handed = (node) => {
   const key = literalKey(second);
   return target === undefined || key === undefined ? undefined : [...target, key];
 };
-var helper = (root, from, specifier) => {
-  const base = join20(dirname7(from), specifier);
+var helper = (root, base, read) => {
+  if (read.has(base))
+    return read.get(base);
+  let found;
   for (const path of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
     if (!/\.tsx?$/.test(path))
       continue;
-    const text = unlessGone(() => readFileSync21(join20(root, path), "utf8"), undefined, UNREADABLE);
-    if (text !== undefined)
-      return parseTest(path, text);
+    const text = readThere(path, () => readFileSync25(join26(root, path), "utf8"), undefined);
+    if (text === undefined)
+      continue;
+    found = parseTest(path, text);
+    break;
   }
-  return;
+  read.set(base, found);
+  return found;
 };
-var helperParts = (root, file) => {
+var helperParts = (root, file, unparsed, helpers) => {
   const imported = new Map;
+  const resolve = importResolver(root);
   for (const node of walk(file.program)) {
     if (node.type !== "ImportDeclaration")
       continue;
     const specifier = child(node, "source");
     const from = specifier === undefined ? undefined : Reflect.get(specifier, "value");
-    if (typeof from !== "string" || !from.startsWith("."))
+    if (typeof from !== "string")
+      continue;
+    const to = resolve(file.path, from, false);
+    if (to.kind !== "place")
       continue;
     for (const one of children(node, "specifiers")) {
       const local = name(child(one, "local"));
       if (local !== undefined)
-        imported.set(local, from);
+        imported.set(local, to.path);
     }
   }
   const used = new Map;
@@ -14785,9 +17141,13 @@ var helperParts = (root, file) => {
           used.set(name(inner) ?? "", true);
   }
   return [...used].flatMap(([own, whole]) => {
-    const module = helper(root, file.path, imported.get(own) ?? "");
+    const module = helper(root, imported.get(own) ?? "", helpers);
     if (module === undefined)
       return [];
+    if ("why" in module) {
+      unparsed.set(module.path, module.why);
+      return [];
+    }
     for (const node of walk(module.program)) {
       if (node.type !== "FunctionDeclaration" && node.type !== "VariableDeclarator")
         continue;
@@ -14801,7 +17161,7 @@ var helperParts = (root, file) => {
     return [];
   });
 };
-var leftIn = (root, file, globals) => {
+var leftIn = (root, file, globals, unparsed, helpers) => {
   const declared = declaredNames(file.program);
   const saved = savedIn(file.program);
   const restoring = new Set;
@@ -14811,7 +17171,7 @@ var leftIn = (root, file, globals) => {
     if (on !== undefined)
       taken.push(on);
   };
-  for (const part of [...afterParts(file.program), ...helperParts(root, file)])
+  for (const part of [...afterParts(file.program), ...helperParts(root, file, unparsed, helpers)])
     for (const node of walk(part)) {
       take(handed(node));
       for (const touch of touches(node)) {
@@ -14838,7 +17198,7 @@ var leftIn = (root, file, globals) => {
   return [...found].map(([path, line]) => ({ line, path }));
 };
 var isolates = (root) => {
-  const text = unlessGone(() => readFileSync21(join20(root, "package.json"), "utf8"), "{}", UNREADABLE);
+  const text = readThere("package.json", () => readFileSync25(join26(root, "package.json"), "utf8"), "{}");
   let script;
   try {
     const manifest = Bun.JSONC.parse(text);
@@ -14860,24 +17220,35 @@ var testGlobalLeft = {
     if (isolates(root))
       return [];
     const globals = new Set(config.testGlobals);
-    return testFiles(root).flatMap((path) => {
-      const text = unlessGone(() => readFileSync21(join20(root, path), "utf8"), "", UNREADABLE);
+    const unparsed = new Map;
+    const helpers = new Map;
+    const violation = (path, line, message) => ({
+      check: "test-global-left",
+      path,
+      line,
+      message
+    });
+    const found = testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
+      const text = readThere(path, () => readFileSync25(join26(root, path), "utf8"), "");
       const file = MAY_WRITE.test(text) ? parseTest(path, text) : undefined;
       if (file === undefined)
         return [];
-      return leftIn(root, file, globals).map((left) => ({
-        check: "test-global-left",
-        path,
-        line: left.line,
-        message: `\`${left.path}\` stays on the global for the test files that run after this one: take it away in afterEach, afterAll or a finally (as the last line of a test it is skipped when the test fails), or say why above this line with // test-global: <why>`
-      }));
+      if ("why" in file) {
+        unparsed.set(path, file.why);
+        return [];
+      }
+      return leftIn(root, file, globals, unparsed, helpers).map((left) => violation(path, left.line, `\`${left.path}\` stays on the global for the test files that run after this one: take it away in afterEach, afterAll or a finally (as the last line of a test it is skipped when the test fails), or say why above this line with // test-global: <why>`));
     });
+    return [
+      ...found,
+      ...[...unparsed].map(([path, why]) => violation(path, 0, `${why}: it is not judged`))
+    ];
   },
-  examined: (_config, root) => testFiles(root).length
+  examined: (config, root) => isolates(root) ? 0 : testFiles(root, config.stackPolicy?.exclude ?? []).length
 };
 
 // packs/effect-ts/checks/src/rules/casts.ts
-var ID2 = "no-unchecked-casts";
+var ID3 = "no-unchecked-casts";
 var MARKER = "unchecked-cast:";
 var REACH = 3;
 var UNTYPED_CALLS = [
@@ -15003,9 +17374,9 @@ function castMessage(file, node) {
     return;
   return "type assertion nothing checks: decode the value with Schema or narrow it with a guard; where it only widens, write `x satisfies T as T`, which the compiler checks";
 }
-var judged = new WeakMap;
+var judged3 = new WeakMap;
 function judge2(file) {
-  const known = judged.get(file);
+  const known = judged3.get(file);
   if (known !== undefined)
     return known;
   const casts = [...walk(file.program)].flatMap((node) => {
@@ -15027,32 +17398,33 @@ function judge2(file) {
   const refused = casts.filter((cast) => !reasoned.has(cast.line));
   const result = {
     marked: casts.length - refused.length,
-    violations: refused.map(({ node, message, line }) => violation(ID2, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
+    violations: refused.map(({ node, message, line }) => violation(ID3, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
   };
-  judged.set(file, result);
+  judged3.set(file, result);
   return result;
 }
 var noUncheckedCasts = {
   info: {
-    id: ID2,
+    id: ID3,
     rules: ["STY-8"],
     summary: "\uC774\uC720\uB97C \uC801\uC9C0 \uC54A\uC740 \uD0C0\uC785 \uB2E8\uC5B8(`as T`\xB7`<T>x`\xB7`as any`\xB7`as unknown`\xB7`!`)"
   },
   run: (sources) => sources.flatMap((file) => judge2(file).violations),
-  marked: (sources) => sources.reduce((sum, file) => sum + judge2(file).marked, 0)
+  marked: (sources) => sources.reduce((sum, file) => sum + judge2(file).marked, 0),
+  examined: everySource
 };
 
 // packs/effect-ts/checks/src/rules/union-split.ts
-import { existsSync as existsSync19, readFileSync as readFileSync22 } from "fs";
-import { join as join22, posix as posix8 } from "path";
+import { existsSync as existsSync23, readFileSync as readFileSync26 } from "fs";
+import { join as join28, posix as posix12 } from "path";
 
 // packs/effect-ts/checks/src/rules/union-types.ts
 import { createRequire as createRequire4 } from "module";
-import { join as join21, resolve as resolve5 } from "path";
+import { join as join27, resolve as resolve5 } from "path";
 async function load(root) {
   const typescript = installed(resolve5(root), "typescript");
   if (typescript !== undefined) {
-    const require2 = createRequire4(join21(resolve5(root), "package.json"));
+    const require2 = createRequire4(join27(resolve5(root), "package.json"));
     for (const specifier of ["typescript/async", "typescript/unstable/async"]) {
       let resolved;
       try {
@@ -15308,11 +17680,11 @@ async function domainsOf(root, probes, limitMs = ANSWER_LIMIT_MS) {
     clearTimeout(closing);
   }
 }
-var listed = (files) => files.length <= 3 ? files.join(", ") : `${files.slice(0, 3).join(", ")} and ${files.length - 3} more`;
+var listed2 = (files) => files.length <= 3 ? files.join(", ") : `${files.slice(0, 3).join(", ")} and ${files.length - 3} more`;
 async function answers(typescript, api, root, probes, about) {
   const files = [...new Set(probes.map((probe) => probe.file))];
-  about(listed(files));
-  const openFiles = files.map((file) => join21(root, file));
+  about(listed2(files));
+  const openFiles = files.map((file) => join27(root, file));
   const snapshot = await (api.createSnapshot ?? api.updateSnapshot)?.call(api, { openFiles });
   if (snapshot === undefined)
     throw new Unavailable("TYPES_UNAVAILABLE", `${root}: this TypeScript has no snapshot API the pack knows`);
@@ -15323,7 +17695,7 @@ async function answers(typescript, api, root, probes, about) {
   const byProject = new Map;
   for (const [index, probe] of probes.entries()) {
     about(probe.file);
-    const file = join21(root, probe.file);
+    const file = join27(root, probe.file);
     const project = await snapshot.getDefaultProjectForFile(file);
     const source = await project?.program.getSourceFile(file);
     const node = source === undefined ? undefined : nodeAt(source.text, source, probe.start, probe.end);
@@ -15339,7 +17711,7 @@ async function answers(typescript, api, root, probes, about) {
   for (const [project, placed] of byProject) {
     const { checker } = project;
     const options = project.compilerOptions ?? project.parsedCommandLine?.options ?? {};
-    about(listed([...new Set(placed.map(({ probe }) => probe.file))]));
+    about(listed2([...new Set(placed.map(({ probe }) => probe.file))]));
     const types = await checker.getTypeAtLocation(placed.map(({ node }) => node));
     for (const [at, { index, probe, source }] of placed.entries()) {
       about(probe.file);
@@ -15380,9 +17752,7 @@ async function answers(typescript, api, root, probes, about) {
   return { values, unresolved };
 }
 
-// packs/effect-ts/checks/src/rules/union-split.ts
-var ID3 = "unguarded-union-split";
-var GUIDE = "effect-dev-guide reference/style.md STY-14";
+// packs/effect-ts/checks/src/rules/union-split/syntax.ts
 var unwrap2 = (node) => node.type === "ChainExpression" || node.type === "TSNonNullExpression" ? unwrap2(child(node, "expression") ?? node) : node;
 var textOf2 = (file, node) => file.text.slice(node.start, node.end).replace(/\?\./g, ".").replace(/[\s!]/g, "");
 var baseOf = (subject) => {
@@ -15412,6 +17782,80 @@ var objectOf = (node) => {
   const object = node.type === "MemberExpression" ? child(node, "object") : undefined;
   return object === undefined ? {} : { object: { start: object.start, end: object.end } };
 };
+var EXITS = {
+  ReturnStatement: true,
+  ThrowStatement: true,
+  ContinueStatement: true,
+  BreakStatement: true
+};
+function exits(node) {
+  if (node === undefined)
+    return false;
+  if (node.type === "BlockStatement")
+    return exits(children(node, "body").at(-1));
+  if (node.type === "IfStatement")
+    return exits(child(node, "consequent")) && exits(child(node, "alternate"));
+  return EXITS[node.type] === true;
+}
+var keysOf = (pattern) => children(pattern, "properties").flatMap((property) => {
+  const key = child(property, "key");
+  return name(key) ?? literalString(key) ?? [];
+});
+function* ownNodes(node) {
+  yield node;
+  for (const value of Object.values(node))
+    for (const item of Array.isArray(value) ? value : [value])
+      if (isNode(item) && FUNCTIONS4[item.type] !== true)
+        yield* ownNodes(item);
+}
+function boundNames(pattern) {
+  const under = (key) => {
+    const inner = child(pattern, key);
+    return inner === undefined ? [] : boundNames(inner);
+  };
+  switch (pattern.type) {
+    case "Identifier":
+      return [pattern];
+    case "ObjectPattern":
+      return children(pattern, "properties").flatMap((property) => {
+        const value = child(property, property.type === "RestElement" ? "argument" : "value");
+        return value === undefined ? [] : boundNames(value);
+      });
+    case "ArrayPattern":
+      return children(pattern, "elements").flatMap(boundNames);
+    case "AssignmentPattern":
+      return under("left");
+    case "RestElement":
+      return under("argument");
+    default:
+      return [];
+  }
+}
+var FUNCTIONS4 = {
+  FunctionDeclaration: true,
+  FunctionExpression: true,
+  ArrowFunctionExpression: true
+};
+var textOfCallee = (file, call) => textOf2(file, child(call, "callee") ?? call);
+var WRAPS = {
+  BlockStatement: true,
+  IfStatement: true,
+  TryStatement: true,
+  CatchClause: true,
+  LabeledStatement: true
+};
+function endsFunction(node, up) {
+  const parent = up.get(node);
+  if (parent === undefined)
+    return false;
+  if (FUNCTIONS4[parent.type] === true)
+    return true;
+  if (parent.type === "BlockStatement" && children(parent, "body").at(-1) !== node)
+    return false;
+  return WRAPS[parent.type] === true && endsFunction(parent, up);
+}
+
+// packs/effect-ts/checks/src/rules/union-split/condition.ts
 function compared(file, test, out, holds = true, joined = false) {
   const node = unwrap2(test);
   const add = (subject, value, probe, sign = holds) => {
@@ -15490,66 +17934,6 @@ function exempted(file, test, subject) {
     return object === undefined || !mentions(file, operand, object);
   });
 }
-var EXITS = {
-  ReturnStatement: true,
-  ThrowStatement: true,
-  ContinueStatement: true,
-  BreakStatement: true
-};
-function exits(node) {
-  if (node === undefined)
-    return false;
-  if (node.type === "BlockStatement")
-    return exits(children(node, "body").at(-1));
-  if (node.type === "IfStatement")
-    return exits(child(node, "consequent")) && exits(child(node, "alternate"));
-  return EXITS[node.type] === true;
-}
-function caseNames(type) {
-  switch (type.type) {
-    case "TSLiteralType":
-    case "TSNullKeyword":
-    case "TSUndefinedKeyword":
-      return [];
-    case "TSTypeReference":
-      return child(type, "typeArguments") === undefined ? [type] : undefined;
-    case "TSParenthesizedType": {
-      const inner = child(type, "typeAnnotation");
-      return inner === undefined ? undefined : caseNames(inner);
-    }
-    case "TSUnionType": {
-      const parts = children(type, "types").map(caseNames);
-      return parts.some((part) => part === undefined) ? undefined : parts.flatMap((part) => part ?? []);
-    }
-    default:
-      return;
-  }
-}
-var IN_LINE = {
-  BlockStatement: true,
-  ExpressionStatement: true,
-  ReturnStatement: true,
-  ThrowStatement: true,
-  VariableDeclaration: true,
-  VariableDeclarator: true,
-  SequenceExpression: true,
-  CallExpression: true,
-  ObjectExpression: true,
-  Property: true,
-  ArrayExpression: true,
-  TemplateLiteral: true
-};
-var namesLiterals = (rest) => rest.closing?.some(({ names }) => names.length === 0) === true;
-var asksType = (file, nodes, subject) => nodes.some((root) => [...walk(root)].some((one) => {
-  if (one.type !== "UnaryExpression" || Reflect.get(one, "operator") !== "typeof")
-    return false;
-  const argument = child(one, "argument");
-  return argument !== undefined && textOf2(file, unwrap2(argument)) === subject;
-}));
-var keysOf = (pattern) => children(pattern, "properties").flatMap((property) => {
-  const key = child(property, "key");
-  return name(key) ?? literalString(key) ?? [];
-});
 function narrows(file, test, subject, object) {
   const asks = (node, ...texts) => node !== undefined && texts.includes(textOf2(file, unwrap2(node)));
   for (const one of walk(test)) {
@@ -15783,6 +18167,49 @@ function certain(asked, above, node) {
   const discriminant = above.type === "SwitchStatement" ? child(above, "discriminant") : undefined;
   return discriminant !== undefined && textOf2(asked.file, unwrap2(discriminant)) === asked.subject;
 }
+
+// packs/effect-ts/checks/src/rules/union-split/evidence.ts
+function caseNames(type) {
+  switch (type.type) {
+    case "TSLiteralType":
+    case "TSNullKeyword":
+    case "TSUndefinedKeyword":
+      return [];
+    case "TSTypeReference":
+      return child(type, "typeArguments") === undefined ? [type] : undefined;
+    case "TSParenthesizedType": {
+      const inner = child(type, "typeAnnotation");
+      return inner === undefined ? undefined : caseNames(inner);
+    }
+    case "TSUnionType": {
+      const parts = children(type, "types").map(caseNames);
+      return parts.some((part) => part === undefined) ? undefined : parts.flatMap((part) => part ?? []);
+    }
+    default:
+      return;
+  }
+}
+var IN_LINE = {
+  BlockStatement: true,
+  ExpressionStatement: true,
+  ReturnStatement: true,
+  ThrowStatement: true,
+  VariableDeclaration: true,
+  VariableDeclarator: true,
+  SequenceExpression: true,
+  CallExpression: true,
+  ObjectExpression: true,
+  Property: true,
+  ArrayExpression: true,
+  TemplateLiteral: true
+};
+var namesLiterals = (rest) => rest.closing?.some(({ names }) => names.length === 0) === true;
+var asksType = (file, nodes, subject) => nodes.some((root) => [...walk(root)].some((one) => {
+  if (one.type !== "UnaryExpression" || Reflect.get(one, "operator") !== "typeof")
+    return false;
+  const argument = child(one, "argument");
+  return argument !== undefined && textOf2(file, unwrap2(argument)) === subject;
+}));
 function handedTo(node, ancestors, around) {
   let value = node;
   let returning = false;
@@ -15792,7 +18219,7 @@ function handedTo(node, ancestors, around) {
       break;
     if (above.type === "CallExpression")
       return children(above, "arguments").includes(value) && child(above, "typeArguments") === undefined ? { start: above.start, end: above.end } : undefined;
-    if (FUNCTIONS2[above.type] === true) {
+    if (FUNCTIONS4[above.type] === true) {
       if (child(above, "returnType") !== undefined)
         return;
       if (!returning && child(above, "body") !== value)
@@ -15835,7 +18262,7 @@ function evidenceOf(asked, lists, around) {
       const into = takenFrom(handed.find((text) => text === object) ?? handed.find((text) => text === subject));
       if (into !== undefined)
         for (const argument of args) {
-          const [param] = FUNCTIONS2[argument.type] === true ? children(argument, "params") : [];
+          const [param] = FUNCTIONS4[argument.type] === true ? children(argument, "params") : [];
           if (param?.type === "ObjectPattern")
             for (const key of keysOf(param))
               into.add(key);
@@ -15910,6 +18337,8 @@ function restUses(file, lists, subject, fn, around) {
   const plain = past(NO_GUARDS);
   return calls.size === 0 ? plain : { ...plain, guarded: { calls: [...calls.values()], past } };
 }
+
+// packs/effect-ts/checks/src/rules/union-split/guards.ts
 function isValue(node) {
   if (node === undefined)
     return false;
@@ -16003,23 +18432,6 @@ var HOLDS_UNDEFINED = {
   TSAnyKeyword: true,
   TSUnknownKeyword: true
 };
-function endsFunction(node, up) {
-  const parent = up.get(node);
-  if (parent === undefined)
-    return false;
-  if (FUNCTIONS2[parent.type] === true)
-    return true;
-  if (parent.type === "BlockStatement" && children(parent, "body").at(-1) !== node)
-    return false;
-  return WRAPS[parent.type] === true && endsFunction(parent, up);
-}
-var WRAPS = {
-  BlockStatement: true,
-  IfStatement: true,
-  TryStatement: true,
-  CatchClause: true,
-  LabeledStatement: true
-};
 function returnsTheRest(file, rest, subject, fn) {
   const members = returned(fn);
   const [only, ...more] = children(rest, "consequent");
@@ -16036,36 +18448,6 @@ function returnsTheRest(file, rest, subject, fn) {
 function declaredNarrow(fn) {
   const members = returned(fn);
   return members.length > 0 && members.every((one) => HOLDS_UNDEFINED[one.type] !== true && one.type !== "TSTypeReference");
-}
-function boundNames(pattern) {
-  const under = (key) => {
-    const inner = child(pattern, key);
-    return inner === undefined ? [] : boundNames(inner);
-  };
-  switch (pattern.type) {
-    case "Identifier":
-      return [pattern];
-    case "ObjectPattern":
-      return children(pattern, "properties").flatMap((property) => {
-        const value = child(property, property.type === "RestElement" ? "argument" : "value");
-        return value === undefined ? [] : boundNames(value);
-      });
-    case "ArrayPattern":
-      return children(pattern, "elements").flatMap(boundNames);
-    case "AssignmentPattern":
-      return under("left");
-    case "RestElement":
-      return under("argument");
-    default:
-      return [];
-  }
-}
-function* ownNodes(node) {
-  yield node;
-  for (const value of Object.values(node))
-    for (const item of Array.isArray(value) ? value : [value])
-      if (isNode(item) && FUNCTIONS2[item.type] !== true)
-        yield* ownNodes(item);
 }
 function assigns(statements, variable) {
   return statements.some((node) => {
@@ -16153,6 +18535,114 @@ var readsSibling = (file, subject, arms) => {
   return object !== undefined && arms.some((arm) => arm.body.some((branch) => readsOtherMember(file, branch, object, subject)));
 };
 var insteadOf = (file, subject, arms) => arms.every((arm) => yieldsValue(arm.body)) ? "table" : subject.endsWith("._tag") ? "valueTags" : readsSibling(file, subject, arms) ? "discriminators" : "when";
+
+// packs/effect-ts/checks/src/rules/union-split/match.ts
+var OPEN_END = /^Match\.(?:orElse|orElseAbsurd|option|result)$/;
+function pattern(file, step) {
+  const callee = child(step, "callee");
+  const args = children(step, "arguments");
+  const strings = (nodes) => nodes.flatMap((node) => fixedValue(file, node) ?? []);
+  const keys = (node) => node === undefined ? [] : children(node, "properties").flatMap((property) => {
+    const key = child(property, "key");
+    return name(key) ?? literalString(key) ?? [];
+  });
+  if (callee?.type === "CallExpression") {
+    const of = child(callee, "callee");
+    const kind = of === undefined ? "" : textOf2(file, of);
+    const field = literalString(children(callee, "arguments")[0]);
+    if (field === undefined)
+      return { literals: [] };
+    if (kind === "Match.discriminator")
+      return { literals: strings(args.slice(0, -1)), field };
+    return kind === "Match.discriminators" ? { literals: keys(args[0]), field } : { literals: [] };
+  }
+  switch (callee === undefined ? "" : textOf2(file, callee)) {
+    case "Match.when": {
+      const [first] = args;
+      if (first?.type !== "ObjectExpression")
+        return { literals: strings(args.slice(0, 1)) };
+      const [property] = children(first, "properties");
+      const field = name(child(property ?? first, "key"));
+      const value = strings(property === undefined ? [] : [child(property, "value") ?? property]);
+      return field === undefined ? { literals: [] } : { literals: value, field };
+    }
+    case "Match.whenOr":
+      return { literals: strings(args.slice(0, -1)) };
+    case "Match.tag":
+      return { literals: strings(args.slice(0, -1)), field: "_tag" };
+    case "Match.tags":
+      return { literals: keys(args[0]), field: "_tag" };
+    default:
+      return { literals: [] };
+  }
+}
+var REFUSES = /^(?:assertNever|absurd)$/;
+function orElseUses(file, steps, over, field) {
+  const step = steps.find((one) => one.type === "CallExpression" && textOfCallee(file, one) === "Match.orElse");
+  const [handler] = step === undefined ? [] : children(step, "arguments");
+  if (handler === undefined)
+    return {};
+  if (FUNCTIONS4[handler.type] !== true)
+    return REFUSES.test(name(child(handler, "property")) ?? name(handler) ?? "") ? "never" : {};
+  const [param] = children(handler, "params");
+  const body = child(handler, "body");
+  if (param === undefined || body === undefined)
+    return {};
+  const object = { start: over.start, end: over.end };
+  if (param.type === "ObjectPattern")
+    return { reads: keysOf(param), object };
+  const rest = name(param);
+  if (rest === undefined)
+    return {};
+  const subject = field === undefined ? rest : `${rest}.${field}`;
+  if (neverNames(refused(file, handler), subject))
+    return "never";
+  const around = step === undefined || child(handler, "returnType") !== undefined ? undefined : { start: step.start, end: step.end };
+  return {
+    ...restUses(file, [[body]], subject, handler, around),
+    ...field === undefined ? {} : { object }
+  };
+}
+function matchSplit(file, node) {
+  const callee = child(node, "callee");
+  if (callee?.type !== "MemberExpression" || name(child(callee, "property")) !== "pipe")
+    return;
+  const start = child(callee, "object");
+  const opened = start === undefined ? undefined : child(start, "callee");
+  if (start === undefined || opened === undefined)
+    return;
+  const by = textOf2(file, opened);
+  const steps = children(node, "arguments");
+  const open = steps.some((step) => OPEN_END.test(textOf2(file, step.type === "CallExpression" ? child(step, "callee") ?? step : step)));
+  const over = by === "Match.value" ? children(start, "arguments")[0] : by === "Match.type" ? children(child(start, "typeArguments") ?? start, "params")[0] : undefined;
+  if (!open || over === undefined)
+    return;
+  const found = steps.map((step) => pattern(file, step)).filter((one) => one.literals.length > 0);
+  const literals = [...new Set(found.flatMap((one) => one.literals))];
+  if (literals.length < 2)
+    return;
+  const field = found.find((one) => one.field !== undefined)?.field;
+  const subject = field === undefined ? textOf2(file, over) : `${textOf2(file, over)}.${field}`;
+  const rest = orElseUses(file, steps, over, field);
+  return {
+    line: lineOf(file.text, node.start),
+    kind: "match",
+    subject,
+    literals,
+    arms: found.length,
+    remainder: "default",
+    guard: rest === "never" ? "never" : namesLiterals(rest) ? "cases" : undefined,
+    instead: field === "_tag" ? "valueTags" : field === undefined ? "when" : "discriminators",
+    probe: {
+      start: over.start,
+      end: over.end,
+      ...field === undefined ? {} : { property: field },
+      ...rest === "never" ? {} : rest
+    }
+  };
+}
+
+// packs/effect-ts/checks/src/rules/union-split/splits.ts
 function distinct(arms) {
   const literals = new Set;
   let fresh = 0;
@@ -16286,120 +18776,10 @@ function typedByHand(call, up) {
   if (above?.type === "VariableDeclarator")
     return child(child(above, "id") ?? above, "typeAnnotation") !== undefined;
   if (above?.type === "ReturnStatement")
-    while (above !== undefined && FUNCTIONS2[above.type] !== true)
+    while (above !== undefined && FUNCTIONS4[above.type] !== true)
       above = up.get(above);
-  return above !== undefined && FUNCTIONS2[above.type] === true && child(above, "returnType") !== undefined;
+  return above !== undefined && FUNCTIONS4[above.type] === true && child(above, "returnType") !== undefined;
 }
-var OPEN_END = /^Match\.(?:orElse|orElseAbsurd|option|result)$/;
-function pattern(file, step) {
-  const callee = child(step, "callee");
-  const args = children(step, "arguments");
-  const strings = (nodes) => nodes.flatMap((node) => fixedValue(file, node) ?? []);
-  const keys = (node) => node === undefined ? [] : children(node, "properties").flatMap((property) => {
-    const key = child(property, "key");
-    return name(key) ?? literalString(key) ?? [];
-  });
-  if (callee?.type === "CallExpression") {
-    const of = child(callee, "callee");
-    const kind = of === undefined ? "" : textOf2(file, of);
-    const field = literalString(children(callee, "arguments")[0]);
-    if (field === undefined)
-      return { literals: [] };
-    if (kind === "Match.discriminator")
-      return { literals: strings(args.slice(0, -1)), field };
-    return kind === "Match.discriminators" ? { literals: keys(args[0]), field } : { literals: [] };
-  }
-  switch (callee === undefined ? "" : textOf2(file, callee)) {
-    case "Match.when": {
-      const [first] = args;
-      if (first?.type !== "ObjectExpression")
-        return { literals: strings(args.slice(0, 1)) };
-      const [property] = children(first, "properties");
-      const field = name(child(property ?? first, "key"));
-      const value = strings(property === undefined ? [] : [child(property, "value") ?? property]);
-      return field === undefined ? { literals: [] } : { literals: value, field };
-    }
-    case "Match.whenOr":
-      return { literals: strings(args.slice(0, -1)) };
-    case "Match.tag":
-      return { literals: strings(args.slice(0, -1)), field: "_tag" };
-    case "Match.tags":
-      return { literals: keys(args[0]), field: "_tag" };
-    default:
-      return { literals: [] };
-  }
-}
-var REFUSES = /^(?:assertNever|absurd)$/;
-function orElseUses(file, steps, over, field) {
-  const step = steps.find((one) => one.type === "CallExpression" && textOfCallee(file, one) === "Match.orElse");
-  const [handler] = step === undefined ? [] : children(step, "arguments");
-  if (handler === undefined)
-    return {};
-  if (FUNCTIONS2[handler.type] !== true)
-    return REFUSES.test(name(child(handler, "property")) ?? name(handler) ?? "") ? "never" : {};
-  const [param] = children(handler, "params");
-  const body = child(handler, "body");
-  if (param === undefined || body === undefined)
-    return {};
-  const object = { start: over.start, end: over.end };
-  if (param.type === "ObjectPattern")
-    return { reads: keysOf(param), object };
-  const rest = name(param);
-  if (rest === undefined)
-    return {};
-  const subject = field === undefined ? rest : `${rest}.${field}`;
-  if (neverNames(refused(file, handler), subject))
-    return "never";
-  const around = step === undefined || child(handler, "returnType") !== undefined ? undefined : { start: step.start, end: step.end };
-  return {
-    ...restUses(file, [[body]], subject, handler, around),
-    ...field === undefined ? {} : { object }
-  };
-}
-var textOfCallee = (file, call) => textOf2(file, child(call, "callee") ?? call);
-function matchSplit(file, node) {
-  const callee = child(node, "callee");
-  if (callee?.type !== "MemberExpression" || name(child(callee, "property")) !== "pipe")
-    return;
-  const start = child(callee, "object");
-  const opened = start === undefined ? undefined : child(start, "callee");
-  if (start === undefined || opened === undefined)
-    return;
-  const by = textOf2(file, opened);
-  const steps = children(node, "arguments");
-  const open = steps.some((step) => OPEN_END.test(textOf2(file, step.type === "CallExpression" ? child(step, "callee") ?? step : step)));
-  const over = by === "Match.value" ? children(start, "arguments")[0] : by === "Match.type" ? children(child(start, "typeArguments") ?? start, "params")[0] : undefined;
-  if (!open || over === undefined)
-    return;
-  const found = steps.map((step) => pattern(file, step)).filter((one) => one.literals.length > 0);
-  const literals = [...new Set(found.flatMap((one) => one.literals))];
-  if (literals.length < 2)
-    return;
-  const field = found.find((one) => one.field !== undefined)?.field;
-  const subject = field === undefined ? textOf2(file, over) : `${textOf2(file, over)}.${field}`;
-  const rest = orElseUses(file, steps, over, field);
-  return {
-    line: lineOf(file.text, node.start),
-    kind: "match",
-    subject,
-    literals,
-    arms: found.length,
-    remainder: "default",
-    guard: rest === "never" ? "never" : namesLiterals(rest) ? "cases" : undefined,
-    instead: field === "_tag" ? "valueTags" : field === undefined ? "when" : "discriminators",
-    probe: {
-      start: over.start,
-      end: over.end,
-      ...field === undefined ? {} : { property: field },
-      ...rest === "never" ? {} : rest
-    }
-  };
-}
-var FUNCTIONS2 = {
-  FunctionDeclaration: true,
-  FunctionExpression: true,
-  ArrowFunctionExpression: true
-};
 function skipped(node) {
   const returns = child(node, "returnType");
   if (returns !== undefined && child(returns, "typeAnnotation")?.type === "TSTypePredicate")
@@ -16463,7 +18843,7 @@ function splitsOf(file) {
     for (const [at, statement] of statements.entries())
       placed.set(statement, { list: statements, at });
     let inside = scope;
-    if (FUNCTIONS2[node.type] === true) {
+    if (FUNCTIONS4[node.type] === true) {
       if (skipped(node))
         return;
       inside = { arms: new Map, fn: node, name: name(child(node, "id")) ?? declared };
@@ -16516,7 +18896,7 @@ function splitsOf(file) {
     }
     const jsx = node.type === "JSXExpressionContainer";
     const bound = node.type === "VariableDeclarator" ? name(child(node, "id")) : undefined;
-    const holds = FUNCTIONS2[node.type] === true || WRAPS[node.type] === true || node.type === "CallExpression" || node.type === "VariableDeclarator" || node.type === "ReturnStatement" || node.type === "MethodDefinition" || node.type === "Property";
+    const holds = FUNCTIONS4[node.type] === true || WRAPS[node.type] === true || node.type === "CallExpression" || node.type === "VariableDeclarator" || node.type === "ReturnStatement" || node.type === "MethodDefinition" || node.type === "Property";
     for (const value of Object.values(node)) {
       for (const item of Array.isArray(value) ? value : [value])
         if (isNode(item)) {
@@ -16537,16 +18917,20 @@ function splitsOf(file) {
   return found.sort((a, b) => a.line - b.line);
 }
 var isCandidate = (one) => one.literals.length >= 3 && one.arms >= 2 && one.guard === undefined;
+
+// packs/effect-ts/checks/src/rules/union-split.ts
+var ID4 = "unguarded-union-split";
+var GUIDE = "effect-dev-guide reference/style.md STY-14";
 var DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies"];
 function usesEffect2(root, path, cache) {
-  const dir = posix8.dirname(path);
+  const dir = posix12.dirname(path);
   const known = cache.get(dir);
   if (known !== undefined)
     return known;
-  const manifest = join22(root, dir, "package.json");
+  const manifest = join28(root, dir, "package.json");
   let uses = false;
-  if (existsSync19(manifest)) {
-    const parsed = Bun.JSONC.parse(readFileSync22(manifest, "utf8"));
+  if (existsSync23(manifest)) {
+    const parsed = Bun.JSONC.parse(readFileSync26(manifest, "utf8"));
     uses = DEPENDENCY_FIELDS.some((field) => {
       const deps = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, field) : undefined;
       return typeof deps === "object" && deps !== null && "effect" in deps;
@@ -16556,9 +18940,10 @@ function usesEffect2(root, path, cache) {
   cache.set(dir, uses);
   return uses;
 }
+var judged4 = (sources, root, cache) => sources.filter((file) => !isTestPath(file.path) && !inScope(file.path, DEFAULT_GENERATED_EXEMPT) && usesEffect2(root, file.path, cache));
 async function findingsOf(sources, root) {
   const cache = new Map;
-  const candidates = sources.flatMap((file) => isTestPath(file.path) || inScope(file.path, DEFAULT_GENERATED_EXEMPT) || !usesEffect2(root, file.path, cache) ? [] : splitsOf(file).filter(isCandidate).map((split) => ({ path: file.path, split })));
+  const candidates = judged4(sources, root, cache).flatMap((file) => splitsOf(file).filter(isCandidate).map((split) => ({ path: file.path, split })));
   if (candidates.length === 0)
     return { findings: [], unresolved: [] };
   const { values: domains, unresolved } = await domainsOf(root, candidates.map(({ path, split }) => ({ file: path, ...split.probe, named: split.literals })));
@@ -16596,7 +18981,7 @@ var message = ({ split, missing }) => {
 };
 var unguardedUnionSplit = {
   info: {
-    id: ID3,
+    id: ID4,
     rules: ["STY-14"],
     summary: "\uB2EB\uD78C \uD569\uC9D1\uD569\uC744 \uC14B \uC774\uC0C1\uC73C\uB85C \uAC00\uB974\uB294\uB370 \uC0C8 \uACBD\uC6B0\uB97C \uD0C0\uC785\uC774 \uB9C9\uC9C0 \uC54A\uC74C"
   },
@@ -16604,715 +18989,19 @@ var unguardedUnionSplit = {
     const { findings, unresolved } = await findingsOf(sources, root);
     if (unresolved.length > 0)
       console.error([
-        `pack-effect-ts ${ID3}: ${unresolved.length} compared value(s) have the type any because it did not resolve, or no type at all, and were not judged`,
+        `pack-effect-ts ${ID4}: ${unresolved.length} compared value(s) have the type any because it did not resolve, or no type at all, and were not judged`,
         ...unresolved.map(({ path, split }) => `  ${path}:${split.line} ${split.subject}`)
       ].join(`
 `));
     return findings.map((finding) => ({
-      check: ID3,
+      check: ID4,
       path: finding.path,
       line: finding.split.line,
-      key: posix8.dirname(finding.path),
+      key: posix12.dirname(finding.path),
       message: message(finding)
     }));
-  }
-};
-
-// packs/effect-ts/checks/src/rules/typecheck.ts
-import { readFileSync as readFileSync23 } from "fs";
-import { join as join23 } from "path";
-
-// packs/effect-ts/checks/src/typecheck-commands.ts
-var UNKNOWN2 = "\x00";
-var NOTHING2 = { direct: [], parallel: [], checks: false };
-var TSC_PATH = /(?:^|\/)(?:\.bin\/tsc|typescript\/(?:bin|lib)\/tsc(?:\.js)?)$/;
-var NO_CHECK_FLAG = /^(?:-v|-h|--(?:version|help|all|init|showConfig|listFilesOnly))$/;
-var QUIET = {
-  echo: true,
-  printf: true,
-  grep: true,
-  egrep: true,
-  rg: true,
-  sed: true,
-  awk: true,
-  test: true,
-  "[": true,
-  "[[": true,
-  which: true,
-  type: true,
-  hash: true,
-  ls: true,
-  rm: true,
-  cp: true,
-  mv: true,
-  cat: true,
-  ln: true,
-  chmod: true,
-  mkdir: true,
-  touch: true,
-  for: true,
-  case: true,
-  select: true,
-  git: true,
-  trap: true,
-  find: true
-};
-var WRAPPERS = {
-  env: true,
-  sudo: true,
-  command: true,
-  exec: true,
-  nohup: true,
-  nice: true,
-  stdbuf: true,
-  setsid: true,
-  timeout: true,
-  "cross-env": true
-};
-var RUNNERS = { bunx: true, npx: true, pnpx: true };
-var PACKAGE_MANAGERS = { bun: true, npm: true, pnpm: true, yarn: true };
-var SHELLS = { sh: true, bash: true, zsh: true, dash: true };
-var VALUE_FLAGS = {
-  "-p": true,
-  "--package": true,
-  "--registry": true,
-  "--cwd": true,
-  "--dir": true,
-  "-C": true,
-  "--prefix": true,
-  "--filter": true,
-  "-F": true,
-  "--env-file": true,
-  "--preload": true,
-  "-r": true,
-  "--import": true,
-  "--require": true,
-  "-u": true,
-  "-n": true,
-  "-k": true,
-  "--conditions": true,
-  "--config": true
-};
-var XARGS_VALUE_FLAGS = {
-  "-P": true,
-  "-n": true,
-  "-I": true,
-  "-L": true,
-  "-d": true,
-  "-s": true,
-  "-a": true,
-  "-E": true,
-  "--max-procs": true,
-  "--max-args": true
-};
-var CONCURRENTLY_VALUE_FLAGS = {
-  "-n": true,
-  "--names": true,
-  "-c": true,
-  "--prefix-colors": true,
-  "-p": true,
-  "--prefix": true,
-  "-m": true,
-  "--max-processes": true,
-  "-s": true,
-  "--success": true
-};
-var ASSIGNMENT = /^([A-Za-z_]\w*)=([\s\S]*)$/;
-var VARIABLE = /^\$\{?([A-Za-z_]\w*)\}?$/;
-var programOf = (word) => word.slice(word.lastIndexOf("/") + 1);
-function splitFlags(words, values = VALUE_FLAGS) {
-  let at = 0;
-  while (at < words.length) {
-    const word = words[at] ?? "";
-    if (word === "--")
-      return { flags: words.slice(0, at), rest: words.slice(at + 1) };
-    if (!word.startsWith("-") || word === "-")
-      break;
-    at += values[word] === true ? 2 : 1;
-  }
-  return { flags: words.slice(0, at), rest: words.slice(at) };
-}
-var flagValues = (flags, names) => flags.flatMap((flag, at) => {
-  const long = names.find((name) => flag.startsWith(`${name}=`));
-  if (long !== undefined)
-    return [flag.slice(long.length + 1)];
-  const next = flags[at + 1];
-  return names.includes(flag) && next !== undefined ? [next] : [];
-});
-var merge2 = (scans) => ({
-  direct: scans.flatMap((scan) => scan.direct),
-  parallel: scans.flatMap((scan) => scan.parallel),
-  checks: scans.some((scan) => scan.checks)
-});
-
-class TypecheckCommands {
-  packages;
-  checking = new Set;
-  constructor(packages) {
-    this.packages = packages;
-    for (let before = -1;before !== this.checking.size; ) {
-      before = this.checking.size;
-      for (const owner of packages)
-        for (const [script, command] of Object.entries(owner.scripts))
-          if (this.script(command, 0, owner).checks)
-            this.checking.add(`${owner.path}#${script}`);
-    }
-  }
-  get scriptNames() {
-    return new Set([...this.checking].map((entry) => entry.slice(entry.indexOf("#") + 1)));
-  }
-  script(text, line, owner) {
-    return this.source({ text, line }, { variables: new Map, functions: new Set, owner });
-  }
-  words(words, line) {
-    return this.command(words, line, {
-      variables: new Map,
-      functions: new Set,
-      owner: undefined
-    });
-  }
-  source(source, shell) {
-    return this.jobs(parseShell(source), shell, false);
-  }
-  jobs(jobs, shell, loop) {
-    const scans = [];
-    let running = 0;
-    for (const [index, job] of jobs.entries()) {
-      const line = lineOf2(job);
-      if (isWait(job))
-        running = 0;
-      const scan = merge2(job.steps.map((step) => this.step(step, shell, loop)));
-      const next = jobs[index + 1];
-      const waited = next !== undefined && isWait(next);
-      const fans = scan.checks && (job.background && loop && !waited || running > 0);
-      if (scan.checks && job.background)
-        running += 1;
-      scans.push(fans ? { ...scan, parallel: [...scan.parallel, line] } : scan);
-    }
-    return merge2(scans);
-  }
-  step(step, shell, loop) {
-    if (step.kind === "simple")
-      return merge2([
-        ...step.substitutions.map((source) => this.source(source, shell)),
-        this.command(step.words, step.line, shell)
-      ]);
-    if (step.defines === undefined)
-      return this.jobs(step.body, shell, loop || step.loop);
-    const scan = this.jobs(step.body, shell, false);
-    if (scan.checks)
-      shell.functions.add(step.defines);
-    return { ...scan, checks: false };
-  }
-  command(all, line, shell) {
-    const first = all.findIndex((word) => !ASSIGNMENT.test(word));
-    if (first === -1 || all[0] === "export" || all[0] === "readonly" || all[0] === "local" || all[0] === "declare") {
-      for (const word of all) {
-        const [, name, value] = ASSIGNMENT.exec(word) ?? [];
-        if (name !== undefined && value !== undefined)
-          shell.variables.set(name, value);
-      }
-      return NOTHING2;
-    }
-    const [head = "", ...args] = all.slice(first);
-    const variable = shell.variables.get(VARIABLE.exec(head)?.[1] ?? "");
-    if (variable !== undefined) {
-      const words = variable.split(/\s+/).filter((word) => word !== "");
-      return VARIABLE.test(words[0] ?? "") ? NOTHING2 : this.command([...words, ...args], line, shell);
-    }
-    if (shell.functions.has(head))
-      return { ...NOTHING2, checks: true };
-    const program = programOf(head);
-    if (program === "tsc" || TSC_PATH.test(head))
-      return args.some((arg) => NO_CHECK_FLAG.test(arg)) ? NOTHING2 : { direct: [line], parallel: [], checks: true };
-    if (/^@effect\/tsgo(?:@.*)?$/.test(head) || program === "effect-tsgo") {
-      const tool = splitFlags(args).rest[0] ?? "";
-      return /^(?:tsc|tsrs)(?:@.*)?$|^diagnostics$/.test(tool) ? { ...NOTHING2, checks: true } : NOTHING2;
-    }
-    if (program === "tsgo")
-      return { ...NOTHING2, checks: true };
-    if (QUIET[program] === true)
-      return NOTHING2;
-    if (RUNNERS[program] === true)
-      return this.command(splitFlags(args).rest, line, shell);
-    if (PACKAGE_MANAGERS[program] === true)
-      return this.packageManager(program, args, line, shell);
-    if (WRAPPERS[program] === true) {
-      const { flags, rest } = splitFlags(args, program === "command" ? {} : VALUE_FLAGS);
-      if (program === "command" && flags.some((flag) => /^-p*[vV]/.test(flag)))
-        return NOTHING2;
-      return this.command(program === "timeout" ? rest.slice(1) : rest, line, shell);
-    }
-    if (program === "node")
-      return this.command(splitFlags(args).rest, line, shell);
-    if (SHELLS[program] === true) {
-      const at = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
-      return at === -1 ? NOTHING2 : this.source({ text: args[at + 1] ?? "", line }, shell);
-    }
-    if (program === "eval")
-      return this.source({ text: args.join(" "), line }, shell);
-    if (program === "xargs") {
-      const { flags, rest } = splitFlags(args, XARGS_VALUE_FLAGS);
-      const processes = flagValues(flags, ["-P", "--max-procs"])[0] ?? flags.map((flag) => /^-P(.+)$/.exec(flag)?.[1]).find((value) => value !== undefined) ?? "1";
-      return several(this.command(rest, line, shell), processes !== "1", line);
-    }
-    if (program === "parallel")
-      return several(this.command(splitFlags(args, { "-j": true, "--jobs": true }).rest, line, shell), true, line);
-    if (program === "concurrently") {
-      const scans = splitFlags(args, CONCURRENTLY_VALUE_FLAGS).rest.map((text) => this.source({ text, line }, shell));
-      return several(merge2(scans), scans.filter((scan) => scan.checks).length > 1, line);
-    }
-    const nested = args.findIndex((arg, at) => (arg === "tsc" || TSC_PATH.test(arg)) && args[at + 1]?.startsWith("-") === true || arg === "effect-tsgo" || RUNNERS[arg] === true || SHELLS[arg] === true && /^-[a-z]*c$/.test(args[at + 1] ?? ""));
-    return nested === -1 ? NOTHING2 : this.command(args.slice(nested), line, shell);
-  }
-  packageManager(manager, args, line, shell) {
-    const before = splitFlags(args);
-    const [verb = "", ...others] = before.rest;
-    if (verb === "x" || verb === "exec" || verb === "dlx")
-      return this.command(splitFlags(others).rest, line, shell);
-    const runs = verb === "run" || verb === "run-script";
-    const after = runs ? splitFlags(others) : { flags: [], rest: before.rest };
-    const flags = [...before.flags, ...after.flags];
-    const [script = "", ...rest] = after.rest;
-    const filters = flagValues(flags, ["--filter", "-F"]);
-    const everywhere = flags.includes("--workspaces");
-    const parallel = flags.includes("--parallel");
-    const across = everywhere || filters.length > 0;
-    if (manager === "bun" && !runs && !across && !parallel && /^(?:build|test)$/.test(script))
-      return NOTHING2;
-    const names = parallel ? after.rest.filter((word) => !word.startsWith("-")) : [script];
-    const elsewhere = flags.some((flag) => /^(?:--cwd|--dir|-C|--prefix)(?:=|$)/.test(flag));
-    const among = this.packages.filter((one) => {
-      if (everywhere)
-        return one !== this.packages[0];
-      if (filters.length > 0)
-        return filters.some((filter) => selects(filter, one));
-      return elsewhere || shell.owner === undefined || one === shell.owner;
-    });
-    const named = (one) => Object.keys(one.scripts).filter((name) => names.some((pattern) => new Bun.Glob(pattern).match(name)));
-    const checking = (one) => named(one).filter((name) => this.checking.has(`${one.path}#${name}`));
-    const [root] = this.packages;
-    const here = !across && !elsewhere && shell.owner === undefined && root !== undefined && named(root).length ? [root] : among;
-    if ((script === "tsc" || TSC_PATH.test(script)) && !here.some((one) => Object.hasOwn(one.scripts, script)))
-      return this.command([script, ...rest], line, shell);
-    const counts = here.map((one) => checking(one).length);
-    const atOnce = across ? counts.reduce((sum, count) => sum + count, 0) : Math.max(0, ...counts);
-    const fans = (across || parallel) && !flags.includes("--sequential") && atOnce > 1;
-    return several({ ...NOTHING2, checks: among.some((one) => checking(one).length > 0) }, fans, line);
-  }
-}
-var several = (scan, fans, line) => scan.checks && fans ? { ...scan, parallel: [...scan.parallel, line] } : scan;
-function selects(filter, one) {
-  if (!filter.startsWith("./"))
-    return one.name !== undefined && (filter === "*" || new Bun.Glob(filter).match(one.name));
-  return new Bun.Glob(filter.slice(2).replace(/\/$/, "")).match(one.path.slice(0, -"/package.json".length));
-}
-var isWait = (job) => job.steps.some((step) => step.kind === "simple" && step.words[0] === "wait");
-function lineOf2(job) {
-  const step = job.steps[0];
-  if (step === undefined)
-    return 0;
-  if (step.kind === "simple")
-    return step.line;
-  const inner = step.body[0];
-  return inner === undefined ? 0 : lineOf2(inner);
-}
-
-// packs/effect-ts/checks/src/typecheck-scripts.ts
-var SPAWNS = {
-  spawn: "async",
-  execFile: "async",
-  exec: "async",
-  execa: "async",
-  fork: "async",
-  execaCommand: "async",
-  spawnSync: "sync",
-  execFileSync: "sync",
-  execSync: "sync",
-  execaSync: "sync",
-  execaCommandSync: "sync"
-};
-var SHELL_TEXT = {
-  exec: true,
-  execSync: true,
-  execaCommand: true,
-  execaCommandSync: true
-};
-var REPEATS = { map: true, flatMap: true, forEach: true };
-var FUNCTIONS3 = {
-  ArrowFunctionExpression: true,
-  FunctionExpression: true,
-  FunctionDeclaration: true
-};
-var LOOPS = {
-  ForStatement: true,
-  ForOfStatement: true,
-  ForInStatement: true,
-  WhileStatement: true,
-  DoWhileStatement: true
-};
-var TRANSPARENT = {
-  AwaitExpression: true,
-  TSAsExpression: true,
-  TSSatisfiesExpression: true,
-  TSNonNullExpression: true,
-  TSTypeAssertion: true
-};
-var FLAG = /^--?[A-Za-z][\w-]*(?:=\S*)?$/;
-var calledName = (call) => {
-  const callee = child(call, "callee");
-  return name(callee?.type === "MemberExpression" ? child(callee, "property") : callee);
-};
-
-class ToolScript {
-  file;
-  shell;
-  named = new Map;
-  commands = new Map;
-  direct = [];
-  checking = new Map;
-  constructor(file, shell) {
-    this.file = file;
-    this.shell = shell;
-    for (const node of walk(file.program)) {
-      const id = name(child(node, "id"));
-      const value = node.type === "VariableDeclarator" ? child(node, "init") : node.type === "FunctionDeclaration" ? child(node, "body") : undefined;
-      if (id !== undefined && value !== undefined && !this.named.has(id))
-        this.named.set(id, value);
-    }
-    this.collect();
-  }
-  scan() {
-    return {
-      direct: this.direct,
-      parallel: this.parallel(),
-      checks: this.reaches(this.file.program)
-    };
-  }
-  value(node, depth = 0) {
-    if (node === undefined || depth > 8)
-      return node;
-    if (TRANSPARENT[node.type] === true)
-      return this.value(child(node, node.type === "AwaitExpression" ? "argument" : "expression"), depth + 1);
-    const init = node.type === "Identifier" ? this.named.get(name(node) ?? "") : undefined;
-    return init === undefined ? node : this.value(init, depth + 1);
-  }
-  text(expression, depth = 0) {
-    const node = this.value(expression);
-    if (node === undefined || depth > 8)
-      return UNKNOWN2;
-    if (node.type === "Literal") {
-      const literal = Reflect.get(node, "value");
-      return typeof literal === "string" ? literal : UNKNOWN2;
-    }
-    if (node.type === "TemplateLiteral") {
-      const parts = children(node, "expressions");
-      return children(node, "quasis").map((quasi, at) => {
-        const cooked = Reflect.get(Object(Reflect.get(quasi, "value")), "cooked");
-        const part = parts[at];
-        return (typeof cooked === "string" ? cooked : UNKNOWN2) + (part === undefined ? "" : this.text(part, depth + 1));
-      }).join("");
-    }
-    const last = node.type === "CallExpression" ? children(node, "arguments").at(-1) : undefined;
-    const called = calledName(node) ?? "";
-    if (last !== undefined && /^(?:join|resolve|which)$/.test(called))
-      return called === "which" ? this.text(last, depth + 1) : `${UNKNOWN2}/${this.text(last, depth + 1)}`;
-    return UNKNOWN2;
-  }
-  words(array, depth = 0) {
-    const words = [];
-    let written = false;
-    for (const element of children(array, "elements")) {
-      const spread = element.type === "SpreadElement" ? this.value(child(element, "argument")) : undefined;
-      if (spread?.type === "ArrayExpression" && depth < 4) {
-        const inner = this.words(spread, depth + 1);
-        words.push(...inner.words);
-        written ||= inner.written || this.isCommand(inner.words);
-      } else
-        words.push(element.type === "SpreadElement" ? UNKNOWN2 : this.text(element));
-    }
-    return { words, written };
-  }
-  isCommand(words) {
-    return words.some((word) => FLAG.test(word)) && this.shell.words(words, 1).direct.length > 0;
-  }
-  record(node, scan, started, async, written) {
-    if (!scan.checks)
-      return;
-    this.commands.set(node, { node, checks: true, started, async });
-    if (scan.direct.length > 0 && !written)
-      this.direct.push(lineOf(this.file.text, node.start));
-  }
-  collect() {
-    const taken = new Set;
-    for (const node of walk(this.file.program)) {
-      if (node.type === "TaggedTemplateExpression") {
-        const tag = child(node, "tag");
-        const quasi = child(node, "quasi");
-        if (quasi !== undefined && (name(tag) === "$" || name(tag === undefined ? undefined : child(tag, "property")) === "$"))
-          this.record(node, this.shell.script(this.text(quasi), 1), true, true, false);
-      } else if (node.type === "CallExpression") {
-        const called = calledName(node) ?? "";
-        const spawn = SPAWNS[called];
-        const [first, second] = children(node, "arguments");
-        const head = this.value(first);
-        if (first === undefined || head === undefined)
-          continue;
-        if (SHELL_TEXT[called] === true && head.type !== "ArrayExpression") {
-          this.record(node, this.shell.script(this.text(first), 1), true, spawn === "async", false);
-          continue;
-        }
-        const cmd = head.type === "ObjectExpression" ? children(head, "properties").find((property) => name(child(property, "key")) === "cmd") : undefined;
-        const list = cmd === undefined ? head : this.value(child(cmd, "value"));
-        const rest = this.value(second);
-        let words;
-        let written = false;
-        if (list?.type === "ArrayExpression") {
-          ({ words, written } = this.words(list));
-          written ||= list !== first && cmd === undefined && this.isCommand(words);
-          taken.add(list);
-        } else if (rest?.type === "ArrayExpression") {
-          const args = this.words(rest);
-          words = [this.text(first), ...args.words];
-          written = args.written;
-          taken.add(rest);
-        } else
-          words = children(node, "arguments").map((argument) => this.text(argument));
-        if (spawn === undefined && !words.some((word) => FLAG.test(word))) {
-          if (list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression")
-            continue;
-          const scan = this.shell.words(words, 1);
-          if (scan.direct.length === 0)
-            this.record(node, scan, true, false, false);
-          continue;
-        }
-        const [program = ""] = words;
-        if (spawn === undefined && list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression" && !/(?:^|\/)(?:tsc|tsgo|effect-tsgo|bunx|npx)$/.test(program))
-          continue;
-        this.record(node, this.shell.words(words, 1), true, spawn === "async", written);
-        if (written && list !== undefined)
-          taken.delete(list);
-      } else if (node.type === "ArrayExpression" && !taken.has(node)) {
-        const { words, written } = this.words(node);
-        if (this.isCommand(words) || words.length > 1 && this.shell.words(words, 1).checks && this.shell.words(words, 1).direct.length === 0)
-          this.record(node, this.shell.words(words, 1), false, false, written);
-      }
-    }
-  }
-  reaches(node, data = true) {
-    const stack = [node];
-    for (let current = stack.pop();current !== undefined; current = stack.pop()) {
-      const command = this.commands.get(current);
-      if (command !== undefined && (data || command.started))
-        return true;
-      if (current.type === "Identifier" && this.startsCheck(name(current) ?? ""))
-        return true;
-      for (const [key, value] of Object.entries(current)) {
-        if ((key === "property" || key === "key") && Reflect.get(current, "computed") !== true)
-          continue;
-        for (const item of Array.isArray(value) ? value : [value])
-          if (isNode(item))
-            stack.push(item);
-      }
-    }
-    return false;
-  }
-  startsCheck(id) {
-    const known = this.checking.get(id);
-    if (known !== undefined)
-      return known;
-    const body = this.named.get(id);
-    this.checking.set(id, false);
-    const isFunction = body !== undefined && (body.type === "BlockStatement" || [...walk(body)].some((node) => FUNCTIONS3[node.type] === true));
-    const starts = isFunction && this.reaches(body, false);
-    this.checking.set(id, starts);
-    return starts;
-  }
-  copies(node) {
-    const items = this.value(node);
-    if (items === undefined)
-      return 0;
-    if (items.type === "ConditionalExpression")
-      return Math.max(this.copies(child(items, "consequent")), this.copies(child(items, "alternate")));
-    if (items.type === "LogicalExpression")
-      return Math.max(Reflect.get(items, "operator") === "&&" ? 0 : this.copies(child(items, "left")), this.copies(child(items, "right")));
-    if (items.type === "ArrayExpression")
-      return children(items, "elements").reduce((sum, element) => sum + (element.type === "SpreadElement" ? this.copies(child(element, "argument")) : this.reaches(element) ? 1 : 0), 0);
-    const callee = items.type === "CallExpression" ? child(items, "callee") : undefined;
-    if (callee?.type === "MemberExpression" && calledName(items) === "filter")
-      return this.copies(child(callee, "object"));
-    const base = callee?.type === "MemberExpression" && REPEATS[calledName(items) ?? ""] === true ? this.value(child(callee, "object")) : undefined;
-    if (base?.type === "ArrayExpression" && !children(items, "arguments").some((argument) => this.reaches(argument)))
-      return this.copies(base);
-    return this.reaches(items) ? 2 : 0;
-  }
-  fans(call) {
-    const callee = child(call, "callee");
-    if (callee?.type !== "MemberExpression")
-      return false;
-    const object = name(child(callee, "object"));
-    const method = calledName(call) ?? "";
-    const args = children(call, "arguments");
-    if (object === "Promise" && /^(?:all|allSettled|any|race)$/.test(method))
-      return this.copies(args[0]) > 1;
-    const options = this.value(args.at(-1));
-    const concurrency = options?.type === "ObjectExpression" ? children(options, "properties").find((property) => name(child(property, "key")) === "concurrency") : undefined;
-    if (concurrency === undefined || Reflect.get(Object(child(concurrency, "value")), "value") === 1)
-      return false;
-    if (method === "all")
-      return this.copies(args[0]) > 1;
-    return args.some((argument) => argument !== args.at(-1) && this.reaches(argument));
-  }
-  parallel() {
-    const lines = [];
-    const reported = new Set;
-    for (const { node, ancestors } of walkWithAncestors(this.file.program)) {
-      if (node.type !== "CallExpression" && node.type !== "TaggedTemplateExpression")
-        continue;
-      if (ancestors.some((ancestor) => reported.has(ancestor)))
-        continue;
-      if (node.type === "CallExpression" && this.fans(node)) {
-        const items = this.value(children(node, "arguments")[0]);
-        if (items !== undefined && [...walk(items)].some((one) => reported.has(one)))
-          continue;
-      } else if (this.commands.get(node)?.async !== true || !unwaitedLoop(node, ancestors))
-        continue;
-      reported.add(node);
-      lines.push(lineOf(this.file.text, node.start));
-    }
-    return lines;
-  }
-}
-function unwaitedLoop(node, ancestors) {
-  let inner = node;
-  for (const ancestor of ancestors.toReversed()) {
-    if (LOOPS[ancestor.type] === true && child(ancestor, "body") === inner)
-      return ![...walk(inner)].some((one) => one.type === "AwaitExpression");
-    if (FUNCTIONS3[inner.type] === true)
-      return ancestor.type === "CallExpression" && REPEATS[calledName(ancestor) ?? ""] === true;
-    inner = ancestor;
-  }
-  return false;
-}
-var scanToolScript = (file, shell) => new ToolScript(file, shell).scan();
-
-// packs/effect-ts/checks/src/rules/typecheck.ts
-var DIRECT = "no-direct-tsc";
-var PARALLEL = "no-parallel-typecheck";
-function workflowRuns2(value) {
-  if (typeof value !== "object" || value === null)
-    return [];
-  const steps = Reflect.get(value, "steps");
-  const own = (Array.isArray(steps) ? steps : []).flatMap((step) => {
-    const { run, shell } = record2(step);
-    return typeof run === "string" && (typeof shell !== "string" || /^(?:ba|z|da)?sh\b/.test(shell)) ? [run] : [];
-  });
-  return [
-    ...own,
-    ...Object.entries(value).flatMap(([key, item]) => key === "steps" ? [] : workflowRuns2(item))
-  ];
-}
-function workflowScan(path, text, commands) {
-  let parsed;
-  try {
-    parsed = Bun.YAML.parse(text);
-  } catch (error) {
-    throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
-  }
-  const lines = text.split(`
-`);
-  const at = (run, line) => {
-    const wanted = (run.split(`
-`)[line - 1] ?? "").trim();
-    return lines.findIndex((one) => !one.trimStart().startsWith("#") && one.includes(wanted)) + 1;
-  };
-  const scans = workflowRuns2(parsed).map((run) => {
-    const scan = commands.script(run.replace(/\$\{\{[\s\S]*?\}\}/g, (expression) => `EXPRESSION${`
-`.repeat(expression.split(`
-`).length - 1)}`), 1);
-    return {
-      direct: scan.direct.map((line) => at(run, line)),
-      parallel: scan.parallel.map((line) => at(run, line))
-    };
-  });
-  return {
-    direct: scans.flatMap((scan) => scan.direct),
-    parallel: scans.flatMap((scan) => scan.parallel),
-    checks: false
-  };
-}
-function scanRepo(root, check) {
-  const files = manifests(root);
-  const packages = files.map(({ path, json }) => ({
-    path,
-    name: typeof json["name"] === "string" ? json["name"] : undefined,
-    scripts: Object.fromEntries(Object.entries(record2(json["scripts"])).filter((entry) => typeof entry[1] === "string"))
-  }));
-  const commands = new TypecheckCommands(packages);
-  const scripts = files.flatMap(({ path, text }, index) => {
-    const owner = packages[index];
-    return Object.entries(owner?.scripts ?? {}).map(([script, command]) => {
-      const line = lineOfKey(text, script);
-      const { direct, parallel, checks } = commands.script(command, line, owner);
-      return {
-        path,
-        script,
-        scan: { direct: direct.map(() => line), parallel: parallel.map(() => line), checks }
-      };
-    });
-  });
-  const scripted = [...commands.scriptNames].flatMap((name) => [name, name.split(":")[0] ?? name]);
-  const names = ["tsc", "tsgo", "--parallel", ...scripted];
-  const tools = toolScripts(root, packages).flatMap((path) => {
-    const text = readFileSync23(join23(root, path), "utf8");
-    if (!names.some((name) => text.includes(name)))
-      return [];
-    if (/\.(?:sh|bash)$/.test(path))
-      return [{ path, scan: commands.script(text, 1) }];
-    let file;
-    try {
-      file = parseSource(path, text);
-    } catch (error) {
-      if (!(error instanceof Unavailable))
-        throw error;
-      console.error(`pack-effect-ts: ${check} skips a file: ${error.message}`);
-      return [];
-    }
-    return [{ path, scan: scanToolScript(file, commands) }];
-  });
-  const workflows = scanFiles(root, WORKFLOWS, []).map((path) => ({
-    path,
-    scan: workflowScan(path, readFileSync23(join23(root, path), "utf8"), commands)
-  }));
-  return [...scripts, ...tools, ...workflows];
-}
-var examined2 = (_config, root) => {
-  const all = manifests(root);
-  return all.length + toolScripts(root, all).length + scanFiles(root, WORKFLOWS, []).length;
-};
-var report = (check, lines, message) => (_sources, _config, root) => scanRepo(root, check).flatMap(({ path, script, scan }) => lines(scan).map((line) => ({
-  check,
-  path,
-  line,
-  message: `${script === undefined ? "" : `script ${script} `}${message}`
-})));
-var noDirectTsc = {
-  info: {
-    id: DIRECT,
-    rules: ["enforcement/no-direct-tsc"],
-    summary: "package.json scripts\xB7`scripts/`\xB7`tools/`\xB7CI workflow\uC5D0\uC11C `effect-tsgo tsc` \uB300\uC2E0 `tsc`\uB97C \uC9C1\uC811 \uC2E4\uD589"
   },
-  run: report(DIRECT, (scan) => scan.direct, "calls tsc itself: call `effect-tsgo tsc` with the same arguments, the fast compiler with the Effect diagnostics whether or not `prepare` patched node_modules"),
-  examined: examined2
-};
-var noParallelTypecheck = {
-  info: {
-    id: PARALLEL,
-    rules: ["enforcement/no-parallel-typecheck"],
-    summary: "\uD0C0\uC785 \uAC80\uC0AC \uD504\uB85C\uC138\uC2A4(`tsc`\xB7`tsgo`)\uB97C \uC5EC\uB7EC \uAC1C \uB3D9\uC2DC\uC5D0 \uB744\uC6B0\uB294 \uB798\uD37C"
-  },
-  run: report(PARALLEL, (scan) => scan.parallel, "starts several type checks at once: make one `effect-tsgo tsc --noEmit -p <tsconfig>` call over a tsconfig that includes every package"),
-  examined: examined2
+  examined: (_config, root, sources) => judged4(sources, root, new Map).length
 };
 
 // packs/effect-ts/checks/src/pack.ts
@@ -17339,8 +19028,11 @@ var RULES = [
   languageServiceGate,
   packageRulesAsRoot,
   layerImports,
+  importCycles,
   layerReach,
   requiredImports,
+  scopeReadsNothing,
+  ...UNTIL_NAMED.map(({ rule }) => rule),
   singleVersion,
   catalogGroups,
   preparePatch,
@@ -17379,6 +19071,19 @@ var PROBE_REQUIRED_IMPORT = {
   importNames: ["defineModule"],
   source: "negative control"
 };
+var probeScopes = (portImplementations) => ({
+  scopes: { entry: [], backend: ["packages/*/src/**"], portImplementations, browser: [] },
+  layers: [],
+  layerInclude: [],
+  moduleBoundary: [],
+  reach: [],
+  requiredImports: [],
+  silentDrop: undefined,
+  sensitiveLog: undefined,
+  testNames: undefined,
+  ciWorkflow: undefined,
+  ...Object.fromEntries(UNTIL_NAMED.map(({ key }) => [key, undefined]))
+});
 var PROBE_ZOD_MANIFEST = JSON.stringify({ name: "probe-zod", private: true, dependencies: { zod: "^4.0.0" } });
 var TYPE_DEBT_LAST_DAY = "2027-01-31";
 var EFFECT_NEGATIVE_CONTROLS = [
@@ -17567,11 +19272,30 @@ export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId }
 `
     }
   },
+  {
+    id: "scope-reads-nothing-dead-pattern-must-fail",
+    check: "scope-reads-nothing",
+    expectedRule: "ENF-5",
+    kind: "must-fail",
+    expectedMessage: /scopes\.portImplementations: `packages\/probe\/src\/ports\/\*\*` matches no file/,
+    configPatch: (config) => ({ ...config, ...probeScopes(["packages/probe/src/ports/**"]) }),
+    files: { "packages/probe/src/probe.ts": `export const probe = 1;
+` }
+  },
+  {
+    id: "scope-reads-nothing-empty-list-must-pass",
+    check: "scope-reads-nothing",
+    expectedRule: "ENF-5",
+    kind: "must-pass",
+    configPatch: (config) => ({ ...config, ...probeScopes([]) }),
+    files: { "packages/probe/src/probe.ts": `export const probe = 1;
+` }
+  },
   ...tsStackPolicyNegativeControls()
 ];
 function loadFiles(root, config) {
   if (config.roots !== DEFAULT_ROOTS) {
-    const missing = config.roots.filter((one) => !existsSync20(join24(root, one)));
+    const missing = config.roots.filter((one) => !existsSync24(join29(root, one)));
     if (missing.length > 0) {
       throw new Unavailable("CONFIG_INVALID", `packs.effect-ts.config.roots: ${missing.map((one) => `\`${one}\``).join(", ")} is not there under ${root}: name the folders and files that hold the sources, or remove the entry`);
     }
@@ -17607,30 +19331,44 @@ async function runChecks(ids, files, root, config, context) {
   const stack = runStackPolicyChecks(root, "effect-ts", config.stackPolicy, { checks: stackIds, today: context.today });
   return { ...stack, violations: [...violations, ...stack.violations] };
 }
+var offChecks = (config) => [
+  ...config.layers.length === 0 ? ["layer-imports"] : [],
+  ...(config.reach ?? []).length === 0 ? ["layer-reach"] : [],
+  ...config.silentDrop === undefined ? ["silent-drop"] : [],
+  ...config.sensitiveLog === undefined ? ["sensitive-log"] : [],
+  ...stdOffChecks(config)
+];
+function filesRead(files, root, config, measured) {
+  const off = new Set(offChecks(config));
+  return Object.fromEntries(CHECKS.map(({ id }) => {
+    if (off.has(id))
+      return [id, 0];
+    const known = measured[id];
+    if (known !== undefined)
+      return [id, known];
+    const rule = ruleOf(id);
+    return [id, rule.examined(config, root, filesOf(rule, files))];
+  }));
+}
 var definition = {
   packageJson: package_default,
-  packageRoot: join24(import.meta.dir, ".."),
+  packageRoot: join29(import.meta.dir, ".."),
   skill: "effect-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
-  nonBaselinableChecks: ["language-service-gate", "tsconfig-base", "prepare-patch", ...INTERNAL_LINT_NON_BASELINABLE, "no-unchecked-casts", "no-json-parse", "required-imports", "sensitive-log"],
+  nonBaselinableChecks: ["language-service-gate", "tsconfig-base", "prepare-patch", ...INTERNAL_LINT_NON_BASELINABLE, "no-unchecked-casts", "no-json-parse", "required-imports", "sensitive-log", "scope-reads-nothing"],
   baselinableUntil: { "no-unchecked-casts": TYPE_DEBT_LAST_DAY, "no-json-parse": TYPE_DEBT_LAST_DAY },
   optInChecks: ["sensitive-log"],
   negativeControls: EFFECT_NEGATIVE_CONTROLS,
-  offChecks: (config) => [
-    ...config.layers.length === 0 ? ["layer-imports"] : [],
-    ...(config.reach ?? []).length === 0 ? ["layer-reach"] : [],
-    ...config.silentDrop === undefined ? ["silent-drop"] : [],
-    ...config.sensitiveLog === undefined ? ["sensitive-log"] : [],
-    ...stdOffChecks(config)
-  ],
+  offChecks,
+  warningChecks: (config) => UNTIL_NAMED.filter(({ key }) => config[key] === undefined).map(({ rule }) => rule.info.id),
   runCheck: async (checkId, root, config, context) => {
     const files = loadFiles(root, config);
     const result = await runChecks([checkId], files, root, config, context);
     if (isStackPolicyCheck(checkId))
       return result;
     const rule = ruleOf(checkId);
-    return { ...result, analysed: rule.examined?.(config, root) ?? filesOf(rule, files).length };
+    return { ...result, analysed: rule.examined(config, root, filesOf(rule, files)) };
   },
   run: async (root, config, context) => {
     const problems = [...layerConfigProblems(config.layers)];
@@ -17652,10 +19390,23 @@ var definition = {
     const required = judgeRequiredImports(files.sources, config, root);
     if (required.rows.length > 0)
       console.error(`pack-effect-ts required-imports: judged ${required.rows.length} row(s), ${required.rows.reduce((total, row) => total + row.units, 0)} unit(s) (${required.rows.map((row) => `${row.name} ${row.units}`).join(", ")})`);
+    const read = filesRead(files, root, config, {
+      ...result.analysedBy,
+      [requiredImports.info.id]: required.rows.reduce((total, row) => total + row.files, 0)
+    });
+    const counts = UNTIL_NAMED.map(({ rule, key, looksAt }) => {
+      const id = rule.info.id;
+      const findings = result.violations.filter((one) => one.check === id).length;
+      const looked = read[id] ?? 0;
+      const offer = config[key] === undefined && looked > 0 ? `; warns until ${key}: {}` : "";
+      return `${id} ${findings} (${looked} of ${analysed} files ${looksAt}${offer})`;
+    });
+    console.error(`pack-effect-ts habit checks: ${counts.join(", ")}`);
     return {
       ...result,
       violations: [...result.violations, ...required.violations],
       analysed,
+      read,
       slack: lineSlack(config),
       marked: Object.fromEntries(RULES.flatMap((rule) => rule.marked === undefined ? [] : [[rule.info.id, rule.marked(files.sources)]]))
     };
@@ -17667,15 +19418,10 @@ var NOT_CARRIED = [
   "two checks of an internal lint tool (its settings file and the sources it reads) are not in this build",
   "OBS-7: sensitive-log knows only general secret names: it misses names particular to one system, and refuses some names the internal build allows",
   "ENF-13: tsconfig-base compares the root tsconfig's compilerOptions and plugin block with the compiler base, not its `extends`",
-  "ENF-16: vite-preset.js is carried beside the program but `check` does not load it: a repository gets its lint rules and its refusal of an unpatched tsrs only when its vite config imports a copy",
-  "command `seed` is not in this build"
+  "ENF-16: vite-preset.js is carried beside the program but `check` does not load it: a repository gets its lint rules and its refusal of an unpatched tsrs only when its vite config imports a copy"
 ];
 var argv = process.argv.slice(2);
-if (argv[0] === "seed") {
-  console.error("pack-effect-ts: USAGE: seed is not in the public build: it has check and guide");
-  process.exit(2);
-}
 if (argv[0] === "check")
   for (const line of NOT_CARRIED)
     console.error(`pack-effect-ts public build, not carried: ${line}`);
-process.exit(await runPack(definition, argv));
+process.exit(await runPack(definition, argv, { env: process.env }));

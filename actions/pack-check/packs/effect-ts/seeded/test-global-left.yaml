@@ -1,0 +1,20 @@
+{
+  "check": "test-global-left",
+  "rules": [
+    "TST-14"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_global_after_each.test.ts",
+      "content": "import { afterEach, expect, test } from \"bun:test\";\nconst before: unknown = Reflect.get(globalThis, \"NativeModules\");\nafterEach(() => {\n  Reflect.set(globalThis, \"NativeModules\", before);\n});\ntest(\"reads the stand-in\", () => {\n  Reflect.set(globalThis, \"NativeModules\", { storage: {} });\n  expect(Reflect.get(globalThis, \"NativeModules\")).toBeDefined();\n});\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_global_finally.test.ts",
+      "content": "import { expect, test } from \"bun:test\";\ntest(\"reads the stand-in\", () => {\n  Reflect.set(globalThis, \"NativeModules\", { storage: {} });\n  try {\n    expect(Reflect.get(globalThis, \"NativeModules\")).toBeDefined();\n  } finally {\n    Reflect.deleteProperty(globalThis, \"NativeModules\");\n  }\n});\n",
+      "expect": "pass"
+    }
+  ]
+}

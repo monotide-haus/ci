@@ -1,0 +1,17 @@
+{
+  "check": "stack-no-deprecated-scope",
+  "seeds": [
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-old-scope\",\n  \"dependencies\": {\n    \"@journeykit/atip\": \"^0.4.0\"\n  }\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-new-scope\",\n  \"dependencies\": {\n    \"@monotide/atip\": \"^0.5.2\"\n  }\n}\n",
+      "expect": "pass"
+    }
+  ]
+}

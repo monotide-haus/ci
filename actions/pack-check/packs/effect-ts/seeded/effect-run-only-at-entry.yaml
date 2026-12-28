@@ -1,0 +1,21 @@
+{
+  "check": "effect-run-only-at-entry",
+  "rules": [
+    "RUN-1",
+    "LAY-7"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_run_promise.ts",
+      "content": "import { Effect } from \"effect\";\nexport const value = Effect.runPromise(Effect.succeed(1));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "entry",
+      "file": "app-layer-seeded.ts",
+      "content": "import { Effect } from \"effect\";\nexport const value = Effect.runPromise(Effect.succeed(1));\n",
+      "expect": "pass"
+    }
+  ]
+}

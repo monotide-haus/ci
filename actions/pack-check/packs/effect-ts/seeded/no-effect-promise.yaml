@@ -1,0 +1,20 @@
+{
+  "check": "no-effect-promise",
+  "rules": [
+    "ERR-10"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_effect_promise.ts",
+      "content": "import { Effect } from \"effect\";\nexport const one = Effect.promise(() => Promise.resolve(1));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_effect_try_promise.ts",
+      "content": "import { Effect } from \"effect\";\nexport const one = Effect.tryPromise({ try: () => Promise.resolve(1), catch: (cause) => cause });\n",
+      "expect": "pass"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "check": "tagged-error-tags",
+  "rules": [
+    "ERR-2",
+    "ENF-12"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_tag_mismatch.ts",
+      "content": "import { Schema } from \"effect\";\nexport class SeededMissing extends Schema.TaggedError<SeededMissing>()(\"SeededGone\", {}) {}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_tag_match.ts",
+      "content": "import { Schema } from \"effect\";\nexport class SeededPresent extends Schema.TaggedError<SeededPresent>()(\"SeededPresent\", {}) {}\n",
+      "expect": "pass"
+    }
+  ]
+}

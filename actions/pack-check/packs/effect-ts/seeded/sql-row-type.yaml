@@ -1,0 +1,20 @@
+{
+  "check": "sql-row-type",
+  "rules": [
+    "SCH-2"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_sql_asserted.ts",
+      "content": "import { Effect } from \"effect\";\nimport { SqlClient } from \"effect/sql\";\nexport const find = Effect.gen(function* () {\n  const sql = yield* SqlClient.SqlClient;\n  return yield* sql<{ readonly id: string }>`SELECT id FROM projects`;\n});\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_sql_decoded.ts",
+      "content": "import { Effect, Schema } from \"effect\";\nimport { SqlClient, SqlSchema } from \"effect/sql\";\nexport const find = Effect.gen(function* () {\n  const sql = yield* SqlClient.SqlClient;\n  return yield* SqlSchema.findAll({\n    Request: Schema.Void,\n    Result: Schema.Struct({ id: Schema.String }),\n    execute: () => sql`SELECT id FROM projects`,\n  })(undefined);\n});\n// another library's template is not Effect's client\nexport const raw = (query: <T>(parts: TemplateStringsArray) => T) => query<number>`SELECT 1`;\n",
+      "expect": "pass"
+    }
+  ]
+}

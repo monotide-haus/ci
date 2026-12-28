@@ -1,0 +1,32 @@
+{
+  "check": "ci-workflow",
+  "rules": [
+    "ENF-15"
+  ],
+  "seeds": [
+    {
+      "scope": "workflows",
+      "file": "__seeded_local_copy.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: bun run check\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_tag_ref.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  ts:\n    uses: monotide-haus/ci/.github/workflows/ts.yml@v1\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_inherit.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  ts:\n    uses: monotide-haus/ci/.github/workflows/ts.yml@0123456789abcdef0123456789abcdef01234567\n    secrets: inherit\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_shared.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  ts:\n    uses: monotide-haus/ci/.github/workflows/ts.yml@0123456789abcdef0123456789abcdef01234567\n    secrets:\n      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n",
+      "expect": "pass"
+    }
+  ]
+}
