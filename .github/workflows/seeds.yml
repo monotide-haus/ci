@@ -53,7 +53,7 @@ on:
         type: string
         default: ""
       timeout-minutes:
-        description: Minutes the seeds may take. A seed runs the whole check of its pack once.
+        description: Minutes the seeds may take.
         required: false
         type: number
         default: 30
@@ -150,6 +150,7 @@ jobs:
           # `read -d ''` ends at the end of the input with status 1
           read -r -d '' -a packs <<< "$PACKS" || true
           if [ "${#packs[@]}" -eq 0 ]; then echo "::error::packs is empty"; exit 1; fi
+          if [ "$PUBLIC" = true ] && [ -n "$SCOPE" ]; then echo "::error::public: true takes no scope: it runs the builds committed in actions/pack-check"; exit 1; fi
           for pack in "${packs[@]}"; do
             if ! [[ "$pack" =~ ^[a-z][a-z0-9-]*$ ]]; then echo "::error::not a pack name: $pack"; exit 1; fi
             if [ "$PUBLIC" = true ]; then

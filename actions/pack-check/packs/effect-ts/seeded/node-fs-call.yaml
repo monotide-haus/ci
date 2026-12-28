@@ -8,7 +8,8 @@
       "scope": "ports",
       "file": "__seeded_node_fs.ts",
       "content": "import { Effect } from \"effect\";\nimport { readFile } from \"node:fs/promises\";\nexport const read = (path: string) => Effect.tryPromise(() => readFile(path, \"utf8\"));\n",
-      "expect": "fail"
+      "expect": "fail",
+      "needs": "node-fs-import"
     },
     {
       "scope": "ports",

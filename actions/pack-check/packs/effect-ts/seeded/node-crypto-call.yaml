@@ -8,7 +8,8 @@
       "scope": "ports",
       "file": "__seeded_node_crypto.ts",
       "content": "import { Effect } from \"effect\";\nimport { createHash } from \"node:crypto\";\nexport const digest = (text: string) => Effect.sync(() => createHash(\"sha256\").update(text).digest(\"hex\"));\n",
-      "expect": "fail"
+      "expect": "fail",
+      "needs": "node-crypto-import"
     },
     {
       "scope": "ports",
