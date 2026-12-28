@@ -49,9 +49,11 @@ All six packs:
 
 - `language-service-gate`, `package-rules-as-root` and `tsconfig-base` judge every tsconfig that a type check command
   names with `-p`, `--project` or `-b` (in `package.json` scripts, `scripts/`, `tools/` and CI workflows), not only the
-  root one. Make each of them extend the root `tsconfig.json` or your copy of `tsconfig.base.json` and remove lowered
-  diagnostics; a project without Effect takes `tsconfig.compiler.json` and the gate's plugin block. These findings cannot
-  be put in a baseline. `tsc` may then report more.
+  root one. `tsconfig-base` compares values: each of these files must end up with the compiler options of
+  `tsconfig.compiler.json`, through `extends` or written out, and the gate's plugin block. A build config that sets
+  another `target` or `noEmit: false` fails: take the override out of the file and pass what the build needs on the
+  command line (`tsc -p tsconfig.build.json --noEmit false`). Remove lowered diagnostics. These findings cannot be put in
+  a baseline, and `tsc` may then report more.
 - Copy `tsconfig.base.json` and `vite-preset.js` again. `experimentalApiUsage` is now an error: an API of Effect marked
   `@stability experimental` fails the type check. Only `ai/AgUi`, `ai/AgUiSchema` and `ai/AgUiServer` are allowed; a
   repository with its own `allowedExperimentalApis` lists these three too.
