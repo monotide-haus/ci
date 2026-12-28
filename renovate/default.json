@@ -29,6 +29,23 @@
     ],
     "automerge": true
   },
+  "customManagers": [
+    {
+      "description": "canon where no manifest names it: `bunx @monotide/canon@1.2.3` in a workflow or a wrapper without an extension, and the same words or `canon_version=1.2.3` in a script",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/",
+        "/\\.(?:[cm]?[jt]s|sh|bash)$/",
+        "/(?:^|/)(?:tools|scripts|bin)/(?:.*/)?[^/.]+$/"
+      ],
+      "matchStrings": [
+        "@monotide/canon@(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+)?)",
+        "\\b(?:canon_version|CANON_VERSION)=[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+)?)"
+      ],
+      "depNameTemplate": "@monotide/canon",
+      "datasourceTemplate": "npm"
+    }
+  ],
   "packageRules": [
     {
       "description": "minor, patch, pin and digest updates of stable (>=1.0) versions merge by themselves once CI passes; 0.x minors can break (SemVer item 4) and wait for a person, as do majors",
@@ -192,6 +209,18 @@
         "windows-sys"
       ],
       "groupName": "shared versions"
+    },
+    {
+      "description": "canon: every place of a repository in one pull request, which merges by itself once CI passes, a 0.x minor too: a newer canon reads the records of an older one. A release that needs a person first is published under another tag than `latest`",
+      "matchPackageNames": [
+        "@monotide/canon"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "canon",
+      "automerge": true
     }
   ]
 }
