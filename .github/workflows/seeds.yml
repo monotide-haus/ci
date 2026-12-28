@@ -100,6 +100,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # a pack with a baseline reads the parent commit's; without it each of its checks stops with exit 2
+          fetch-depth: 2
           sparse-checkout: ${{ inputs.sparse-checkout }}
           sparse-checkout-cone-mode: false
           # the repository's own code runs below and this job may write issues: no token is left in .git/config
