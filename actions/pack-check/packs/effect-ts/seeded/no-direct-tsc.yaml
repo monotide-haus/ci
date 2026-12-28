@@ -1,0 +1,50 @@
+{
+  "check": "no-direct-tsc",
+  "rules": [
+    "enforcement/no-direct-tsc"
+  ],
+  "seeds": [
+    {
+      "scope": "tools",
+      "file": "__seeded_direct_steps.ts",
+      "content": "export const steps = [{ name: \"types (tsgo)\", command: [\"bun\", \"x\", \"tsc\", \"--noEmit\", \"-p\", \"tsconfig.json\"] }];\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_direct_bin.ts",
+      "content": "import { join } from \"node:path\";\nconst compiler = join(import.meta.dir, \"../node_modules/.bin/tsc\");\nBun.spawnSync([compiler, \"--noEmit\"]);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_direct_wrapped.sh",
+      "content": "set -euo pipefail\nrun1() { \"$@\"; }\nrun1 bash -c 'cd site && bun run tsc --noEmit'\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_direct_names.ts",
+      "content": "// tsc --noEmit is what the products run; see docs/tsc.md\nexport const tools = [\"tsc\", \"tsgo\", \"vp\"];\nexport const missing = \"this is not the tsc command you are looking for\";\nBun.spawnSync([\"tsc-alias\", \"-p\", \"tsconfig.json\"]);\nBun.spawnSync([\"effect-tsgo\", \"tsc\", \"--noEmit\", \"-p\", \"tsconfig.json\"]);\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_direct_names.sh",
+      "content": "# tsc -b fails when typescript is not installed\necho \"tsc ok $1\"\ncat <<'EOF'\ntsc --noEmit\nEOF\neffect-tsgo tsc --noEmit -p tsconfig.json\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_direct_tsc.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  types:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Typecheck launcher\n        run: bunx tsc --noEmit\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_direct_tsgo.yml",
+      "content": "# `bun run check` (tsc for the workspace)\nname: seeded\non: pull_request\njobs:\n  types:\n    name: typecheck (tsc --noEmit)\n    runs-on: ubuntu-latest\n    steps:\n      - run: bunx effect-tsgo tsc --noEmit -p tsconfig.json\n",
+      "expect": "pass"
+    }
+  ]
+}

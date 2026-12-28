@@ -17667,14 +17667,9 @@ var NOT_CARRIED = [
   "two checks of an internal lint tool (its settings file and the sources it reads) are not in this build",
   "OBS-7: sensitive-log knows only general secret names: it misses names particular to one system, and refuses some names the internal build allows",
   "ENF-13: tsconfig-base compares the root tsconfig's compilerOptions and plugin block with the compiler base, not its `extends`",
-  "ENF-16: vite-preset.js is carried beside the program but `check` does not load it: a repository gets its lint rules and its refusal of an unpatched tsrs only when its vite config imports a copy",
-  "command `seed` is not in this build"
+  "ENF-16: vite-preset.js is carried beside the program but `check` does not load it: a repository gets its lint rules and its refusal of an unpatched tsrs only when its vite config imports a copy"
 ];
 var argv = process.argv.slice(2);
-if (argv[0] === "seed") {
-  console.error("pack-effect-ts: USAGE: seed is not in the public build: it has check and guide");
-  process.exit(2);
-}
 if (argv[0] === "check")
   for (const line of NOT_CARRIED)
     console.error(`pack-effect-ts public build, not carried: ${line}`);

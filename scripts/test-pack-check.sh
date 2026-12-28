@@ -102,6 +102,18 @@ if ! grep -q 'none resolves from' "$tmp/no-typescript.log"; then
 fi
 effect_repo effect-other-version 0.0.0
 expect 2 effect-ts effect-other-version
+# `seed` runs from the committed build: with no folder mapped it reads its seeds and stops at the first one
+effect_repo effect-seed
+expect_seed() {
+  local got=0
+  actions/pack-check/check.sh effect-ts "$tmp/effect-seed" seed >"$tmp/seed.log" 2>&1 || got=$?
+  if [ "$got" != 2 ] || ! grep -q SEED_SCOPE_UNMAPPED "$tmp/seed.log"; then
+    cat "$tmp/seed.log" >&2
+    echo "::error::effect-ts seed: exit $got, expected 2 with SEED_SCOPE_UNMAPPED" >&2
+    fail=1
+  fi
+}
+expect_seed
 
 # ---- docs
 docs_repo() {

@@ -1,0 +1,45 @@
+{
+  "check": "layer-imports",
+  "rules": [
+    "ENF-4",
+    "ARC-1"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_layer_outward.ts",
+      "content": "import { readFileSync } from \"node:fs\";\nexport const read = readFileSync;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_layer_inward.ts",
+      "content": "import { Effect } from \"effect\";\nimport { find } from \"./index.ts\";\nexport const findAll = (ids: ReadonlyArray<string>) => Effect.forEach(ids, find);\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "entry",
+      "file": "__seeded_layer_sibling.ts",
+      "content": "import { run } from \"../../other/src/main.ts\";\nexport const again = run;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "entry",
+      "file": "__seeded_layer_same_unit.ts",
+      "content": "import { run } from \"./main.ts\";\nexport const again = run;\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_layer_import_equals.ts",
+      "content": "import fs = require(\"node:fs\");\nexport const read = fs.readFileSync;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_layer_import_type.ts",
+      "content": "export type Forbidden = import(\"node:fs\").Stats;\n",
+      "expect": "fail"
+    }
+  ]
+}

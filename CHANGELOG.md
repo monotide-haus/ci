@@ -12,7 +12,10 @@
   `effect-ts`; `runs-on`, `cache`, `working-directory`, `scope`, `registry`, `sparse-checkout`, `timeout-minutes`,
   `labels`, `report-only`). A seed plants a violation of one check in the repository; a check that stays silent fails the
   job, and on the default branch one issue names those checks and closes when they all fire again. The caller grants
-  `issues: write` and calls it on a schedule.
+  `issues: write` and calls it on a schedule. With `public: true` it runs the public build that `actions/pack-check`
+  carries at the workflow's own commit, for a repository that cannot reach a private registry.
+- `actions/pack-check`: the `effect-ts` 27.1.1 build takes `seed` and carries the seeds of its checks in `seeded/`;
+  `check.sh` takes `seed` as a third argument. `check` is unchanged, and so is the declared version.
 
 ### Changed
 

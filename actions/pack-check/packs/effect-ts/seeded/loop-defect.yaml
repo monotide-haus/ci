@@ -1,0 +1,50 @@
+{
+  "check": "loop-defect",
+  "rules": [
+    "SCHED-9"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_ignore.ts",
+      "content": "import { Effect, Schedule } from \"effect\";\nexport const worker = (pull: Effect.Effect<void, Error>) =>\n  pull.pipe(Effect.ignore({ log: \"Warn\" }), Effect.repeat(Schedule.spaced(\"1 minute\")));\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_outside.ts",
+      "content": "import { Effect, Schedule } from \"effect\";\nconst everyMinute = Schedule.spaced(\"1 minute\");\nexport const worker = (pull: Effect.Effect<void, Error>) =>\n  pull.pipe(\n    // failure-policy: the seed needs a handled round\n    Effect.catch((error) => Effect.logError(\"pull failed\", error)),\n    Effect.repeat(everyMinute),\n    // failure-policy: the seed needs a handled round\n    Effect.catchDefect((defect) => Effect.logError(\"the loop is gone\", defect)),\n  );\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_stream.ts",
+      "content": "import { Effect, Schedule, Stream } from \"effect\";\nexport const worker = (pull: Effect.Effect<void, Error>) =>\n  Stream.fromEffectSchedule(pull.pipe(Effect.ignore({ log: \"Warn\" })), Schedule.spaced(\"1 minute\"));\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_inside.ts",
+      "content": "import { Effect } from \"effect\";\nexport const worker = (pull: Effect.Effect<void, Error>) =>\n  pull.pipe(\n    // failure-policy: the seed needs a handled round\n    Effect.catch((error) => Effect.logError(\"pull failed\", error)),\n    // failure-policy: the seed needs a handled round\n    Effect.catchDefect((defect) => Effect.logError(\"pull died\", defect)),\n    Effect.forever,\n  );\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_finite.ts",
+      "content": "import { Effect, Schedule } from \"effect\";\nexport const tries = (pull: Effect.Effect<void, Error>) =>\n  Effect.all([\n    pull.pipe(Effect.ignore({ log: \"Warn\" }), Effect.repeat({ times: 3 })),\n    pull.pipe(Effect.ignore({ log: \"Warn\" }), Effect.repeat(Schedule.recurs(3))),\n    pull.pipe(Effect.ignore({ log: \"Warn\" }), Effect.repeat({ while: () => false })),\n  ]);\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_unhandled.ts",
+      "content": "import { Effect, Schedule } from \"effect\";\nexport const worker = (pull: Effect.Effect<void, Error>) =>\n  Effect.repeat(pull, Schedule.spaced(\"1 minute\"));\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_loop_restarted.ts",
+      "content": "import { Effect, Schedule } from \"effect\";\nexport const main = (pull: Effect.Effect<void, Error>) =>\n  // loop-defect: this is the whole process, and it is started again when it dies\n  pull.pipe(Effect.ignore({ log: \"Warn\" }), Effect.repeat(Schedule.spaced(\"1 minute\")));\n",
+      "expect": "pass"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "check": "no-ambient-time",
+  "rules": [
+    "SCHED-1"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_ambient_time.ts",
+      "content": "export const now = (): number => Date.now();\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_ambient_time_marked.ts",
+      "content": "// ambient-time: the seed proves the documented exception\nexport const now = (): number => Date.now();\n",
+      "expect": "pass"
+    }
+  ]
+}

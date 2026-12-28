@@ -1,0 +1,20 @@
+{
+  "check": "env-only-at-entry",
+  "rules": [
+    "CFG-1"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_env.ts",
+      "content": "export const home = (): string | undefined => process.env[\"HOME\"];\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "entry",
+      "file": "app-layer-seeded.ts",
+      "content": "export const home = (): string | undefined => process.env[\"HOME\"];\n",
+      "expect": "pass"
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "check": "no-silent-swallow",
+  "rules": [
+    "ERR-9",
+    "ERR-17"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_swallow.ts",
+      "content": "import { Effect } from \"effect\";\nexport const maybe = (effect: Effect.Effect<number, Error>) => Effect.option(effect);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_swallow_policy.ts",
+      "content": "import { Effect } from \"effect\";\n// failure-policy: an absent cache entry reads as none; the seed proves the documented exception\nexport const maybe = (effect: Effect.Effect<number, Error>) => Effect.option(effect);\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "browser",
+      "file": "__seeded_swallow_bare_catch.ts",
+      "content": "export const probe = (fn: () => string) => {\n  try {\n    return fn();\n  } catch {\n    return \"fallback\";\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "browser",
+      "file": "__seeded_swallow_empty_catch.ts",
+      "content": "export const empty = (fn: () => void) => {\n  try {\n    fn();\n  } catch (_error) {}\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "browser",
+      "file": "__seeded_swallow_fallback_catch.ts",
+      "content": "export const load = (fn: () => unknown) => {\n  try {\n    return fn();\n  } catch (_error) {\n    return null;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "browser",
+      "file": "__seeded_swallow_handled_catch.ts",
+      "content": "export const load = (fn: () => string, report: (err: unknown) => void) => {\n  try {\n    return fn();\n  } catch (error) {\n    report(error);\n    return null;\n  }\n};\nexport const label = (fn: () => string) => {\n  try {\n    return fn();\n  } catch (_error) {\n    return \"fallback label\";\n  }\n};\nexport const documented = (fn: () => unknown) => {\n  try {\n    return fn();\n  } catch (_error) {\n    // failure-policy: probe only checks capability; null means unsupported\n    return null;\n  }\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_swallow_logged_data_first.ts",
+      "content": "import { Effect } from \"effect\";\nexport const noted = (effect: Effect.Effect<void, Error>) => Effect.ignore(effect, { log: \"Warn\" });\n",
+      "expect": "pass"
+    }
+  ]
+}

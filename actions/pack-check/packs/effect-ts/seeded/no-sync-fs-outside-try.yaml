@@ -1,0 +1,20 @@
+{
+  "check": "no-sync-fs-outside-try",
+  "rules": [
+    "ERR-10"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_sync_fs.ts",
+      "content": "import { readFileSync } from \"node:fs\";\nimport { Effect } from \"effect\";\nexport const read = (path: string) => Effect.sync(() => readFileSync(path, \"utf8\"));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_sync_fs_in_try.ts",
+      "content": "import { readFileSync } from \"node:fs\";\nimport { Effect } from \"effect\";\nexport const read = (path: string) => Effect.try({ try: () => readFileSync(path, \"utf8\"), catch: (cause) => cause });\n",
+      "expect": "pass"
+    }
+  ]
+}

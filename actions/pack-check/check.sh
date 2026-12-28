@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Runs one pack's check from the files committed under packs/. Usage: check.sh <pack> <repository root>.
+# Runs one pack's check from the files committed under packs/. Usage: check.sh <pack> <repository root> [check|seed].
+# `seed` plants a violation of each check in the repository and fails when a check stays silent (seeds.yml with `public`);
+# only a pack whose folder holds seeded/ has seeds.
 # Exit 0: the repository passes. 1: a violation. 2: the check could not run.
 set -euo pipefail
 
 pack=$1
+command=${3:-check}
+[[ "$command" = check || "$command" = seed ]] || { echo "::error::not a command of a pack: $command" >&2; exit 2; }
 dir=$(cd "$(dirname "$0")" && pwd)/packs/$pack
 
 cannot() {
@@ -33,4 +37,4 @@ if [ -f bun.lock ]; then
   bun install --frozen-lockfile --ignore-scripts >&2 || cannot "the dependencies of pack '$pack' could not be installed"
 fi
 # --no-install: bun would otherwise download a package the checked repository names and run it
-exec bun --no-install dist/cli.js check --root "$root"
+exec bun --no-install dist/cli.js "$command" --root "$root"

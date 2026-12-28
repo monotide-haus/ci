@@ -55,7 +55,7 @@ jobs:
 | `ts.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `mise`(true/false, 기본 false. true면 checkout 뒤 bun 설정 앞에서 `jdx/mise-action`이 `working-directory`의 `mise.toml`에 적힌 도구를 모두 설치), `fetch-depth`(숫자, 기본 2. `actions/checkout`에 넘긴다. 0은 전체 history), `fetch-filter`(기본 비어 있음. 예: `blob:none`. `fetch-depth: 0`과 함께 쓰면 과거 파일 blob 없이 커밋 그래프만 받아 체크아웃 시간을 줄인다), `changed-paths`(기본 비어 있음. 줄바꿈으로 구분한 확장 정규식. `pull_request`에서 바뀐 파일 중 일치 항목이 없으면 `bun install`과 `bun run check`를 건너뛴다. `push`·`workflow_dispatch` 또는 base diff 불가 시 항상 실행), `after-check`(기본 비어 있음. 줄바꿈으로 구분한 명령을 `bun run check` 뒤 한 단계에서 `bash -euo pipefail`로 실행. 이미 검사한 트리면 건너뛴다), `failure-artifact`(기본 비어 있음. 경로 glob. 값이 있고 job이 실패하면 저장소 루트 기준으로 찾아 `ts-failure-<working-directory>-<실행 시도 번호>` artifact(`/`와 `.`은 `-`로 바뀐다)로 7일 보관하며, 일치하는 파일이 없어도 오류로 치지 않는다) |
 | `flutter.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `codegen`(true/false, 기본 false) |
 | `swift.yml` | `runs-on`, `cache`, `package-path`(기본 `.`), `xcodebuild-scheme`(기본 비어 있음. 값이 있으면 XcodeGen으로 생성한 뒤 `xcodebuild build`), `xcodebuild-destination`(기본 `generic/platform=iOS Simulator`) |
-| `seeds.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `packs`(기본 `effect-ts`. 공백이나 줄바꿈으로 구분한 팩 이름. 저마다 `pack-<이름> seed`를 돌린다), `scope`(기본 비어 있음. 팩을 의존성으로 설치하지 않는 저장소의 npm scope. 적으면 `.agent-packs.yaml`의 버전으로 `bunx <scope>/pack-<이름>@<버전>`을 돌리고, 비어 있으면 설치된 것만 돌리고 내려받지 않는다), `registry`(기본 비어 있음. `scope`와 함께 `bunx --registry`에 넘긴다), `timeout-minutes`(숫자, 기본 30. 씨앗 단계의 시간), `labels`(기본 비어 있음. 이슈를 열 때 붙일 라벨, 쉼표로 구분), `report-only`(true/false, 기본 false. true면 출력과 job 요약만 남기고, job을 실패시키지 않으며 이슈를 건드리지 않는다). 출력 `silent` |
+| `seeds.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `packs`(기본 `effect-ts`. 공백이나 줄바꿈으로 구분한 팩 이름. 저마다 `pack-<이름> seed`를 돌린다), `scope`(기본 비어 있음. 팩을 의존성으로 설치하지 않는 저장소의 npm scope. 적으면 `.agent-packs.yaml`의 버전으로 `bunx <scope>/pack-<이름>@<버전>`을 돌리고, 비어 있으면 설치된 것만 돌리고 내려받지 않는다), `registry`(기본 비어 있음. `scope`와 함께 `bunx --registry`에 넘긴다), `public`(true/false, 기본 false. true면 이 workflow의 커밋에 있는 `actions/pack-check`의 공개 판으로 `seed`를 돌린다. `scope`와 같이 쓰지 않는다), `timeout-minutes`(숫자, 기본 30. 씨앗 단계의 시간), `labels`(기본 비어 있음. 이슈를 열 때 붙일 라벨, 쉼표로 구분), `report-only`(true/false, 기본 false. true면 출력과 job 요약만 남기고, job을 실패시키지 않으며 이슈를 건드리지 않는다). 출력 `silent` |
 | 모든 workflow | `sparse-checkout`(기본 비어 있음. 줄바꿈으로 구분한 gitignore 방식 패턴, 예: `/*`와 `!/vendors/`. 생략하면 저장소 전체를 받는다) |
 
 workflow가 읽는 설정 파일은 모두 `working-directory`(Swift는 `package-path`) 안에 있다.
@@ -96,7 +96,7 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 
 ## 씨앗
 
-`pack-<이름> seed`는 검사마다 일부러 어긴 파일을 저장소에 잠시 두고, 그 검사가 떨어지는지 본다. 아무것도 읽지 않는 검사는 모든 PR을 통과시키므로, 이것만 알려 준다. 심을 곳은 저장소의 `.agent-packs.yaml`에서 `packs.<이름>.config.seed`가 정한다. 팩의 설치된 판에 `seed`가 있어야 하고, `actions/pack-check`가 싣는 공개 판에는 없다.
+`pack-<이름> seed`는 검사마다 일부러 어긴 파일을 저장소에 잠시 두고, 그 검사가 떨어지는지 본다. 아무것도 읽지 않는 검사는 모든 PR을 통과시키므로, 이것만 알려 준다. 심을 곳은 저장소의 `.agent-packs.yaml`에서 `packs.<이름>.config.seed`가 정한다. 설치한 팩(또는 `scope`로 받는 팩)의 `seed`를 돌린다. 비공개 레지스트리에 닿지 않는 공개 저장소는 `public: true`를 넘긴다. 그러면 이 workflow의 커밋에 있는 `actions/pack-check`의 공개 판으로 돌린다. 씨앗을 실은 공개 판은 `effect-ts`뿐이다. 공개 판에 없는 검사에는 씨앗도 없다.
 
 ```yaml
 name: Seeds

@@ -1,0 +1,23 @@
+{
+  "check": "stack-single-schema",
+  "seeds": [
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-ajv\",\n  \"dependencies\": {\n    \"ajv\": \"^8.20.0\"\n  }\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-zod-in-effect\",\n  \"dependencies\": {\n    \"zod\": \"^4.6.7\"\n  }\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-effect-only\",\n  \"dependencies\": {\n    \"effect\": \"catalog:\"\n  }\n}\n",
+      "expect": "pass"
+    }
+  ]
+}

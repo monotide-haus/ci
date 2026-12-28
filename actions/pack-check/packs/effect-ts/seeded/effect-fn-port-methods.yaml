@@ -1,0 +1,20 @@
+{
+  "check": "effect-fn-port-methods",
+  "rules": [
+    "OBS-1"
+  ],
+  "seeds": [
+    {
+      "scope": "ports",
+      "file": "__seeded_bare_port_method.ts",
+      "content": "import { Effect } from \"effect\";\nimport { Storage } from \"./storage-port.ts\";\nexport const StorageSeeded = Storage.of({ read: (key: string) => Effect.succeed(key) });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "ports",
+      "file": "__seeded_traced_port_method.ts",
+      "content": "import { Effect } from \"effect\";\nimport { Storage } from \"./storage-port.ts\";\nexport const StorageSeeded = Storage.of({ read: Effect.fn(\"StorageSeeded.read\")(function* (key: string) { return key; }) });\n",
+      "expect": "pass"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "check": "test-reads-source",
+  "rules": [
+    "TST-13"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_reads_source.test.ts",
+      "content": "import { readFileSync } from \"node:fs\";\nexport const source = readFileSync(new URL(\"./index.ts\", import.meta.url), \"utf8\");\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_reads_listed.test.ts",
+      "content": "import { join } from \"node:path\";\nexport const sources = [...new Bun.Glob(\"**/*.ts\").scanSync(import.meta.dir)].map((path) =>\n  Bun.file(join(import.meta.dir, path)).text(),\n);\n",
+      "expect": "warn"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_reads_output.test.ts",
+      "content": "import { mkdtempSync, readFileSync, writeFileSync } from \"node:fs\";\nimport { tmpdir } from \"node:os\";\nimport { join } from \"node:path\";\nconst out = mkdtempSync(join(tmpdir(), \"seeded-\"));\nwriteFileSync(join(out, \"out.ts\"), \"export {};\\n\");\nexport const written = readFileSync(join(out, \"out.ts\"), \"utf8\");\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_reads_generated.test.ts",
+      "content": "import { readFileSync } from \"node:fs\";\n// reads-source: the generated client is compared with the operations it is generated from\nexport const client = readFileSync(new URL(\"./generated/client.ts\", import.meta.url), \"utf8\");\n",
+      "expect": "pass"
+    }
+  ]
+}

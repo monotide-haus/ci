@@ -1,0 +1,236 @@
+{
+  "check": "unguarded-union-split",
+  "rules": [
+    "STY-14"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_union_record.ts",
+      "content": "export type Item = { kind: \"card\" } | { kind: \"event\" } | { kind: \"rule\" } | { kind: \"record\" };\nexport const titleOf = (item: Item): string => {\n  switch (item.kind) {\n    case \"card\":\n      return \"card\";\n    case \"event\":\n      return \"event\";\n    case \"rule\":\n      return \"rule\";\n    default:\n      return \"original\";\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_arrived.ts",
+      "content": "export const sectionTitle = (kind: \"waiting\" | \"today\" | \"handled\" | \"arrived\"): string => {\n  switch (kind) {\n    case \"waiting\":\n      return \"waiting\";\n    case \"today\":\n      return \"today\";\n    case \"handled\":\n      return \"handled\";\n    default:\n      return \"reports\";\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_form_texts.ts",
+      "content": "type Form = { kind: \"note\"; text: string } | { kind: \"transcript\"; lines: string[] } | { kind: \"minutes\"; points: string[] };\nexport const formTexts = (forms: ReadonlyArray<Form>): ReadonlyArray<string> =>\n  forms.flatMap((form): ReadonlyArray<string> => {\n    if (form.kind === \"note\") return [form.text];\n    if (form.kind === \"transcript\") return form.lines;\n    if (form.kind === \"minutes\") return form.points;\n    return [];\n  });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_unknown.ts",
+      "content": "export const rankOf = (kind: \"brief\" | \"alert\" | \"approval\"): number => {\n  switch (kind) {\n    case \"brief\":\n    case \"alert\":\n      return 0;\n    case \"approval\":\n      return 1;\n    default:\n      kind satisfies never;\n      return 3;\n  }\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_destructured.ts",
+      "content": "type Got = { kind: \"found\"; bytes: number } | { kind: \"gone\" } | { kind: \"large\" } | { kind: \"denied\" };\nexport const bytesOf = (got: Got): number => {\n  if (got.kind === \"gone\") return -1;\n  if (got.kind === \"large\") return -2;\n  if (got.kind === \"denied\") return -3;\n  const { bytes } = got;\n  return bytes;\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_narrower.ts",
+      "content": "export const stepOf = (step: \"leave\" | \"show\" | \"end\" | \"stay\", stay: (step: \"stay\") => number): number => {\n  if (step === \"leave\") return 0;\n  if (step === \"show\") return 1;\n  if (step === \"end\") return 2;\n  return stay(step);\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_open.ts",
+      "content": "export const methodOf = (method: string): number => {\n  if (method === \"GET\") return 0;\n  if (method === \"PUT\") return 1;\n  if (method === \"POST\") return 2;\n  return 3;\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_table.ts",
+      "content": "type Kind = \"waiting\" | \"today\" | \"handled\" | \"arrived\";\nconst TITLES = { waiting: \"a\", today: \"b\", handled: \"c\", arrived: \"d\" } satisfies Record<Kind, string>;\nexport const titleOf = (kind: Kind): string => TITLES[kind];\nexport const isListed = (kind: Kind): boolean => kind === \"waiting\" || kind === \"today\" || kind === \"handled\";\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_shorthand.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(kind: K | \"d\"): { kind: \"d\" } | number {\n  if (kind === \"a\") return 1;\n  if (kind === \"b\") return 2;\n  if (kind === \"c\") return 3;\n  return { kind };\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_shorthand_open.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(kind: K): { kind: string } | number {\n  if (kind === \"a\") return 1;\n  if (kind === \"b\") return 2;\n  if (kind === \"c\") return 3;\n  return { kind };\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_assigned.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(k: K) {\n  let s: string;\n  switch (k) {\n    case \"a\": s = \"1\"; break;\n    case \"b\": s = \"2\"; break;\n    case \"c\": s = \"3\"; break;\n  }\n  return s;\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_assigned_before.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(k: K) {\n  let s: string;\n  s = \"0\";\n  switch (k) {\n    case \"a\": s = \"1\"; break;\n    case \"b\": s = \"2\"; break;\n    case \"c\": s = \"3\"; break;\n  }\n  return s;\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_or_else_never.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\ndeclare const Match: any;\ndeclare const run: (x: unknown) => number;\nexport const of = (k: K) =>\n  Match.value(k).pipe(Match.when(\"a\", run), Match.when(\"b\", run), Match.when(\"c\", run), Match.orElse((rest) => rest satisfies never));\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_or_else_narrow.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\ndeclare const Match: any;\ndeclare const run: (x: unknown) => number;\ndeclare const onlyD: (k: \"d\") => number;\nexport const of = (k: K | \"d\") =>\n  Match.value(k).pipe(Match.when(\"a\", run), Match.when(\"b\", run), Match.when(\"c\", run), Match.orElse((rest) => onlyD(rest)));\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_or_else_open.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\ndeclare const Match: any;\ndeclare const run: (x: unknown) => number;\nexport const of = (k: K) =>\n  Match.value(k).pipe(Match.when(\"a\", run), Match.when(\"b\", run), Match.when(\"c\", run), Match.orElse((rest) => run(rest)));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_absurd.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\ndeclare const unreachable: <A>(x: never) => A;\nexport function of(k: K) {\n  switch (k) {\n    case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n    default: return unreachable<number>(k);\n  }\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_never_parameter.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\ndeclare const report: <T>(x: never, y: T) => T;\nexport function of(k: K) {\n  switch (k) {\n    case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n    default: return report(k, 0);\n  }\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_closed_key.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(k: K | \"d\") {\n  const table: Record<\"d\", number> = { d: 4 };\n  if (k === \"a\") return 1;\n  if (k === \"b\") return 2;\n  if (k === \"c\") return 3;\n  return table[k];\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_open_key.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(k: K | \"d\") {\n  const table: Record<string, number> = { d: 4 };\n  if (k === \"a\") return 1;\n  if (k === \"b\") return 2;\n  if (k === \"c\") return 3;\n  return table[k];\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_contextual.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport const of: (k: K) => number = (k) => {\n  switch (k) {\n    case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n  }\n};\nexport const all = (ks: ReadonlyArray<K>): Array<number> =>\n  ks.map((k) => {\n    switch (k) {\n      case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n    }\n  });\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_contextual_free.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport const all = (ks: ReadonlyArray<K>) =>\n  ks.map((k) => {\n    switch (k) {\n      case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n    }\n  });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_branched.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function ends(k: K, on: boolean): number {\n  switch (k) {\n    case \"a\": if (on) return 1; else return 2;\n    case \"b\": try { return 3; } catch (error) { throw error; }\n    case \"c\": { return 4; }\n  }\n}\nexport function inside(k: K, on: boolean): number {\n  if (on) {\n    switch (k) {\n      case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n    }\n  } else return 0;\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_returns_after.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport function of(k: K): number {\n  switch (k) {\n    case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n  }\n  return 0;\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_two_loops.ts",
+      "content": "type K = \"a\" | \"b\" | \"c\";\ndeclare const run: () => void;\nexport function of(a: Array<\"p\" | \"q\" | \"x\">, b: Array<\"r\" | \"s\">) {\n  for (const one of a) {\n    if (one === \"p\") run();\n    else if (one === \"q\") run();\n  }\n  for (const one of b) {\n    if (one === \"r\") run();\n    else if (one === \"s\") run();\n  }\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_negated_last.ts",
+      "content": "type Form = { kind: \"note\"; text: string } | { kind: \"contact\"; name: string } | { kind: \"original\"; file: string } | { kind: \"external\"; title: string } | { kind: \"transcript\" };\nexport function titleOfForm(form: Form): string | undefined {\n  if (form.kind === \"note\") return form.text;\n  if (form.kind === \"contact\") return form.name;\n  if (form.kind === \"original\") return form.file;\n  if (form.kind !== \"external\") return undefined;\n  return form.title;\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_wide_target.ts",
+      "content": "type Created = { event: string } & ({ status: \"sent\" } | { status: \"failed\"; reason: \"ask\" | \"other\" } | { status: \"unconfirmed\" });\ntype Changed = ({ event: string } & { status: \"sent\" }) | { status: \"invited\" } | { status: \"needs-card\" };\ntype Direct = Created | Changed | { status: \"disconnected\" };\ndeclare const card: (why: string) => number;\nexport function write(result: Direct): number | { by: \"direct\"; result: Created | Extract<Changed, { event: string }> } {\n  if (result.status === \"disconnected\") return card(\"connect\");\n  if (result.status === \"invited\" || result.status === \"needs-card\") return card(\"guests\");\n  if (result.status === \"failed\" && result.reason === \"ask\") return card(\"ask\");\n  return { by: \"direct\", result };\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_named.ts",
+      "content": "declare enum Unlisted {\n  value = \"\\0unlisted\",\n}\ntype Quote =\n  | { readonly state: \"quoted\" }\n  | { readonly state: \"source-deleted\" }\n  | { readonly state: \"no-recording\" }\n  | { readonly state: \"unavailable\" }\n  | { readonly state: Unlisted };\nexport const words = (quote: Quote) => {\n  switch (quote.state) {\n    case \"quoted\":\n      return 1;\n    case \"source-deleted\":\n      return 2;\n    case \"no-recording\":\n      return 2;\n    default:\n      quote.state satisfies \"unavailable\" | Unlisted;\n      return 3;\n  }\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_wide.ts",
+      "content": "declare enum Unlisted {\n  value = \"\\0unlisted\",\n}\ntype Quote =\n  | { readonly state: \"quoted\" }\n  | { readonly state: \"source-deleted\" }\n  | { readonly state: \"no-recording\" }\n  | { readonly state: \"unavailable\" }\n  | { readonly state: Unlisted };\nexport const words = (quote: Quote) => {\n  switch (quote.state) {\n    case \"quoted\":\n      return 1;\n    case \"source-deleted\":\n      return 2;\n    case \"no-recording\":\n      return 2;\n    default:\n      quote.state satisfies string;\n      return 3;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_own.ts",
+      "content": "declare enum Unlisted {\n  value = \"\\0unlisted\",\n}\ntype Quote =\n  | { readonly state: \"quoted\" }\n  | { readonly state: \"source-deleted\" }\n  | { readonly state: \"no-recording\" }\n  | { readonly state: \"unavailable\" }\n  | { readonly state: Unlisted };\nexport const words = (quote: Quote) => {\n  switch (quote.state) {\n    case \"quoted\":\n      return 1;\n    case \"source-deleted\":\n      return 2;\n    case \"no-recording\":\n      return 2;\n    default:\n      quote.state satisfies Quote[\"state\"];\n      return 3;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_other.ts",
+      "content": "declare enum Unlisted {\n  value = \"\\0unlisted\",\n}\ntype Quote =\n  | { readonly state: \"quoted\" }\n  | { readonly state: \"source-deleted\" }\n  | { readonly state: \"no-recording\" }\n  | { readonly state: \"unavailable\" }\n  | { readonly state: Unlisted };\ndeclare const other: \"unavailable\";\nexport const words = (quote: Quote) => {\n  switch (quote.state) {\n    case \"quoted\":\n      return 1;\n    case \"source-deleted\":\n      return 2;\n    case \"no-recording\":\n      return 2;\n    default:\n      other satisfies \"unavailable\";\n      return 3;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_after_test.ts",
+      "content": "export const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      if (kind !== \"notice\") return 5;\n      kind satisfies \"notice\";\n      return 3;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_in_switch.ts",
+      "content": "export const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      switch (kind) {\n        case \"notice\":\n          kind satisfies \"notice\";\n      }\n      return 3;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_shadowed.ts",
+      "content": "declare const notices: ReadonlyArray<\"notice\">;\nexport const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      return notices.map((kind: \"notice\") => kind satisfies \"notice\").length;\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_left.ts",
+      "content": "declare const rankNotice: (kind: \"notice\") => number;\nexport const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      if (kind !== \"notice\") return 5;\n      return rankNotice(kind);\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_left_closed.ts",
+      "content": "export const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\" | \"other\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      if (kind !== \"notice\") {\n        kind satisfies \"other\";\n        return 5;\n      }\n      return 3;\n  }\n};\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_guard.ts",
+      "content": "declare const rankNotice: (kind: \"notice\") => number;\ndeclare const isNotice: (kind: string) => kind is \"notice\";\nexport const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      if (!isNotice(kind)) return 5;\n      return rankNotice(kind);\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_alias.ts",
+      "content": "declare const rankNotice: (kind: \"notice\") => number;\nexport const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      const other = kind !== \"notice\";\n      if (other) return 5;\n      return rankNotice(kind);\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_union_rest_plain_call.ts",
+      "content": "declare const rankNotice: (kind: \"notice\") => number;\ndeclare const muted: (kind: string) => boolean;\nexport const rankOf = (kind: \"brief\" | \"alert\" | \"approval\" | \"notice\") => {\n  switch (kind) {\n    case \"brief\":\n      return 0;\n    case \"alert\":\n      return 1;\n    case \"approval\":\n      return 2;\n    default:\n      if (muted(kind)) return 5;\n      return rankNotice(kind);\n  }\n};\n",
+      "expect": "pass"
+    }
+  ]
+}
