@@ -112,7 +112,8 @@ jobs:
       - name: Seeds
         timeout-minutes: ${{ inputs.timeout-minutes }}
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # only a pack fetched here needs it
+          NPM_TOKEN: ${{ inputs.scope != '' && secrets.NPM_TOKEN || '' }}
           PACKS: ${{ inputs.packs }}
           SCOPE: ${{ inputs.scope }}
           REGISTRY: ${{ inputs.registry }}
@@ -170,10 +171,12 @@ jobs:
                 ;(expect === 'pass' ? noisy : silent).add(check)
                 misses.push(line)
               }
-              if (status === '0' || (status === '1' && missed.length > 0)) continue
+              // the last line counts what was planted: a run that planted nothing, or ended before it, proves nothing
+              const planted = Number(log.match(/^pack-\S+ seed: .*?\b(\d+) seed\(s\)/m)?.[1] ?? 0)
+              if (planted > 0 && (status === '0' || (status === '1' && missed.length > 0))) continue
               // only the program's own messages go into the issue: unlike the log, its text is not masked
               const said = log.split('\n').filter((line) => line.startsWith(`pack-${pack}`)).slice(-5)
-              const why = status === '' ? 'the job stopped before the seeds finished' : `exit ${status}`
+              const why = status === '' ? 'the job stopped before the seeds finished' : planted === 0 ? `exit ${status}, no seed was planted` : `exit ${status}`
               unfinished.push([`- \`pack-${pack} seed\`: ${why}`, ...said.map((line) => `  - ${line}`)].join('\n'))
             }
             core.setOutput('silent', [...silent].join(' '))
