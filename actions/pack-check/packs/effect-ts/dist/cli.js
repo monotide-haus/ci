@@ -6023,6 +6023,8 @@ function validateWaiverRecord(waiver, today, subjectPkg) {
 }
 
 // tools/kit/src/baseline.ts
+var MAX_BASELINE_DAYS = 90;
+var latestExpiry = (today) => new Date(Date.parse(`${today}T00:00:00Z`) + MAX_BASELINE_DAYS * 86400000).toISOString().slice(0, 10);
 var count = int().min(1);
 var edition = string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional();
 var BaselineEntrySchema = union([
@@ -6152,6 +6154,9 @@ function validateAdoptMeta(meta, today) {
     throw new Unavailable("USAGE", `--expires ${meta.expires} is already expired (today is ${today} UTC)`);
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
+  const latest = latestExpiry(today);
+  if (meta.expires > latest)
+    throw new Unavailable("USAGE", `--expires ${meta.expires} is more than ${MAX_BASELINE_DAYS} days ahead: give ${latest} or an earlier day (today is ${today} UTC)`);
 }
 function term(meta, check) {
   const { ruling, expires, issue } = meta;
@@ -6220,8 +6225,131 @@ function readopt(violations, baseline, check, meta, today = isoToday()) {
   return { ...baseline, [check]: Object.fromEntries(filled) };
 }
 // tools/kit/src/declaration.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
-import { join } from "path";
+import { join as join2 } from "path";
+
+// tools/kit/src/tree.ts
+import {
+  existsSync as diskExists,
+  lstatSync as diskLstat,
+  readdirSync as diskReaddir,
+  readFileSync as diskRead,
+  realpathSync as diskRealpath,
+  statSync as diskStat
+} from "fs";
+import { join, relative, sep } from "path";
+
+class Answers {
+  known = new Map;
+  ask(path, read) {
+    if (held === undefined || !within(path, held.root))
+      return read();
+    let answer = this.known.get(path);
+    if (answer === undefined) {
+      try {
+        answer = { value: read() };
+      } catch (error) {
+        answer = { error };
+      }
+      this.known.set(path, answer);
+    }
+    if ("error" in answer)
+      throw answer.error;
+    return answer.value;
+  }
+  forget(stale) {
+    for (const path of this.known.keys())
+      if (stale(path))
+        this.known.delete(path);
+  }
+  clear() {
+    this.known.clear();
+  }
+}
+var texts = new Answers;
+var names = new Answers;
+var entries = new Answers;
+var stats = new Answers;
+var links = new Answers;
+var there = new Answers;
+var real = new Answers;
+var ALL = [texts, names, entries, stats, links, there, real];
+var scans = new Map;
+var clearedOnChange = [];
+var clearedOnRelease = [];
+var held;
+var typeEpoch = 0;
+var within = (path, dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
+var treeHeld = () => held !== undefined;
+var treeTypeEpoch = () => typeEpoch;
+function holdTree(root) {
+  held = { root };
+  return () => {
+    held = undefined;
+    for (const answers of ALL)
+      answers.clear();
+    scans.clear();
+    for (const memo of [...clearedOnChange, ...clearedOnRelease])
+      memo.clear();
+  };
+}
+function scanStale({ cwd, pattern }, changed) {
+  const literal = /^\.{0,2}\//.test(pattern);
+  const glob = new Bun.Glob(pattern);
+  return changed.some((path) => within(cwd, path) || within(path, cwd) && (literal || glob.match(relative(cwd, path).split(sep).join("/"))));
+}
+function treeChanged(changed, retypes) {
+  if (retypes)
+    typeEpoch++;
+  for (const memo of clearedOnChange)
+    memo.clear();
+  const stale = (path) => changed.some((one) => within(path, one) || within(one, path));
+  for (const answers of ALL)
+    answers.forget(stale);
+  for (const [key, scan] of scans)
+    if (scanStale(scan, changed))
+      scans.delete(key);
+}
+function memo2(cleared) {
+  const known = new Map;
+  cleared.push(known);
+  return (key, make) => {
+    if (held === undefined)
+      return make();
+    let answer = known.get(key);
+    if (answer === undefined)
+      known.set(key, answer = { value: make() });
+    return answer.value;
+  };
+}
+var untilChange = () => memo2(clearedOnChange);
+var whileHeld = () => memo2(clearedOnRelease);
+var readFileSync2 = (path, encoding) => texts.ask(path, () => diskRead(path, encoding));
+var existsSync2 = (path) => there.ask(path, () => diskExists(path));
+var realpathSync = (path) => real.ask(path, () => diskRealpath(path));
+function statSync(path, options) {
+  const found = stats.ask(path, () => diskStat(path, { throwIfNoEntry: false }));
+  return found === undefined && options === undefined ? diskStat(path) : found;
+}
+function readdirSync(path, options) {
+  return options === undefined ? names.ask(path, () => diskReaddir(path)).slice() : entries.ask(path, () => diskReaddir(path, options)).slice();
+}
+function scanSync(pattern, options) {
+  const scan = () => [...new Bun.Glob(pattern).scanSync(options)];
+  if (held === undefined || !within(join(options.cwd), held.root))
+    return scan();
+  const key = JSON.stringify([
+    pattern,
+    options.cwd,
+    options.onlyFiles ?? true,
+    options.dot ?? false
+  ]);
+  let known = scans.get(key);
+  if (known === undefined)
+    scans.set(key, known = { cwd: join(options.cwd), pattern, paths: scan() });
+  return known.paths;
+}
+
+// tools/kit/src/declaration.ts
 var DECLARATION_FILE = ".agent-packs.yaml";
 var DECLARATION_SCHEMA = "agent-packs/1";
 var LongEntrySchema = strictObject({
@@ -6234,7 +6362,7 @@ var DeclarationSchema = object({
   packs: record(string2(), union([string2(), LongEntrySchema]))
 });
 function readPackEntry(root, pack) {
-  const path = join(root, DECLARATION_FILE);
+  const path = join2(root, DECLARATION_FILE);
   if (!existsSync2(path))
     throw new Unavailable("DECLARATION_REQUIRED", `${path} does not exist: declare the pack there first`);
   return parsePackEntry(readFileSync2(path, "utf8"), path, pack);
@@ -6265,8 +6393,7 @@ function parsePackEntry(text, path, pack) {
   return { version: entry.version, config: entry.config, decisions: entry.decisions };
 }
 // tools/kit/src/walk.ts
-import { readdirSync } from "fs";
-import { join as join2, relative, sep } from "path";
+import { join as join3, relative as relative2, sep as sep2 } from "path";
 var DEFAULT_IGNORED_DIRS = {
   node_modules: true,
   ".git": true,
@@ -6305,12 +6432,12 @@ function walkFirstPartyFiles(root, predicate, exclude = []) {
       if (ent.isDirectory()) {
         if (ent.name in DEFAULT_IGNORED_DIRS)
           continue;
-        const relDir = relative(root, join2(dir, ent.name)).split(sep).join("/");
+        const relDir = relative2(root, join3(dir, ent.name)).split(sep2).join("/");
         if (matchesExclude(relDir, exclude) || matchesExclude(`${relDir}/`, exclude))
           continue;
-        visit(join2(dir, ent.name));
+        visit(join3(dir, ent.name));
       } else if (isWalkedFile(ent) && predicate(ent.name)) {
-        const rel = relative(root, join2(dir, ent.name)).split(sep).join("/");
+        const rel = relative2(root, join3(dir, ent.name)).split(sep2).join("/");
         if (!matchesExclude(rel, exclude))
           out.push(rel);
       }
@@ -6370,7 +6497,7 @@ function countPosixLines(text) {
 // tools/kit/src/negative-control.ts
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
-import { basename, dirname, join as join3 } from "path";
+import { basename, dirname, join as join4 } from "path";
 var CATCH_ALL_EXCLUDES = {
   "*": true,
   "**": true,
@@ -6568,10 +6695,10 @@ async function runNegativeControls(packName, definition, config, context, resolv
       }
       effectiveConfig = patched;
     }
-    const probeRoot = mkdtempSync(join3(tmpdir(), "pack-kit-probe-"));
+    const probeRoot = mkdtempSync(join4(tmpdir(), "pack-kit-probe-"));
     try {
       for (const [rel, content] of Object.entries(probe.files)) {
-        const full = join3(probeRoot, rel);
+        const full = join4(probeRoot, rel);
         mkdirSync(dirname(full), { recursive: true });
         writeFileSync2(full, content, "utf8");
       }
@@ -6709,11 +6836,12 @@ function formatRead(read) {
 }
 // tools/kit/src/program.ts
 import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
-import { isAbsolute, join as join7, normalize, resolve } from "path";
+import { isAbsolute, join as join8, normalize, posix as posix3, resolve } from "path";
+import { format } from "util";
 
 // tools/kit/src/exemptions.ts
-import { readFileSync as readFileSync4, statSync } from "fs";
-import { join as join4, posix } from "path";
+import { readFileSync as readFileSync4, statSync as statSync2 } from "fs";
+import { join as join5, posix } from "path";
 
 // tools/kit/src/git.ts
 import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
@@ -6815,7 +6943,7 @@ function renamedSince(root, rev) {
     pairs.push([fields[at + 1] ?? "", fields[at + 2] ?? ""]);
   return pairs;
 }
-var isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+var isFolder = (path) => statSync2(path, { throwIfNoEntry: false })?.isDirectory() === true;
 function namesAfter(key, renamed) {
   return renamed.flatMap(([from, to]) => {
     if (from === key)
@@ -6864,18 +6992,23 @@ function judgeExemptions(input) {
   const violations = [];
   const notices = [];
   let lines;
-  const say = ({ check, key }, message) => {
-    lines ??= readFileSync4(join4(root, file), "utf8").split(`
+  const about = ({ check, key }, message) => {
+    lines ??= readFileSync4(join5(root, file), "utf8").split(`
 `);
     const from = lines.findIndex((line) => line.includes(`${JSON.stringify(check)}:`));
     const at = from < 0 ? -1 : lines.findIndex((line, index) => index > from && line.includes(`${JSON.stringify(key)}:`));
-    violations.push({
+    return {
       check: EXEMPTION_CHECK,
       path: file,
       line: at + 1,
       message: `${check} "${key}" ${message}`
-    });
+    };
   };
+  const say = (row, message) => {
+    violations.push(about(row, message));
+  };
+  const latest = latestExpiry(input.today);
+  const farther = ({ entry }) => entry.ruling === undefined && entry.expires > latest ? `expires ${entry.expires}, more than ${MAX_BASELINE_DAYS} days ahead (the latest date is ${latest})` : undefined;
   const ruled = rows.filter((row) => row.entry.ruling !== undefined);
   const totals = new Map;
   if (ruled.length > 0) {
@@ -6922,6 +7055,11 @@ function judgeExemptions(input) {
       line: 0,
       message: `${unread}: a new or prolonged exemption is not seen here; in a workflow this stops the run (${depth})`
     });
+    for (const row of rows) {
+      const far = farther(row);
+      if (far !== undefined)
+        notices.push(about(row, far));
+    }
     return { violations, notices };
   }
   for (const { id, terms, held } of totals.values()) {
@@ -6951,7 +7089,7 @@ function judgeExemptions(input) {
     const moved = renamed.some(([, to]) => names.has(to));
     for (const [from, row] of Object.entries(base.rows[check] ?? {})) {
       const id = `${check} ${from}`;
-      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join4(root, from)))
+      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join5(root, from)))
         continue;
       if (namesAfter(from, renamed).some((name) => names.has(name)) || moved && members.includes(from)) {
         continued.add(id);
@@ -6974,8 +7112,13 @@ function judgeExemptions(input) {
       continue;
     }
     const why = was === undefined ? `is new (count ${entry.count})` : grown ? `counts ${entry.count}, ${was.count} on the base` : was.expires !== undefined && entry.expires > was.expires ? `expires ${entry.expires}, ${was.expires} on the base` : undefined;
+    const far = farther(row);
     if (why !== undefined)
-      say(row, `${why}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+      say(row, `${why}${was === undefined && far !== undefined ? ` and ${far}` : ""}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+    else if (far !== undefined && was?.counted === true)
+      say(row, `${far}, and names no day on the base: write a day within the limit`);
+    else if (far !== undefined)
+      notices.push(about(row, far));
   }
   return { violations, notices };
 }
@@ -6985,7 +7128,7 @@ var exemptionRulings = () => [];
 
 // tools/kit/src/rules.ts
 import { existsSync as existsSync4, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
-import { join as join5, relative as relative2, sep as sep2 } from "path";
+import { join as join6, relative as relative3, sep as sep3 } from "path";
 var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
 function cells(line) {
   const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -7012,16 +7155,16 @@ function titleOf(cell) {
   return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
 }
 function ruleFiles(skillDir) {
-  const reference = join5(skillDir, "reference");
-  const nested = existsSync4(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join5(reference, entry)) : [];
-  return [join5(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
+  const reference = join6(skillDir, "reference");
+  const nested = existsSync4(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join6(reference, entry)) : [];
+  return [join6(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
 }
 function parseRuleTables(skillDir) {
   const rules = [];
   const problems = [];
   const seen = new Map;
   for (const full of ruleFiles(skillDir)) {
-    const file = relative2(skillDir, full).split(sep2).join("/");
+    const file = relative3(skillDir, full).split(sep3).join("/");
     const lines = readFileSync5(full, "utf8").split(`
 `);
     let fenced = false;
@@ -7068,7 +7211,7 @@ function parseRuleTables(skillDir) {
 
 // tools/kit/src/seed.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join6, posix as posix2 } from "path";
+import { join as join7, posix as posix2 } from "path";
 var SEED_CONFIG_SCHEMA = strictObject({
   command: array(string2()).min(1).optional(),
   dirs: record(string2(), string2()).optional()
@@ -7079,7 +7222,8 @@ var SeedSchema = strictObject({
   content: string2(),
   expect: _enum(["fail", "warn", "pass"]),
   catalogOnly: boolean2().optional(),
-  replaces: boolean2().optional()
+  replaces: boolean2().optional(),
+  needs: string2().optional()
 }).superRefine((seed, ctx) => {
   if (seed.replaces === true && seed.catalogOnly !== true) {
     ctx.addIssue({
@@ -7098,71 +7242,185 @@ function readSeedFiles(dir) {
   if (!existsSync5(dir))
     return [];
   return readdirSync3(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
-    const parsed = Bun.YAML.parse(readFileSync6(join6(dir, name), "utf8"));
+    const parsed = Bun.YAML.parse(readFileSync6(join7(dir, name), "utf8"));
     const result = SeedFileSchema.safeParse(parsed);
     if (!result.success) {
       const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: ${why}`);
+      throw new Unavailable("SEED_INVALID", `${join7(dir, name)}: ${why}`);
     }
     if (`${result.data.check}.yaml` !== name)
-      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
+      throw new Unavailable("SEED_INVALID", `${join7(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
     return result.data;
   });
 }
 var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
-function runSeed(run, check, seed, rules = []) {
+function seedPath(run, seed) {
   const dir = run.dirs[seed.scope];
   if (dir === undefined)
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
-  const relative = posix2.join(dir, seed.file);
-  const full = join6(run.root, relative);
   if (posix2.isAbsolute(dir) || posix2.normalize(dir).startsWith(".."))
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
+  return posix2.join(dir, seed.file);
+}
+function holdSignals() {
+  let signalled;
+  const hold = (signal) => {
+    signalled = signal;
+  };
+  const held = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of held)
+    process.on(signal, hold);
+  return {
+    received: () => signalled,
+    release: () => {
+      for (const signal of held)
+        process.off(signal, hold);
+    }
+  };
+}
+function assertUnplanted(run, seeds) {
+  const paths = new Set(seeds.flatMap((seed) => seed.replaces === true ? [] : [seedPath(run, seed)]));
+  const left = [...paths].filter((path) => existsSync5(join7(run.root, path)));
+  if (left.length > 0)
+    throw new Unavailable("SEED_EXISTS", `already there: ${left.join(", ")}. If a stopped seed run left them, delete them and run again`);
+}
+function plant(run, seed) {
+  const path = seedPath(run, seed);
+  const full = join7(run.root, path);
   let created;
-  for (let current = posix2.normalize(dir);current !== "." && current !== ""; current = posix2.dirname(current))
-    if (!existsSync5(join6(run.root, current)))
+  for (let current = posix2.dirname(path);current !== "." && current !== ""; current = posix2.dirname(current))
+    if (!existsSync5(join7(run.root, current)))
       created = current;
   const original = existsSync5(full) ? readFileSync6(full) : undefined;
   if (seed.replaces === true && original === undefined)
-    throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
-  if (seed.replaces !== true && original !== undefined)
-    throw new Unavailable("SEED_EXISTS", `${relative} already exists: remove the leftover seed first`);
-  const hold = () => {};
-  process.on("SIGINT", hold);
-  process.on("SIGTERM", hold);
-  try {
-    if (created !== undefined)
-      mkdirSync2(join6(run.root, dir), { recursive: true });
-    writeFileSync3(full, seed.content);
-    const [program, ...args] = run.command;
-    if (program === undefined)
-      throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
-    const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
-    if (result.signalCode === "SIGINT" || result.signalCode === "SIGTERM" || result.exitCode === 130 || result.exitCode === 143)
-      throw new Unavailable("INTERRUPTED", `${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}; ${relative} is ${original === undefined ? "removed" : "restored"}`);
-    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
-    const qualified = `${run.pack}/${check} [`;
-    const named = output.split(`
-`).some((line) => {
-      const at = line.indexOf(qualified);
-      if (at === -1 || !line.includes(relative))
-        return false;
-      const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
-      return rules.every((rule) => cited.includes(rule));
-    });
-    const exitCode = result.exitCode ?? -1;
-    const caught = seedCaught(seed.expect, exitCode, named);
-    return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
-  } finally {
+    throw new Unavailable("SEED_TARGET_MISSING", `${path} does not exist: a replacing seed stands in for an existing file`);
+  assertUnplanted(run, [seed]);
+  const remove = () => {
     if (original === undefined)
       rmSync2(full, { force: true });
     else
       writeFileSync3(full, original);
     if (created !== undefined)
-      rmSync2(join6(run.root, created), { recursive: true, force: true });
-    process.off("SIGINT", hold);
-    process.off("SIGTERM", hold);
+      rmSync2(join7(run.root, created), { recursive: true, force: true });
+  };
+  try {
+    if (created !== undefined)
+      mkdirSync2(join7(run.root, posix2.dirname(path)), { recursive: true });
+    writeFileSync3(full, seed.content);
+  } catch (error) {
+    remove();
+    throw error;
   }
+  return { path, changed: [full, ...created === undefined ? [] : [join7(run.root, created)]], remove };
+}
+function naming(run, check, rules, path, output) {
+  const qualified = `${run.pack}/${check} [`;
+  return output.split(`
+`).filter((line) => {
+    const at = line.indexOf(qualified);
+    if (at === -1 || !line.includes(path))
+      return false;
+    const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
+    return rules.every((rule) => cited.includes(rule));
+  });
+}
+function judge(run, check, seed, rules, path, { exitCode, output }) {
+  const named = naming(run, check, rules, path, output);
+  const warned = seed.expect === "warn" && exitCode === 1 && named.length > 0 && named.every((line) => line.startsWith("warning: "));
+  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught: warned || seedCaught(seed.expect, exitCode, named.length > 0), exitCode };
+  return outcome.caught ? outcome : { ...outcome, blockers: blockersOn(run.pack, path, output) };
+}
+function blockersOn(pack, path, output) {
+  return output.split(`
+`).flatMap((line) => {
+    const found = /^([^/ ]+)\/([^ ]+) \[[^\]]*\] /.exec(line);
+    if (found === null || found[1] !== pack)
+      return [];
+    const at = line.slice(found[0].length);
+    if (!at.startsWith(`${path}:`) && !at.startsWith(`${path} `))
+      return [];
+    const guide = line.lastIndexOf(" (");
+    return [{ check: found[2] ?? "", text: line.endsWith(")") && guide !== -1 ? line.slice(0, guide) : line }];
+  });
+}
+var stopped = (by, planted, seed) => new Unavailable("INTERRUPTED", `${by}; ${planted.path} is ${seed.replaces === true ? "restored" : "removed"}`);
+var retypes = (seed, path) => seed.replaces === true || /(^|\/)tsconfig[^/]*\.json$/.test(path) || /\bdeclare\s+(global|module)\b/.test(seed.content);
+function runSeed(run, check, seed, rules = []) {
+  const [program, ...args] = run.command;
+  if (program === undefined)
+    throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
+  const signals = holdSignals();
+  try {
+    const planted = plant(run, seed);
+    try {
+      const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
+      if (["SIGINT", "SIGTERM", "SIGHUP"].includes(String(result.signalCode)) || [130, 143, 129].includes(result.exitCode ?? 0))
+        throw stopped(`${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}`, planted, seed);
+      return judge(run, check, seed, rules, planted.path, { exitCode: result.exitCode ?? -1, output: `${result.stdout.toString()}${result.stderr.toString()}` });
+    } finally {
+      planted.remove();
+    }
+  } finally {
+    signals.release();
+  }
+}
+async function overPlanted(run, seeds, use) {
+  const signals = holdSignals();
+  const planted = [];
+  let retyped = false;
+  const changed = () => treeChanged(planted.flatMap((one) => one.changed), retyped);
+  try {
+    for (const seed of seeds) {
+      const one = plant(run, seed);
+      planted.push(one);
+      retyped ||= retypes(seed, one.path);
+    }
+    changed();
+    return await use(async (ask) => {
+      const said = await ask();
+      await Bun.sleep(1);
+      const signal = signals.received();
+      if (signal !== undefined)
+        throw new Unavailable("INTERRUPTED", `seed was stopped by ${signal}; what it planted is taken away`);
+      return said;
+    });
+  } finally {
+    for (const one of planted.toReversed())
+      one.remove();
+    changed();
+    signals.release();
+  }
+}
+function runSeedHeld(run, check, seed, rules, ask) {
+  return overPlanted(run, [seed], async (told) => {
+    const path = seedPath(run, seed);
+    const judged = async (only) => judge(run, check, seed, rules, path, await told(() => ask(only)));
+    const alone = await judged(check);
+    return alone.caught ? alone : await judged(undefined);
+  });
+}
+async function runSeedsHeld(run, check, seeds, rules, ask) {
+  const together = new Map;
+  for (const seed of seeds) {
+    const path = seedPath(run, seed);
+    if (!together.has(path) && !retypes(seed, path))
+      together.set(path, seed);
+  }
+  if (together.size < 2)
+    return new Map;
+  return overPlanted(run, [...together.values()], async (told) => {
+    const said = await told(() => ask(check));
+    const caught = new Map;
+    if (said.exitCode !== 0 && said.exitCode !== 1)
+      return caught;
+    for (const [path, seed] of together) {
+      const exitCode = naming(run, check, rules, path, said.output).some((line) => !line.startsWith("warning: ")) ? 1 : 0;
+      const outcome = judge(run, check, seed, rules, path, { exitCode, output: said.output });
+      if (outcome.caught)
+        caught.set(seed, outcome);
+    }
+    return caught;
+  });
 }
 
 // tools/kit/src/program.ts
@@ -7192,14 +7450,14 @@ function packName(packageName) {
   return packageName.slice(PACKAGE_PREFIX.length);
 }
 function skillDir(packageRoot, skill) {
-  const candidates = [join7(packageRoot, "skill", skill), join7(packageRoot, "..", "skills", skill)];
-  const found = candidates.find((dir) => existsSync6(join7(dir, "SKILL.md")));
+  const candidates = [join8(packageRoot, "skill", skill), join8(packageRoot, "..", "skills", skill)];
+  const found = candidates.find((dir) => existsSync6(join8(dir, "SKILL.md")));
   if (found === undefined)
     throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
   return found;
 }
 var USAGE = `usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK EXEMPTION] [--readopt-baseline CHECK EXEMPTION] [--migrate-baseline EXEMPTION] [--catalog] [--path PATH]
-EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date).
+EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date). The date lies at most ${MAX_BASELINE_DAYS} days ahead (UTC); check warns of a row farther ahead, and fails one the change adds.
 check refuses (${EXEMPTION_CHECK}): a row without a ruling that is new, counts more or expires later than on the base of the change, so a row adopted with --expires fails until its finding is fixed; a ruled row whose ruling is not listed for this repository, pack and check or is past its until day, or whose ruling's total is passed: the listed one, and the base's once it holds rows of the ruling. In Actions a base that cannot be read stops the run (fetch-depth: 2).`;
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -7378,9 +7636,11 @@ var sizeOf = (entries = {}) => {
   const rows = Object.values(entries);
   return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
 };
-async function check(pack, options, { today, env, rulings }) {
+var probed = whileHeld();
+async function check(pack, options, { today, env, rulings, only: asked }) {
   const { config, decisions } = pack.config(options.root);
   const ids = new Set(pack.definition.checks.map((c) => c.id));
+  const only = asked !== undefined && ids.has(asked) ? asked : undefined;
   const sized = new Set(pack.definition.checks.filter((c) => c.rowIsSize === true).map((c) => c.id));
   const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
   const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
@@ -7423,7 +7683,7 @@ async function check(pack, options, { today, env, rulings }) {
   }
   let preloadedBaseline;
   if (config.baseline !== undefined && options.migrateBaseline === undefined) {
-    const baselinePath = join7(options.root, config.baseline);
+    const baselinePath = join8(options.root, config.baseline);
     preloadedBaseline = readBaseline(baselinePath);
     assertBaselinableEntries(baselinePath, preloadedBaseline);
   }
@@ -7434,7 +7694,7 @@ async function check(pack, options, { today, env, rulings }) {
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
-    const probeRun = await runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules);
+    const probeRun = await probed(JSON.stringify([pack.name, config, today]), () => runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules));
     probes = probeRun.summary;
     if (probeRun.violations.length > 0) {
       return emitCheckOutput(pack, options, config, {
@@ -7450,7 +7710,7 @@ async function check(pack, options, { today, env, rulings }) {
       });
     }
   }
-  const result = await pack.definition.run(options.root, config, runContext);
+  const result = await pack.definition.run(options.root, config, only === undefined ? runContext : { ...runContext, only });
   if (result.analysed === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
   const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
@@ -7461,7 +7721,7 @@ async function check(pack, options, { today, env, rulings }) {
   let known = 0;
   let notices = [];
   if (config.baseline !== undefined) {
-    const path = join7(options.root, config.baseline);
+    const path = join8(options.root, config.baseline);
     let baseline;
     if (options.migrateBaseline !== undefined) {
       const meta = { ...options.migrateBaseline, covers: covers(options.migrateBaseline.ruling) };
@@ -7489,7 +7749,7 @@ async function check(pack, options, { today, env, rulings }) {
         writeBaseline(path, baseline);
       }
     }
-    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
+    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error" && (only === undefined || id === only)));
     ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
     const exemptions = judgeExemptions({
       root: options.root,
@@ -7522,39 +7782,118 @@ async function check(pack, options, { today, env, rulings }) {
     read: result.read
   });
 }
-function seed(pack, options) {
+async function checkHere(definition, root, runtime) {
+  const printed = [];
+  const { log, warn, error } = console;
+  const keep = (...parts) => {
+    printed.push(format(...parts));
+  };
+  console.log = keep;
+  console.warn = keep;
+  console.error = keep;
+  try {
+    const exitCode = await runPack(definition, ["check", "--root", root], runtime);
+    return { exitCode, output: printed.join(`
+`) };
+  } finally {
+    console.log = log;
+    console.warn = warn;
+    console.error = error;
+  }
+}
+async function seed(pack, options, runtime) {
   const { config } = pack.config(options.root);
-  const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
-  const files = readSeedFiles(join7(pack.definition.packageRoot, "seeded"));
+  const declared = config.seed?.command ?? ["{pack}", "check"];
+  const run = { root: options.root, pack: pack.name, command: expandCommand(declared), dirs: config.seed?.dirs ?? {} };
+  const files = readSeedFiles(join8(pack.definition.packageRoot, "seeded"));
   if (files.length === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
-  const outcomes = [];
+  const planned = [];
   let catalogOnly = 0;
-  let off = 0;
   const offChecks = pack.definition.offChecks?.(config) ?? [];
   for (const file of files)
     for (const one of file.seeds) {
-      if (!options.catalog && one.catalogOnly === true)
+      if (!options.catalog && one.catalogOnly === true) {
         catalogOnly++;
-      else if (offChecks.includes(file.check))
-        off++;
-      else {
-        const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
-        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, expected, file.rules));
+        continue;
       }
+      const need = one.needs === undefined ? undefined : pack.definition.seedNeeds?.[one.needs];
+      if (one.needs !== undefined && need === undefined)
+        throw new Unavailable("SEED_INVALID", `seeded/${file.check}.yaml: pack-${pack.name} knows no needs \`${one.needs}\``);
+      const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
+      planned.push({ check: file.check, seed: expected, rules: file.rules, off: offChecks.includes(file.check), need });
     }
+  const nothing = () => new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only, of checks that are off or not applicable): nothing proves this repo's wiring`);
+  if (!planned.some((one) => !one.off && one.seed.expect !== "pass"))
+    throw nothing();
+  assertUnplanted(run, planned.flatMap((one) => one.off ? [] : [one.seed]));
+  const outcomes = [];
+  const skipped = [];
+  const judgeAll = async (runOne) => {
+    for (const one of planned) {
+      const { scope, file, expect, needs } = one.seed;
+      const dir = run.dirs[scope];
+      if (one.off) {
+        const path = dir === undefined ? file : posix3.join(dir, file);
+        skipped.push({ check: one.check, scope, path, expect, reason: "the config turns the check off", need: undefined });
+        continue;
+      }
+      const folder = one.need?.folder?.(file, seedPath(run, one.seed), config, options.root);
+      const outcome = await runOne(folder === undefined ? run : { ...run, dirs: { ...run.dirs, [scope]: folder } }, one);
+      const { blockers, ...judged } = outcome;
+      const why = judged.caught ? undefined : one.need?.excuse(judged.path, blockers ?? [], config, options.root);
+      if (why === undefined)
+        outcomes.push(judged);
+      else
+        skipped.push({ check: one.check, scope, path: judged.path, expect, reason: `not applicable here: ${why}`, need: needs });
+    }
+  };
+  if (pack.definition.seedsHoldTree === true && declared.join(" ") === "{pack} check") {
+    const from = process.cwd();
+    process.chdir(options.root);
+    const release = holdTree(options.root);
+    try {
+      const ask = (only) => checkHere(pack.definition, options.root, { ...runtime, only });
+      const waiting = new Set(pack.definition.seedsTogether);
+      const caught = new Map;
+      await judgeAll(async (seedRun, one) => {
+        if (waiting.delete(one.check)) {
+          const batch = planned.flatMap((other) => other.check === one.check && !other.off && other.need === undefined ? [other.seed] : []);
+          for (const [seed, outcome] of await runSeedsHeld(run, one.check, batch, one.rules ?? [], ask))
+            caught.set(seed, outcome);
+        }
+        return caught.get(one.seed) ?? runSeedHeld(seedRun, one.check, one.seed, one.rules ?? [], ask);
+      });
+    } finally {
+      release();
+      process.chdir(from);
+    }
+  } else
+    await judgeAll((seedRun, one) => runSeed(seedRun, one.check, one.seed, one.rules));
   if (!outcomes.some((outcome) => outcome.expect !== "pass"))
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
+    throw nothing();
   const missed = outcomes.filter((outcome) => !outcome.caught);
+  const proven = new Set(outcomes.filter((outcome) => outcome.expect !== "pass").map((outcome) => outcome.check));
+  const unproven = files.map((file) => file.check).filter((check) => !proven.has(check));
   if (options.json) {
-    const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
+    const data = { seeds: outcomes, skipped: skipped.map(({ need: _need, ...one }) => one), unproven };
+    const body = missed.length === 0 ? { data } : { data, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
     console.log(envelope(pack.meta("seed"), missed.length === 0, body));
   } else {
     for (const o of outcomes)
       console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    for (const o of skipped)
+      console.log(`skip ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (${o.reason})`);
+    const off = skipped.filter((one) => one.need === undefined).length;
+    const byNeed = new Map;
+    for (const { need } of skipped)
+      if (need !== undefined)
+        byNeed.set(need, (byNeed.get(need) ?? 0) + 1);
     const skippedNote = [
       catalogOnly === 0 ? "" : `${catalogOnly} catalog-only seed(s) not run here`,
-      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`
+      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`,
+      byNeed.size === 0 ? "" : `${skipped.length - off} seed(s) not applicable here (${[...byNeed].map(([need, count]) => `${need} ${count}`).join(", ")})`,
+      unproven.length === 0 ? "" : `no failing seed ran for ${unproven.join(", ")}`
     ].filter((note) => note !== "").map((note) => `; ${note}`).join("");
     console.error(missed.length === 0 ? `pack-${pack.name} seed: every one of ${outcomes.length} seed(s) behaved as expected${skippedNote}` : `pack-${pack.name} seed: ${missed.length} of ${outcomes.length} seed(s) missed${skippedNote}`);
   }
@@ -7564,7 +7903,7 @@ function guide(pack, options) {
   const relativePath = normalize(options.path);
   if (isAbsolute(relativePath) || relativePath.startsWith(".."))
     throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
-  const file = join7(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
+  const file = join8(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
   if (!existsSync6(file))
     throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
   process.stdout.write(readFileSync7(file));
@@ -7579,9 +7918,9 @@ async function runPack(definition, argv, runtime) {
     if (!isValidIsoDate(today))
       throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
     if (options.command === "check")
-      return await check(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings() });
+      return await check(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings(), only: runtime.only });
     if (options.command === "seed")
-      return seed(pack, options);
+      return await seed(pack, options, runtime);
     return guide(pack, options);
   } catch (error) {
     const code = error instanceof Unavailable ? error.code : "INTERNAL";
@@ -7596,8 +7935,7 @@ async function runPack(definition, argv, runtime) {
   }
 }
 // tools/kit/src/std.ts
-import { existsSync as existsSync7, readFileSync as readFileSync8 } from "fs";
-import { join as join8 } from "path";
+import { join as join9 } from "path";
 var lineMatching = (text, pattern) => {
   const index = text.split(`
 `).findIndex((line) => pattern.test(line));
@@ -7608,7 +7946,7 @@ var matchesAny = (path, globs) => globs.some((glob) => globOf(glob).match(path))
 function scanFiles(root, globs, exclude) {
   const out = new Set;
   for (const glob of globs)
-    for (const path of new Bun.Glob(glob).scanSync({ cwd: root, onlyFiles: true, dot: true })) {
+    for (const path of scanSync(glob, { cwd: root, onlyFiles: true, dot: true })) {
       const normal = path.split("\\").join("/");
       if (!matchesAny(normal, exclude))
         out.add(normal);
@@ -7653,7 +7991,7 @@ function ciWorkflow(root, input) {
   const out = [];
   let called = false;
   for (const path of files) {
-    const text = readFileSync8(join8(root, path), "utf8");
+    const text = readFileSync2(join9(root, path), "utf8");
     let parsed;
     try {
       parsed = Bun.YAML.parse(text);
@@ -7705,10 +8043,10 @@ var RENOVATE_PRESET = "github>monotide-haus/ci//renovate/default";
 function renovatePreset(root, config) {
   const check = "renovate-preset";
   const first = config.files[0] ?? "renovate.json";
-  const path = config.files.find((file) => existsSync7(join8(root, file)));
+  const path = config.files.find((file) => existsSync2(join9(root, file)));
   if (path === undefined)
     return [{ check, path: first, line: 0, message: `no Renovate config (${config.files.join(", ")}): add ${first} extending ${RENOVATE_PRESET}` }];
-  const text = readFileSync8(join8(root, path), "utf8");
+  const text = readFileSync2(join9(root, path), "utf8");
   let parsed;
   try {
     parsed = Bun.JSON5.parse(text);
@@ -8269,17 +8607,15 @@ var DEFAULT_STACK_POLICY = {
   }
 };
 // tools/kit/src/stack-scans.ts
-import { existsSync as existsSync9, readFileSync as readFileSync11 } from "fs";
-import { join as join11 } from "path";
+import { join as join12 } from "path";
 
 // tools/kit/src/manifests.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync9 } from "fs";
-import { basename as basename2, join as join9, relative as relative3, sep as sep3 } from "path";
+import { basename as basename2, join as join10, relative as relative4, sep as sep4 } from "path";
 var unreadable = (path, what, error) => new Unavailable("MANIFEST_UNREADABLE", `${path} cannot be ${what}: ${error instanceof Error ? error.message : String(error)}`);
 function readManifest(root, file) {
   let text;
   try {
-    text = readFileSync9(join9(root, file), "utf8");
+    text = readFileSync2(join10(root, file), "utf8");
   } catch (error) {
     throw unreadable(file, "read", error);
   }
@@ -8300,10 +8636,10 @@ function readManifest(root, file) {
 }
 function requireReadableManifests(root, exclude) {
   const visit = (dir) => {
-    const under = relative3(root, dir).split(sep3).join("/");
+    const under = relative4(root, dir).split(sep4).join("/");
     let entries;
     try {
-      entries = readdirSync4(dir, { withFileTypes: true });
+      entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
       throw unreadable(under === "" ? "." : under, "read", error);
     }
@@ -8314,7 +8650,7 @@ function requireReadableManifests(root, exclude) {
           continue;
         if (matchesExclude(path, exclude) || matchesExclude(`${path}/`, exclude))
           continue;
-        visit(join9(dir, entry.name));
+        visit(join10(dir, entry.name));
       } else if (isWalkedFile(entry) && (entry.name === "package.json" || entry.name === "Cargo.toml") && !matchesExclude(path, exclude))
         readManifest(root, path);
     }
@@ -8323,8 +8659,7 @@ function requireReadableManifests(root, exclude) {
 }
 
 // tools/kit/src/stack-waiver-audit.ts
-import { existsSync as existsSync8, readFileSync as readFileSync10 } from "fs";
-import { join as join10 } from "path";
+import { join as join11 } from "path";
 function formatObservedEntry(check, path, section, pkg, codeKind) {
   return `${check}|${path}|${section}|${pkg}|${codeKind}`;
 }
@@ -8332,10 +8667,10 @@ function formatObservedFingerprint(entries) {
   return [...entries].sort(compareCodePoints).join("; ");
 }
 function findWaiverLines(root, packName) {
-  const filePath = join10(root, DECLARATION_FILE);
-  if (!existsSync8(filePath))
+  const filePath = join11(root, DECLARATION_FILE);
+  if (!existsSync2(filePath))
     return [];
-  const text = readFileSync10(filePath, "utf8");
+  const text = readFileSync2(filePath, "utf8");
   const lines = text.split(`
 `);
   const indentOf = (line) => {
@@ -8769,10 +9104,10 @@ function scanNoDeprecatedScope(root, collected, exclude, policy, session) {
     });
   }
   let miseCount = 0;
-  const misePath = join11(root, "mise.toml");
-  if (existsSync9(misePath) && !matchesExclude("mise.toml", exclude)) {
+  const misePath = join12(root, "mise.toml");
+  if (existsSync2(misePath) && !matchesExclude("mise.toml", exclude)) {
     miseCount = 1;
-    const text = readFileSync11(misePath, "utf8");
+    const text = readFileSync2(misePath, "utf8");
     const lines = text.split(`
 `);
     for (let i = 0;i < lines.length; i += 1) {
@@ -9038,12 +9373,11 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/effect-ts/checks/src/pack.ts
-import { existsSync as existsSync24 } from "fs";
-import { join as join29 } from "path";
+import { join as join30, posix as posix14 } from "path";
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "34.2.2",
+  version: "34.4.0",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
@@ -9137,15 +9471,15 @@ var CONFIG_SCHEMA = strictObject({
 });
 
 // packs/effect-ts/checks/src/install.ts
-import { existsSync as existsSync11, globSync, readFileSync as readFileSync13, realpathSync } from "fs";
-import { dirname as dirname3, join as join13, matchesGlob } from "path";
+import { existsSync as existsSync8, globSync, readFileSync as readFileSync9, realpathSync as realpathSync2 } from "fs";
+import { dirname as dirname3, join as join14, matchesGlob } from "path";
 
 // packs/effect-ts/checks/src/tsconfig.ts
-import { existsSync as existsSync10, readFileSync as readFileSync12, statSync as statSync2 } from "fs";
+import { existsSync as existsSync7, readFileSync as readFileSync8, statSync as statSync3 } from "fs";
 import { createRequire } from "module";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join12, posix as posix3, resolve as resolve2 } from "path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join13, posix as posix4, resolve as resolve2 } from "path";
 var field = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
-var isFile = (path) => existsSync10(path) && statSync2(path).isFile();
+var isFile = (path) => existsSync7(path) && statSync3(path).isFile();
 function parseJsonc(text) {
   let pos = 0;
   const len = text.length;
@@ -9346,7 +9680,7 @@ function parseJsonc(text) {
 function holdsPackage(dir, spec) {
   const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
   for (let current = resolve2(dir);; current = dirname2(current)) {
-    if (isFile(join12(current, "node_modules", name, "package.json")))
+    if (isFile(join13(current, "node_modules", name, "package.json")))
       return true;
     if (dirname2(current) === current)
       return false;
@@ -9354,11 +9688,11 @@ function holdsPackage(dir, spec) {
 }
 var isPath = (spec) => spec.startsWith(".") || isAbsolute2(spec);
 function resolveExtends(dir, spec, fromFile) {
-  const within = (base) => [base, `${base}.json`, join12(base, "tsconfig.json")].find(isFile);
+  const within = (base) => [base, `${base}.json`, join13(base, "tsconfig.json")].find(isFile);
   if (isPath(spec))
     return within(resolve2(dir, spec));
   for (let current = resolve2(dir);; current = dirname2(current)) {
-    const found = within(join12(current, "node_modules", spec));
+    const found = within(join13(current, "node_modules", spec));
     if (found !== undefined)
       return found;
     if (dirname2(current) === current)
@@ -9441,10 +9775,10 @@ var CONFIG_DIR = "${configDir}";
 function rebaseGlob(pattern, fromDir, toDir) {
   if (isAbsolute2(pattern) || pattern.startsWith(CONFIG_DIR))
     return pattern;
-  const rel = posix3.relative(toPosix(toDir), toPosix(fromDir));
+  const rel = posix4.relative(toPosix(toDir), toPosix(fromDir));
   if (rel === "" || rel === ".")
     return pattern;
-  const joined = posix3.normalize(posix3.join(rel, toPosix(pattern)));
+  const joined = posix4.normalize(posix4.join(rel, toPosix(pattern)));
   return joined === "." ? "" : joined;
 }
 function mapOverrideGlobs(plugins, rewrite) {
@@ -9503,7 +9837,7 @@ function resolveLeafOverrides(plugins, leafDir) {
       if (typeof glob !== "string" || isAbsolute2(glob))
         return [glob];
       const own = glob.startsWith(CONFIG_DIR) ? glob.slice(CONFIG_DIR.length).replace(/^\/+/, "") : glob;
-      const segments = posix3.normalize(toPosix(own)).split("/");
+      const segments = posix4.normalize(toPosix(own)).split("/");
       const climbs = segments.findIndex((segment) => segment !== "..");
       if (climbs === 0)
         return [own];
@@ -9513,7 +9847,7 @@ function resolveLeafOverrides(plugins, leafDir) {
     }))
   ]);
 }
-var writtenAt = (root, { spec, from }) => `"extends": "${spec}" of ${posix3.relative(resolve2(root), from)}`;
+var writtenAt = (root, { spec, from }) => `"extends": "${spec}" of ${posix4.relative(resolve2(root), from)}`;
 var brokenExtends = (root, unresolved) => unresolved.filter((one) => !one.uninstalled).map((one) => `${writtenAt(root, one)} resolves to nothing, so what it sets is not read: fix the path`);
 function warnUninstalled(check, root, unresolved) {
   const said = unresolved.filter((one) => one.uninstalled).map((one) => `warning: pack-effect-ts ${check}: ${writtenAt(root, one)} was not judged, no node_modules above it holds that package: install the dependencies first`);
@@ -9532,7 +9866,7 @@ function readLinks(path, options, seen = new Set) {
     }
     return { specs: [], plugins: undefined, compilerOptions: {}, unresolved: [] };
   }
-  const parsed = parseJsonc(readFileSync12(full, "utf8"));
+  const parsed = parseJsonc(readFileSync8(full, "utf8"));
   const raw = field(parsed, "extends");
   const rawSpecs = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
   const specs = [];
@@ -9582,11 +9916,11 @@ function readLinks(path, options, seen = new Set) {
 // packs/effect-ts/checks/src/install.ts
 var record2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
 function read(root, path) {
-  const text = readFileSync13(join13(root, path), "utf8");
+  const text = readFileSync9(join14(root, path), "utf8");
   return { path, text, json: record2(parseJsonc(text)) };
 }
 function manifests(root) {
-  if (!existsSync11(join13(root, "package.json")))
+  if (!existsSync8(join14(root, "package.json")))
     return [];
   const top = read(root, "package.json");
   const declared = top.json["workspaces"];
@@ -9608,10 +9942,10 @@ function membersOf(root, globs) {
   return [...members].sort((a, b) => a < b ? -1 : 1).map((path) => read(root, path));
 }
 function pnpmMembers(root) {
-  const path = join13(root, "pnpm-workspace.yaml");
-  if (!existsSync11(path))
+  const path = join14(root, "pnpm-workspace.yaml");
+  if (!existsSync8(path))
     return [];
-  const globs = record2(Bun.YAML.parse(readFileSync13(path, "utf8")))["packages"];
+  const globs = record2(Bun.YAML.parse(readFileSync9(path, "utf8")))["packages"];
   return Array.isArray(globs) ? membersOf(root, globs) : [];
 }
 var PATCH = /effect-tsgo\s+patch\b([^&;|]*)/;
@@ -9638,10 +9972,10 @@ var turnsOn = (args, flag) => new RegExp(`(?<!\\S)--${flag}(?![\\w-])(?![= ]fals
 var turnsOff = (args, flag) => new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
 function installed(from, name) {
   for (let dir = from;; dir = dirname3(dir)) {
-    const folder = join13(dir, "node_modules", name);
-    if (existsSync11(join13(folder, "package.json"))) {
+    const folder = join14(dir, "node_modules", name);
+    if (existsSync8(join14(folder, "package.json"))) {
       const { version } = read(folder, "package.json").json;
-      return { dir: realpathSync(folder), version: typeof version === "string" ? version : "" };
+      return { dir: realpathSync2(folder), version: typeof version === "string" ? version : "" };
     }
     if (dir === dirname3(dir))
       return;
@@ -9653,8 +9987,7 @@ function lintScopes(cwd) {
 }
 
 // packs/effect-ts/checks/src/source.ts
-import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync15, statSync as statSync3 } from "fs";
-import { join as join14, relative as relative4, sep as sep4 } from "path";
+import { join as join15, relative as relative5, sep as sep5 } from "path";
 
 // node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/index.js
 import { createRequire as createRequire3 } from "module";
@@ -9662,7 +9995,7 @@ import { createRequire as createRequire3 } from "module";
 // node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/bindings.js
 import { createRequire as createRequire2 } from "module";
 var require2 = createRequire2(import.meta.url);
-var { readFileSync: readFileSync14 } = require2("fs");
+var { readFileSync: readFileSync10 } = require2("fs");
 var nativeBinding = null;
 var __napiLoadedBindingTarget = "native";
 var loadErrors = [];
@@ -9682,7 +10015,7 @@ var isMusl = () => {
 var isFileMusl = (f) => f.includes("libc.musl-") || f.includes("ld-musl-");
 var isMuslFromFilesystem = () => {
   try {
-    return readFileSync14("/usr/bin/ldd", "utf-8").includes("musl");
+    return readFileSync10("/usr/bin/ldd", "utf-8").includes("musl");
   } catch {
     return null;
   }
@@ -10774,7 +11107,7 @@ var TEST_GLOBS = [
   "**/*.stack.tsx"
 ];
 var NEVER_ENTERED = { ".git": true, node_modules: true };
-var isCargoOutput = (parent, name) => name === "target" && (existsSync12(join14(parent, "Cargo.toml")) || existsSync12(join14(parent, name, "CACHEDIR.TAG")));
+var isCargoOutput = (parent, name) => name === "target" && (existsSync2(join15(parent, "Cargo.toml")) || existsSync2(join15(parent, name, "CACHEDIR.TAG")));
 function unlessGone(read, fallback, also = []) {
   try {
     return read();
@@ -10785,18 +11118,18 @@ function unlessGone(read, fallback, also = []) {
   }
 }
 function listEntries(dir) {
-  return unlessGone(() => readdirSync5(dir, { withFileTypes: true }), []).flatMap((entry) => {
+  return unlessGone(() => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     if (!entry.isSymbolicLink())
       return [{ name: entry.name, isDirectory: entry.isDirectory() }];
-    const target = statSync3(join14(dir, entry.name), { throwIfNoEntry: false });
+    const target = statSync(join15(dir, entry.name), { throwIfNoEntry: false });
     return target === undefined ? [] : [{ name: entry.name, isDirectory: target.isDirectory() }];
   }).sort((a, b) => a.name < b.name ? -1 : 1);
 }
-var relativePath = (root, full) => relative4(root, full).split(sep4).join("/");
+var relativePath = (root, full) => relative5(root, full).split(sep5).join("/");
 var isTypeScript = (path) => /\.tsx?$/.test(path);
 function collect(root, dir, exclude, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
-    const full = join14(dir, name);
+    const full = join15(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (NEVER_ENTERED[name] !== true && !isCargoOutput(dir, name) && !inScope(`${path}/`, exclude))
@@ -10807,10 +11140,19 @@ function collect(root, dir, exclude, out) {
 }
 function sourcePaths(root, dir, exclude) {
   const out = new Set;
-  collect(root, join14(root, dir), exclude, out);
+  collect(root, join15(root, dir), exclude, out);
   return [...out].filter((path) => !path.endsWith(".d.ts"));
 }
 function parseSource(path, text) {
+  if (!treeHeld())
+    return parse5(path, text);
+  let file = parsedHeld.get(path);
+  if (file?.text !== text)
+    parsedHeld.set(path, file = parse5(path, text));
+  return file;
+}
+var parsedHeld = new Map;
+function parse5(path, text) {
   const parsed = parseSync2(path, text, { preserveParens: false, ...path.endsWith(".js") && { lang: "jsx" } });
   const error = parsed.errors[0];
   if (error !== undefined)
@@ -10821,14 +11163,14 @@ function parseSource(path, text) {
   return { path, text, program, comments: parsed.comments.map(({ value, start }) => ({ text: value, start: start + 2 })) };
 }
 function readSource(root, path) {
-  const text = unlessGone(() => readFileSync15(join14(root, path), "utf8"), undefined);
+  const text = unlessGone(() => readFileSync2(join15(root, path), "utf8"), undefined);
   return text === undefined ? undefined : parseSource(path, text);
 }
 function loadSources(root, roots, exclude) {
   const paths = new Set;
   for (const one of roots) {
-    const full = join14(root, one);
-    const found = statSync3(full, { throwIfNoEntry: false });
+    const full = join15(root, one);
+    const found = statSync(full, { throwIfNoEntry: false });
     if (found === undefined)
       continue;
     if (found.isDirectory())
@@ -10852,7 +11194,7 @@ var MATCH_SKIP_DIRS = {
 function scanRootsForGlobs(root, roots, globs) {
   const dirs = new Set;
   for (const dir of roots) {
-    if (existsSync12(join14(root, dir)))
+    if (existsSync2(join15(root, dir)))
       dirs.add(dir);
   }
   for (const pattern of globs) {
@@ -10865,7 +11207,7 @@ function scanRootsForGlobs(root, roots, globs) {
     }
     if (prefix.length > 0) {
       const candidate = prefix.join("/");
-      if (existsSync12(join14(root, candidate)))
+      if (existsSync2(join15(root, candidate)))
         dirs.add(candidate);
     }
   }
@@ -10875,7 +11217,7 @@ function collectMatching(root, dir, includeGlobs, excludeGlobs, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
     if (MATCH_SKIP_DIRS[name] === true)
       continue;
-    const full = join14(dir, name);
+    const full = join15(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (!isCargoOutput(dir, name) && !inScope(`${path}/`, excludeGlobs))
@@ -10899,8 +11241,8 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
     return [];
   const paths = new Set;
   for (const dir of scanRootsForGlobs(root, roots, includeGlobs)) {
-    const full = join14(root, dir);
-    if (statSync3(full).isFile()) {
+    const full = join15(root, dir);
+    if (statSync(full).isFile()) {
       const rel = relativePath(root, full);
       if (isTypeScript(rel) && !rel.endsWith(".d.ts") && !inScope(rel, excludeGlobs) && inScope(rel, includeGlobs)) {
         paths.add(rel);
@@ -10919,9 +11261,8 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
 }
 
 // packs/effect-ts/checks/src/rules/imports.ts
-import { existsSync as existsSync13, readdirSync as readdirSync6, readFileSync as readFileSync16, statSync as statSync4 } from "fs";
 import { builtinModules } from "module";
-import { join as join15, posix as posix4 } from "path";
+import { join as join16, posix as posix5 } from "path";
 var BUILTINS = new Set(builtinModules);
 var EXTENSIONS = [
   "",
@@ -11019,13 +11360,13 @@ function specifiers(file) {
   return out;
 }
 function resolveTsPath(root, candidateBase) {
-  const base = posix4.normalize(candidateBase).replace(/^\/+/, "");
+  const base = posix5.normalize(candidateBase).replace(/^\/+/, "");
   if (base === "" || base === "." || base.startsWith(".."))
     return;
   const stem = base.replace(/\.(m|c)?jsx?$/, "");
   for (const candidate of [base, ...EXTENSIONS.map((ext) => `${stem}${ext}`)]) {
-    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync13(join15(root, candidate))) {
-      return posix4.normalize(candidate);
+    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync2(join16(root, candidate))) {
+      return posix5.normalize(candidate);
     }
   }
   return;
@@ -11053,14 +11394,14 @@ function importResolver(root) {
       return scopes.get(dir);
     let scope;
     const at = dir === "." ? "" : dir;
-    if (existsSync13(join15(root, at, "package.json"))) {
+    if (existsSync2(join16(root, at, "package.json"))) {
       const imports = workspaceManifest(root, at, [])?.imports;
       scope = {
         dir: at,
         imports: typeof imports === "object" && imports !== null ? Object.entries(imports) : []
       };
     } else if (at !== "")
-      scope = scopeOf(posix4.dirname(dir));
+      scope = scopeOf(posix5.dirname(dir));
     scopes.set(dir, scope);
     return scope;
   };
@@ -11069,22 +11410,22 @@ function importResolver(root) {
     return { kind: "place", path: file ?? path.replace(/\/+$/, ""), file };
   };
   const within = (dir, target) => {
-    const inside = posix4.normalize(target);
-    return target.startsWith("./") && !inside.startsWith("..") ? posix4.join(dir, inside) : undefined;
+    const inside = posix5.normalize(target);
+    return target.startsWith("./") && !inside.startsWith("..") ? posix5.join(dir, inside) : undefined;
   };
   const source = (file) => file !== undefined && !/\.d\.[cm]?ts$/.test(file);
   return (from, specifier, typeOnly) => {
     if (specifier.startsWith("."))
-      return place(posix4.join(posix4.dirname(from), specifier));
+      return place(posix5.join(posix5.dirname(from), specifier));
     if (!specifier.startsWith("#"))
       return { kind: "package", specifier };
-    const scope = scopeOf(posix4.dirname(from));
+    const scope = scopeOf(posix5.dirname(from));
     const targets = matchSubpath(scope?.imports ?? [], specifier, (node) => importConditions(node, typeOnly));
     for (const target of targets) {
       const path = within(scope?.dir ?? "", target);
       if (path !== undefined) {
         const chosen = place(path);
-        if (chosen.kind !== "place" || source(chosen.file) || !/^(?:dist|build|lib)\//.test(posix4.normalize(target)))
+        if (chosen.kind !== "place" || source(chosen.file) || !/^(?:dist|build|lib)\//.test(posix5.normalize(target)))
           return chosen;
         const every = matchSubpath(scope?.imports ?? [], specifier, (node) => {
           const out = [];
@@ -11102,7 +11443,7 @@ function importResolver(root) {
       if (!/^[./#]/.test(target))
         return { kind: "package", specifier: target };
     }
-    const manifest = scope === undefined ? "no package.json above it" : posix4.join(scope.dir, "package.json");
+    const manifest = scope === undefined ? "no package.json above it" : posix5.join(scope.dir, "package.json");
     return {
       kind: "nowhere",
       why: `no "imports" entry leads there inside its package (${manifest})`
@@ -11112,7 +11453,7 @@ function importResolver(root) {
 var isCodeTarget = (resolvedOnDisk, path) => {
   if (resolvedOnDisk !== undefined)
     return true;
-  const base = posix4.basename(path);
+  const base = posix5.basename(path);
   return CODE_EXTENSION.test(base) || !/\.[a-z0-9]+$/i.test(base);
 };
 var packageOf = (specifier) => {
@@ -11121,13 +11462,13 @@ var packageOf = (specifier) => {
 };
 var externalName = (specifier) => !specifier.startsWith("node:") && BUILTINS.has(packageOf(specifier)) ? `node:${specifier}` : specifier;
 function packageNameOf(root, path, cache) {
-  const dir = posix4.dirname(path);
+  const dir = posix5.dirname(path);
   if (cache.has(dir))
     return cache.get(dir);
-  const manifest = join15(root, dir, "package.json");
+  const manifest = join16(root, dir, "package.json");
   let found;
-  if (existsSync13(manifest)) {
-    const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync16(manifest, "utf8")));
+  if (existsSync2(manifest)) {
+    const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync2(manifest, "utf8")));
     found = parsed.success ? parsed.data.name : undefined;
   } else if (dir !== "." && dir !== "/") {
     found = packageNameOf(root, dir, cache);
@@ -11209,15 +11550,15 @@ function leftOut(dir, exclude) {
     return true;
   if (/(?:^|\/)evals\/files(?:\/|$)/.test(dir))
     return true;
-  return inScope(posix4.join(dir, "package.json"), exclude) || parts.some((_, at) => {
+  return inScope(posix5.join(dir, "package.json"), exclude) || parts.some((_, at) => {
     const folder = parts.slice(0, at + 1).join("/");
     return inScope(folder, exclude) || inScope(`${folder}/`, exclude);
   });
 }
 function workspaceManifest(root, dir, exclude) {
-  const file = posix4.join(dir, "package.json");
+  const file = posix5.join(dir, "package.json");
   try {
-    const text = unlessGone(() => readFileSync16(join15(root, file), "utf8"), undefined, ["ENOTDIR"]);
+    const text = unlessGone(() => readFileSync2(join16(root, file), "utf8"), undefined, ["ENOTDIR"]);
     if (text === undefined)
       return;
     const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(text));
@@ -11246,29 +11587,29 @@ function discoverWorkspaceDirs(root, exclude) {
     const parts = clean.split("/");
     const walkDirs = (currentRel, index) => {
       if (index === parts.length) {
-        if (existsSync13(join15(root, currentRel, "package.json")))
+        if (existsSync2(join16(root, currentRel, "package.json")))
           dirs.add(currentRel);
         return;
       }
       const seg = parts[index];
       if (seg === undefined)
         return;
-      const fullCurrent = currentRel === "" ? root : join15(root, currentRel);
-      if (!existsSync13(fullCurrent))
+      const fullCurrent = currentRel === "" ? root : join16(root, currentRel);
+      if (!existsSync2(fullCurrent))
         return;
       if (!seg.includes("*")) {
         const nextRel = currentRel === "" ? seg : `${currentRel}/${seg}`;
-        if (existsSync13(join15(root, nextRel)) && statSync4(join15(root, nextRel)).isDirectory()) {
+        if (existsSync2(join16(root, nextRel)) && statSync(join16(root, nextRel)).isDirectory()) {
           walkDirs(nextRel, index + 1);
         }
         return;
       }
       const glob = new Bun.Glob(seg);
-      for (const entry of readdirSync6(fullCurrent).sort()) {
+      for (const entry of readdirSync(fullCurrent).sort()) {
         if (entry === "node_modules" || entry === ".git" || entry === "dist")
           continue;
-        const entryFull = join15(fullCurrent, entry);
-        if (!statSync4(entryFull).isDirectory())
+        const entryFull = join16(fullCurrent, entry);
+        if (!statSync(entryFull).isDirectory())
           continue;
         if (glob.match(entry)) {
           const nextRel = currentRel === "" ? entry : `${currentRel}/${entry}`;
@@ -11312,7 +11653,7 @@ function loadWorkspacePackages(root, exclude) {
       }
       const resolved = new Set;
       for (const target of rawTargets) {
-        const joined = posix4.normalize(posix4.join(pkg.dir, target));
+        const joined = posix5.normalize(posix5.join(pkg.dir, target));
         const hit = resolveTsPath(root, joined);
         if (hit !== undefined)
           resolved.add(hit);
@@ -11323,6 +11664,7 @@ function loadWorkspacePackages(root, exclude) {
 }
 
 // packs/effect-ts/checks/src/rules/rule.ts
+var ownFile = () => null;
 var everySource = (_config, _root, sources) => sources.length;
 var violation = (check, file, node, message) => ({
   check,
@@ -11330,17 +11672,38 @@ var violation = (check, file, node, message) => ({
   line: lineOf(file.text, node.start),
   message
 });
+var judged = new WeakMap;
+function runRule(rule, sources, config, root) {
+  if (!("perFile" in rule) || rule.perFile === undefined || !treeHeld())
+    return rule.run(sources, config, root);
+  const settings = JSON.stringify([config, rule.perFile(config, root)]);
+  let known = judged.get(rule);
+  if (known?.settings !== settings)
+    judged.set(rule, known = { settings, byFile: new WeakMap });
+  const { byFile } = known;
+  const fresh = sources.filter((file) => !byFile.has(file));
+  if (fresh.length > 0) {
+    const found = new Map(fresh.map((file) => [file.path, []]));
+    for (const one of rule.run(fresh, config, root)) {
+      const list = found.get(one.path);
+      if (list === undefined)
+        throw new Unavailable("INTERNAL", `${rule.info.id} is declared per-file and reports ${one.path}, which it was not asked about`);
+      list.push(one);
+    }
+    for (const file of fresh)
+      byFile.set(file, found.get(file.path) ?? []);
+  }
+  return sources.flatMap((file) => byFile.get(file) ?? []);
+}
 
 // packs/effect-ts/checks/src/rules/workspace.ts
-import { existsSync as existsSync15, readFileSync as readFileSync18, realpathSync as realpathSync2 } from "fs";
-import { dirname as dirname4, join as join16 } from "path";
+import { dirname as dirname4, join as join17 } from "path";
 
 // packs/effect-ts/checks/src/vite-lint.ts
-import { existsSync as existsSync14, readFileSync as readFileSync17, statSync as statSync5 } from "fs";
-import { posix as posix6 } from "path";
+import { posix as posix7 } from "path";
 
 // packs/effect-ts/checks/src/repo-scripts.ts
-import { posix as posix5 } from "path";
+import { posix as posix6 } from "path";
 var WORKFLOWS = [".github/workflows/*.{yml,yaml}", ".github/actions/**/action.{yml,yaml}"];
 var SKIPPED = [
   "node_modules",
@@ -11354,7 +11717,7 @@ var SKIPPED = [
   "*.test"
 ].map((folder) => `**/${folder}/**`).concat("**/*.{test,spec}.*", "**/*.d.ts");
 function toolScripts(root, packages) {
-  const folders = packages.flatMap(({ path }) => ["scripts", "tools"].map((folder) => posix5.join(posix5.dirname(path), folder)));
+  const folders = packages.flatMap(({ path }) => ["scripts", "tools"].map((folder) => posix6.join(posix6.dirname(path), folder)));
   const globs = folders.map((folder) => `${folder}/**/*.{ts,mts,cts,tsx,js,mjs,cjs,jsx,sh,bash}`);
   return scanFiles(root, globs, SKIPPED);
 }
@@ -11668,17 +12031,17 @@ function commandsOf(jobs, dir) {
     if (words[0] === "cd") {
       const to = words[1];
       if (to !== undefined && !/[$~`]|^[-/]/.test(to))
-        at = posix6.join(at, to);
+        at = posix7.join(at, to);
       continue;
     }
-    const vp = words.findIndex((word) => posix6.basename(word) === "vp");
+    const vp = words.findIndex((word) => posix7.basename(word) === "vp");
     if (vp === -1) {
       const script = words.findIndex((word) => /^-[a-z]*c$/.test(word));
-      if (script > 0 && SHELL.test(posix6.basename(words[0] ?? "")))
+      if (script > 0 && SHELL.test(posix7.basename(words[0] ?? "")))
         found.push(...commandsOf(parseShell({ text: words[script + 1] ?? "", line: 1 }), at));
       continue;
     }
-    if (!words.slice(0, vp).every((word) => BEFORE_VP.test(word) || BEFORE_VP.test(posix6.basename(word))))
+    if (!words.slice(0, vp).every((word) => BEFORE_VP.test(word) || BEFORE_VP.test(posix7.basename(word))))
       continue;
     const args = words.slice(vp + 1);
     const tool = args.find((arg) => !arg.startsWith("-"));
@@ -11693,7 +12056,7 @@ function commandsOf(jobs, dir) {
       tool,
       typeAware: args.includes("--type-aware"),
       typeCheck: args.includes("--type-check"),
-      config: config === undefined ? undefined : posix6.join(at, config)
+      config: config === undefined ? undefined : posix7.join(at, config)
     });
   }
   return found;
@@ -11704,7 +12067,7 @@ function workflowRuns(value, dir) {
   const step = record2(value);
   const { run } = step;
   const own = step["working-directory"] ?? record2(record2(step["defaults"])["run"])["working-directory"];
-  const at = typeof own === "string" && !own.includes("$") ? posix6.join(".", own) : dir;
+  const at = typeof own === "string" && !own.includes("$") ? posix7.join(".", own) : dir;
   if (typeof run === "string")
     return [{ run, dir: at }];
   return Object.values(value).flatMap((item) => workflowRuns(item, at));
@@ -11751,7 +12114,7 @@ function lintsOf(root, all, unparsed) {
     if (typeof command !== "string" || !command.includes("vp"))
       return [];
     const line = lineOf(manifest.text, Math.max(0, manifest.text.indexOf(`"${script}"`)));
-    return commandsOf(parseShell({ text: command, line: 1 }), posix6.dirname(manifest.path)).map((one) => ({
+    return commandsOf(parseShell({ text: command, line: 1 }), posix7.dirname(manifest.path)).map((one) => ({
       ...one,
       path: manifest.path,
       line,
@@ -11759,7 +12122,7 @@ function lintsOf(root, all, unparsed) {
     }));
   }));
   const workflows = scanFiles(root, WORKFLOWS, []).flatMap((path) => {
-    const text = readFileSync17(posix6.join(root, path), "utf8");
+    const text = readFileSync2(posix7.join(root, path), "utf8");
     if (!/\bvp\b/.test(text))
       return [];
     let parsed;
@@ -11776,10 +12139,10 @@ function lintsOf(root, all, unparsed) {
     })));
   });
   const tools = toolScripts(root, all).flatMap((path) => {
-    const text = readFileSync17(posix6.join(root, path), "utf8");
+    const text = readFileSync2(posix7.join(root, path), "utf8");
     if (!/\bvp\b/.test(text))
       return [];
-    const dir = posix6.join(".", path.replace(/(?:^|\/)(?:scripts|tools)\/.*$/, ""));
+    const dir = posix7.join(".", path.replace(/(?:^|\/)(?:scripts|tools)\/.*$/, ""));
     return toolCommands(path, text, dir, unparsed).map((one) => ({ ...one, path, by: path }));
   });
   return [...scripts, ...workflows, ...tools];
@@ -11829,8 +12192,8 @@ class Configs {
   }
   load(path) {
     if (!this.files.has(path)) {
-      const full = posix6.join(this.root, path);
-      this.files.set(path, existsSync14(full) && statSync5(full).isFile() ? parseSource(path, readFileSync17(full, "utf8")) : undefined);
+      const full = posix7.join(this.root, path);
+      this.files.set(path, existsSync2(full) && statSync(full).isFile() ? parseSource(path, readFileSync2(full, "utf8")) : undefined);
     }
     return this.files.get(path);
   }
@@ -12046,10 +12409,10 @@ function readConfig(configs, path) {
   };
 }
 function readJson(root, path) {
-  const full = posix6.join(root, path);
-  if (!existsSync14(full))
+  const full = posix7.join(root, path);
+  if (!existsSync2(full))
     return { path, line: 1, settings: "unknown" };
-  const json = record2(parseJsonc(readFileSync17(full, "utf8")));
+  const json = record2(parseJsonc(readFileSync2(full, "utf8")));
   if (json["extends"] !== undefined)
     return { path, line: 1, settings: "unknown" };
   const options = record2(json["options"]);
@@ -12065,8 +12428,8 @@ function readJson(root, path) {
   };
 }
 function governing(root, configs, dir) {
-  for (let at = dir;; at = posix6.dirname(at)) {
-    const file = VITE_CONFIGS.map((one) => posix6.join(at, one)).find((one) => existsSync14(posix6.join(root, one)));
+  for (let at = dir;; at = posix7.dirname(at)) {
+    const file = VITE_CONFIGS.map((one) => posix7.join(at, one)).find((one) => existsSync2(posix7.join(root, one)));
     const read = file === undefined ? undefined : readConfig(configs, file);
     if (read !== undefined && read.settings !== "none")
       return read;
@@ -12083,13 +12446,13 @@ function lacking(settings, command) {
 }
 var FIX = "Set `lint.options` to `{ typeAware: true, typeCheck: true }` in vite.config.ts, or spread definePreset() of pack-effect-ts/vite-preset.js, also where tsc reports the same diagnostics. A repository that means to lint without them writes --no-tsrs in its install's `effect-tsgo patch`";
 function blindLints(root, all, usesEffect) {
-  const effect = all.filter(usesEffect).map((manifest) => posix6.dirname(manifest.path));
+  const effect = all.filter(usesEffect).map((manifest) => posix7.dirname(manifest.path));
   if (effect.length === 0)
     return [];
   const declined = (manifest) => patchScripts(manifest).some(({ onInstall, runs }) => onInstall && runs.some((args) => turnsOff(args, "tsrs")));
   if (all[0] !== undefined && declined(all[0]))
     return [];
-  const without = new Set(all.filter(declined).map((manifest) => posix6.dirname(manifest.path)));
+  const without = new Set(all.filter(declined).map((manifest) => posix7.dirname(manifest.path)));
   const lintsEffect = (dir) => !without.has(dir) && effect.some((one) => dir === "." || one === "." || one === dir || one.startsWith(`${dir}/`) || dir.startsWith(`${one}/`));
   const configs = new Configs(root);
   const found = new Map;
@@ -12233,7 +12596,7 @@ var linters = (cwd, packages) => lintScopes(cwd).flatMap((from) => packages.flat
   return found === undefined ? [] : [`${name}@${found.version}`];
 }));
 function unpatchedLinters(root, all) {
-  const folders = all.map((manifest) => ({ manifest, cwd: realpathSync2(join16(root, dirname4(manifest.path))) }));
+  const folders = all.map((manifest) => ({ manifest, cwd: realpathSync(join17(root, dirname4(manifest.path))) }));
   const patches = folders.flatMap((folder) => patchScripts(folder.manifest).filter((patch) => patch.onInstall).map(({ script, runs }) => ({ ...folder, script, runs })));
   if (patches.length === 0)
     return [];
@@ -12330,8 +12693,8 @@ var patchTrustedDependencies = {
     summary: "`effect-tsgo patch`\uAC00 \uD30C\uC77C\uC744 \uBC14\uAFB8\uB294 \uC124\uCE58\uB41C \uD328\uD0A4\uC9C0\uAC00 \uB8E8\uD2B8 `trustedDependencies`\uC5D0 \uC5C6\uC74C"
   },
   run: (_sources, _config, root) => {
-    const bunfig = join16(root, "bunfig.toml");
-    if (existsSync15(bunfig) && record2(record2(Bun.TOML.parse(readFileSync18(bunfig, "utf8")))["install"])["globalStore"] === false)
+    const bunfig = join17(root, "bunfig.toml");
+    if (existsSync2(bunfig) && record2(record2(Bun.TOML.parse(readFileSync2(bunfig, "utf8")))["install"])["globalStore"] === false)
       return [];
     const all = manifests(root);
     const declared = all[0]?.json["trustedDependencies"];
@@ -12339,7 +12702,7 @@ var patchTrustedDependencies = {
     return all.flatMap((manifest) => patchScripts(manifest).flatMap(({ script, runs, onInstall }) => {
       if (!onInstall)
         return [];
-      const cwd = realpathSync2(join16(root, dirname4(manifest.path)));
+      const cwd = realpathSync(join17(root, dirname4(manifest.path)));
       const missing = [...new Set(runs.flatMap((args) => patchedPackages(cwd, args)))].filter((name) => !trusted.has(name));
       if (missing.length === 0)
         return [];
@@ -12365,6 +12728,7 @@ var AMBIENT_MARKER = "ambient-time:";
 var AMBIENT_MEMBERS = ["Date.now", "Bun.sleep", "performance.now"];
 var AMBIENT_GLOBALS = ["setTimeout", "setInterval"];
 var noAmbientTime = {
+  perFile: ownFile,
   info: { id: "no-ambient-time", rules: ["SCHED-1"], summary: "\uBC31\uC5D4\uB4DC \uCF54\uB4DC\uC758 Date.now\xB7new Date()\xB7setTimeout \uB4F1 \uC8FC\uBCC0 \uC2DC\uAC04 \uC0AC\uC6A9" },
   run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walk(file.program)].flatMap((node) => {
     let what;
@@ -12387,17 +12751,20 @@ var noAmbientTime = {
   examined: (config, _root, sources) => backendBodies(sources, config).length
 };
 var noEffectPromise = {
+  perFile: ownFile,
   info: { id: "no-effect-promise", rules: ["ERR-10"], summary: "\uAC70\uC808\uC744 defect\uB85C \uB9CC\uB4DC\uB294 Effect.promise" },
   run: (sources) => sources.flatMap((file) => [...walk(file.program)].filter((node) => node.type === "MemberExpression" && name(child(node, "object")) === "Effect" && name(child(node, "property")) === "promise").map((node) => violation("no-effect-promise", file, node, "Effect.promise makes a rejection a defect: Effect.tryPromise with a tagged error in catch"))),
   examined: everySource
 };
 var SYNC_FS = /^(access|appendFile|chmod|chown|close|copyFile|cp|fstat|lstat|mkdir|mkdtemp|open|opendir|read|readdir|readFile|readlink|realpath|rename|rm|rmdir|stat|symlink|truncate|unlink|utimes|write|writeFile)Sync$/;
+var effectFolders = (root) => everyManifest(root).filter((manifest) => usesEffect(manifest) || peersOnEffect(manifest)).map(({ path }) => path.slice(0, -"package.json".length));
 var syncFsJudged = (sources, config, root) => {
-  const effectFolders = everyManifest(root).filter((manifest) => usesEffect(manifest) || peersOnEffect(manifest)).map(({ path }) => path.slice(0, -"package.json".length));
-  const effectCode = (file) => effectFolders.some((folder) => file.path.startsWith(folder)) || specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
+  const folders = effectFolders(root);
+  const effectCode = (file) => folders.some((folder) => file.path.startsWith(folder)) || specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
   return sources.filter((file) => backendBody(file, config) && effectCode(file));
 };
 var noSyncFsOutsideTry = {
+  perFile: (_config, root) => effectFolders(root),
   info: { id: "no-sync-fs-outside-try", rules: ["ERR-10"], summary: "Effect.try \uBC16\uC758 \uB3D9\uAE30 node:fs \uD638\uCD9C (Effect\uB97C \uC4F0\uC9C0 \uC54A\uB294 \uD328\uD0A4\uC9C0\uB294 \uBCF4\uC9C0 \uC54A\uB294\uB2E4)" },
   run: (sources, config, root) => syncFsJudged(sources, config, root).flatMap((file) => [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
     if (node.type !== "CallExpression")
@@ -12426,7 +12793,8 @@ function parsesJson(node) {
   const pattern = node.type === "VariableDeclarator" && isJson(child(node, "init")) ? child(node, "id") : undefined;
   return pattern?.type === "ObjectPattern" && children(pattern, "properties").some((property) => name(child(property, "key")) === "parse") ? "JSON.parse" : undefined;
 }
-var everyManifest = (root) => [...manifests(root), ...pnpmMembers(root)];
+var manifestsOf = untilChange();
+var everyManifest = (root) => manifestsOf(root, () => [...manifests(root), ...pnpmMembers(root)]);
 var peersOnEffect = (manifest) => Object.keys(record2(manifest.json["peerDependencies"])).some(effectFamily);
 var zodRepository = (all) => all.some((manifest) => deps(manifest).some((dep) => dep.name === "zod")) && !all.some((manifest) => usesEffect(manifest) || peersOnEffect(manifest));
 var ZOD_PARSERS = new Set(["parse", "safeParse", "parseAsync", "safeParseAsync"]);
@@ -12577,12 +12945,21 @@ function readBySchema(node, ancestors, bindings, workspace) {
   const held = root?.type === "ThisExpression" ? unwrap(schema)?.type !== "ThisExpression" : isSchemaRoot(root, bindings, workspace);
   return held && !checksNothing(schema, bindings);
 }
+function jsonReaders(root) {
+  const all = everyManifest(root);
+  return {
+    zod: zodRepository(all),
+    workspace: new Set(all.flatMap((manifest) => typeof manifest.json["name"] === "string" ? [manifest.json["name"]] : []))
+  };
+}
 var noJsonParse = {
   info: { id: "no-json-parse", rules: ["SCH-1", "SCH-4"], summary: "Schema \uB300\uC2E0 JSON.parse\uB098 new Response(\u2026).json()\uC73C\uB85C \uC77D\uB294 JSON (zod \uC800\uC7A5\uC18C\uB294 zod \uC2A4\uD0A4\uB9C8\uAC00 \uBC14\uB85C \uBC1B\uB294 JSON.parse\uB97C \uBC1B\uB294\uB2E4)" },
+  perFile: (_config, root) => {
+    const { zod, workspace } = jsonReaders(root);
+    return [zod, [...workspace]];
+  },
   run: (sources, _config, root) => {
-    const all = everyManifest(root);
-    const zod = zodRepository(all);
-    const workspace = new Set(all.flatMap((manifest) => typeof manifest.json["name"] === "string" ? [manifest.json["name"]] : []));
+    const { zod, workspace } = jsonReaders(root);
     const fix = zod ? "read it with a zod schema, the JSON.parse call as its direct argument (`<schema>.parse(JSON.parse(text))`, safeParse and the async forms); z.any(), z.unknown() and an outermost .catch() check nothing, and a reader that takes any JSON on purpose says z.json()" : "decode with a module-level Schema.decodeUnknown*(Schema.fromJsonString(X)); where the runtime cannot load Effect, call a decoder the build generates from that Schema into a `*.gen.ts` file";
     return sources.flatMap((file) => {
       const bindings = zod ? bindingsOf(file.program) : undefined;
@@ -12622,6 +12999,7 @@ var helperName = (node) => {
   return object === undefined || property === undefined ? undefined : `${object}.${property}`;
 };
 var noInlineUi = {
+  perFile: ownFile,
   info: { id: "no-inline-ui", rules: ["architecture-review/api-no-inline-ui"], summary: "\uBC31\uC5D4\uB4DC \uCF54\uB4DC\uC758 text/html \uC751\uB2F5\uACFC HTML \uD654\uBA74 \uBB38\uC790\uC5F4" },
   run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walk(file.program)].flatMap((node) => {
     let what;
@@ -12752,6 +13130,7 @@ var classMethods = (file, bare) => {
 };
 var portFiles = (sources, config) => sources.filter((file) => inScope(file.path, config.scopes.portImplementations));
 var effectFnPortMethods = {
+  perFile: ownFile,
   info: { id: "effect-fn-port-methods", rules: ["OBS-1"], summary: "Effect.fn\uC774 \uC544\uB2CC \uD3EC\uD2B8 \uAD6C\uD604 \uBA54\uC11C\uB4DC" },
   run: (sources, config) => portFiles(sources, config).flatMap((file) => {
     const locals = new Map([...walk(file.program)].flatMap((node) => {
@@ -12779,12 +13158,11 @@ var effectFnPortMethods = {
 };
 
 // packs/effect-ts/checks/src/rules/language-service.ts
-import { existsSync as existsSync17, readFileSync as readFileSync21, statSync as statSync8 } from "fs";
-import { dirname as dirname6, join as join19, posix as posix9, resolve as resolve4 } from "path";
+import { dirname as dirname6, join as join20, posix as posix10, resolve as resolve4 } from "path";
 
 // packs/effect-ts/checks/src/effect-tsgo-rules.ts
-import { existsSync as existsSync16, readFileSync as readFileSync19, statSync as statSync6 } from "fs";
-import { dirname as dirname5, join as join17, resolve as resolve3 } from "path";
+import { existsSync as existsSync9, readFileSync as readFileSync11, statSync as statSync4 } from "fs";
+import { dirname as dirname5, join as join18, resolve as resolve3 } from "path";
 import { fileURLToPath } from "url";
 var VALID_EFFECT_SEVERITIES = {
   error: "error",
@@ -12795,7 +13173,7 @@ var VALID_EFFECT_SEVERITIES = {
 };
 var field2 = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
 var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var isFile2 = (filePath) => existsSync16(filePath) && statSync6(filePath).isFile();
+var isFile2 = (filePath) => existsSync9(filePath) && statSync4(filePath).isFile();
 function toEffectTsgoRuleName(diagnosticKey) {
   const kebab = diagnosticKey.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").toLowerCase();
   return `effecttsgo/${kebab}`;
@@ -12811,12 +13189,12 @@ function parseEffectSeverity(diagnosticKey, severity) {
 function resolveEffectTsgoSchemaPath(fromFile) {
   const files = [
     ...fromFile !== undefined ? [resolve3(fromFile)] : [],
-    join17(process.cwd(), "package.json"),
+    join18(process.cwd(), "package.json"),
     fileURLToPath(import.meta.url)
   ];
   for (const file of files) {
     const tsgo = installed(dirname5(file), "@effect/tsgo");
-    const schemaPath = tsgo === undefined ? undefined : join17(tsgo.dir, "schema.json");
+    const schemaPath = tsgo === undefined ? undefined : join18(tsgo.dir, "schema.json");
     if (schemaPath !== undefined && isFile2(schemaPath))
       return schemaPath;
   }
@@ -12824,7 +13202,7 @@ function resolveEffectTsgoSchemaPath(fromFile) {
 }
 function loadEffectTsgoSchemaDefaults(fromFile) {
   const schemaPath = resolveEffectTsgoSchemaPath(fromFile);
-  const parsed = parseJsonc(readFileSync19(schemaPath, "utf8"));
+  const parsed = parseJsonc(readFileSync11(schemaPath, "utf8"));
   const props = field2(field2(field2(parsed, "definitions"), "effectLanguageServicePluginDiagnosticSeverityDefinition"), "properties");
   if (!isRecord5(props) || Object.keys(props).length === 0) {
     throw new Error(`@effect/tsgo/schema.json at ${schemaPath} is missing diagnosticSeverity default definitions`);
@@ -12837,11 +13215,10 @@ function loadEffectTsgoSchemaDefaults(fromFile) {
 }
 
 // packs/effect-ts/checks/src/rules/typecheck.ts
-import { readFileSync as readFileSync20, statSync as statSync7 } from "fs";
-import { join as join18, posix as posix8 } from "path";
+import { join as join19, posix as posix9 } from "path";
 
 // packs/effect-ts/checks/src/typecheck-commands.ts
-import { posix as posix7 } from "path";
+import { posix as posix8 } from "path";
 var UNKNOWN = "\x00";
 var NOTHING = { direct: [], parallel: [], checks: false, projects: [] };
 var TSC_PATH = /(?:^|\/)(?:\.bin\/tsc|typescript\/(?:bin|lib)\/tsc(?:\.js)?)$/;
@@ -12941,7 +13318,7 @@ var VARIABLE = /^\$\{?([A-Za-z_]\w*)\}?$/;
 var programOf = (word) => word.slice(word.lastIndexOf("/") + 1);
 var UNREADABLE = /[$*?{}\0]/;
 var DIRECTORY_FLAGS = ["--cwd", "--dir", "-C", "--prefix"];
-var into = (cwd, to) => cwd === UNKNOWN || UNREADABLE.test(to) || to.startsWith("/") ? UNKNOWN : posix7.join(cwd, to);
+var into = (cwd, to) => cwd === UNKNOWN || UNREADABLE.test(to) || to.startsWith("/") ? UNKNOWN : posix8.join(cwd, to);
 function projectNames(args) {
   const build = args.some((arg) => arg === "-b" || arg === "--build");
   const named = build ? args.filter((arg) => !arg.startsWith("-")) : args.flatMap((arg, at) => {
@@ -13503,7 +13880,7 @@ function workflowScan(path, text, commands) {
       parallel: scan.parallel.map((line) => at(run, line)),
       projects: scan.projects.map((project) => ({
         ...project,
-        cwd: project.cwd === UNKNOWN ? UNKNOWN : posix8.join(directory, project.cwd),
+        cwd: project.cwd === UNKNOWN ? UNKNOWN : posix9.join(directory, project.cwd),
         line: at(run, project.line)
       }))
     };
@@ -13515,7 +13892,9 @@ function workflowScan(path, text, commands) {
     projects: scans.flatMap((scan) => scan.projects)
   };
 }
-function scanRepo(root, check) {
+var scanned = untilChange();
+var scanRepo = (root, check) => scanned(`${root}\x00${check}`, () => scan(root, check));
+function scan(root, check) {
   const files = manifests(root);
   const packages = files.map(({ path, json }) => ({
     path,
@@ -13531,7 +13910,7 @@ function scanRepo(root, check) {
       return {
         path,
         script,
-        from: [posix8.dirname(path)],
+        from: [posix9.dirname(path)],
         scan: {
           direct: direct.map(() => line),
           parallel: parallel.map(() => line),
@@ -13543,9 +13922,9 @@ function scanRepo(root, check) {
   });
   const scripted = [...commands.scriptNames].flatMap((name) => [name, name.split(":")[0] ?? name]);
   const names = ["tsc", "tsgo", "--parallel", ...scripted];
-  const folders = packages.map((one) => posix8.dirname(one.path)).sort((a, b) => b.length - a.length);
+  const folders = packages.map((one) => posix9.dirname(one.path)).sort((a, b) => b.length - a.length);
   const tools = toolScripts(root, packages).flatMap((path) => {
-    const text = readFileSync20(join18(root, path), "utf8");
+    const text = readFileSync2(join19(root, path), "utf8");
     if (!names.some((name) => text.includes(name)))
       return [];
     const from = [folders.find((folder) => path.startsWith(`${folder}/`)) ?? ".", "."];
@@ -13569,18 +13948,18 @@ function scanRepo(root, check) {
   const workflows = scanFiles(root, WORKFLOWS, []).map((path) => ({
     path,
     from: ["."],
-    scan: workflowScan(path, readFileSync20(join18(root, path), "utf8"), commands)
+    scan: workflowScan(path, readFileSync2(join19(root, path), "utf8"), commands)
   }));
   return [...scripts, ...tools, ...workflows];
 }
 function projectFile(root, target) {
-  const found = statSync7(join18(root, target), { throwIfNoEntry: false });
+  const found = statSync(join19(root, target), { throwIfNoEntry: false });
   if (found === undefined || target.startsWith(".."))
     return;
   if (!found.isDirectory())
     return target;
-  const inside = posix8.join(target, "tsconfig.json");
-  return statSync7(join18(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
+  const inside = posix9.join(target, "tsconfig.json");
+  return statSync(join19(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
 }
 function namedProjects(root, exclude) {
   const named = new Map;
@@ -13589,7 +13968,7 @@ function namedProjects(root, exclude) {
       if (project.cwd === UNKNOWN || project.path.startsWith("/"))
         continue;
       for (const folder of from) {
-        const file = projectFile(root, posix8.join(folder, project.cwd, project.path));
+        const file = projectFile(root, posix9.join(folder, project.cwd, project.path));
         if (file === undefined)
           continue;
         if (!named.has(file) && !inScope(file, exclude)) {
@@ -13652,7 +14031,7 @@ var ROOT_TSCONFIG = "tsconfig.json";
 var at = (path, message) => ({ check: CHECK, path, line: 0, message });
 function ownKeys(root, path) {
   try {
-    return record2(parseJsonc(readFileSync21(join19(root, path), "utf8")));
+    return record2(parseJsonc(readFileSync2(join20(root, path), "utf8")));
   } catch {
     return {};
   }
@@ -13665,8 +14044,8 @@ function solutionProjects(root, path) {
     const to = record2(reference)["path"];
     if (typeof to !== "string")
       return [];
-    const target = posix9.join(posix9.dirname(path), to);
-    return [existsSync17(join19(root, target)) && statSync8(join19(root, target)).isDirectory() ? posix9.join(target, ROOT_TSCONFIG) : target];
+    const target = posix10.join(posix10.dirname(path), to);
+    return [existsSync2(join20(root, target)) && statSync(join20(root, target)).isDirectory() ? posix10.join(target, ROOT_TSCONFIG) : target];
   });
 }
 function toolConfigsOnly(root, path) {
@@ -13681,7 +14060,7 @@ function ungatedIn(root) {
   return (path) => {
     if (toolConfigsOnly(root, path))
       return true;
-    const owner = members.find((member) => path.startsWith(`${posix9.dirname(member.path)}/`));
+    const owner = members.find((member) => path.startsWith(`${posix10.dirname(member.path)}/`));
     return owner !== undefined && !rootUsesEffect && !usesEffect(owner);
   };
 }
@@ -13711,13 +14090,13 @@ function commandedProjects(config, root, ungated = ungatedIn(root)) {
 function targets(config, root) {
   const named = new Set;
   const missing = [];
-  const exists = (path) => existsSync17(join19(root, path));
+  const exists = (path) => existsSync2(join20(root, path));
   for (const pattern of config.tsconfigs) {
     if (/[*?[{]/.test(pattern))
-      for (const path of [...new Bun.Glob(pattern).scanSync({ cwd: root })].sort())
-        named.add(posix9.normalize(path));
+      for (const path of [...scanSync(pattern, { cwd: root })].sort())
+        named.add(posix10.normalize(path));
     else if (exists(pattern))
-      named.add(posix9.normalize(pattern));
+      named.add(posix10.normalize(pattern));
     else
       missing.push(at(pattern, "the configured tsconfig does not exist"));
   }
@@ -13725,8 +14104,8 @@ function targets(config, root) {
   if (configured && named.size === 0 && missing.length === 0)
     missing.push(at(DECLARATION_FILE, `config.tsconfigs (${config.tsconfigs.join(", ")}) matches no file`));
   const nearest = (dir) => {
-    for (let folder = dir;folder !== "."; folder = posix9.dirname(folder)) {
-      const path = posix9.join(folder, ROOT_TSCONFIG);
+    for (let folder = dir;folder !== "."; folder = posix10.dirname(folder)) {
+      const path = posix10.join(folder, ROOT_TSCONFIG);
       if (exists(path) && !inScope(path, config.exclude))
         return path;
     }
@@ -13736,12 +14115,12 @@ function targets(config, root) {
   for (const manifest of all) {
     if (!usesEffect(manifest))
       continue;
-    const dir = posix9.dirname(manifest.path);
+    const dir = posix10.dirname(manifest.path);
     const found = nearest(dir);
     if (found !== undefined)
       named.add(found);
     else if (!configured)
-      missing.push(at(manifest.path, `the package depends on Effect but neither ${posix9.join(dir, ROOT_TSCONFIG)} nor a ${ROOT_TSCONFIG} above it exists: the Effect diagnostics never reach tsc`));
+      missing.push(at(manifest.path, `the package depends on Effect but neither ${posix10.join(dir, ROOT_TSCONFIG)} nor a ${ROOT_TSCONFIG} above it exists: the Effect diagnostics never reach tsc`));
   }
   const ungated = ungatedIn(root);
   const commands = new Map(commandedProjects(config, root, ungated));
@@ -13753,10 +14132,10 @@ var typeCheckedBy = (violation, commands) => {
   const command = commands.get(violation.path);
   return command === undefined ? violation : { ...violation, message: `${violation.message} (type-checked by ${command})` };
 };
-function judge(root, path, unresolved = []) {
+function judge2(root, path, unresolved = []) {
   let chain;
   try {
-    chain = readChain(join19(root, path));
+    chain = readChain(join20(root, path));
   } catch (error) {
     return [at(path, `not readable as JSONC: ${String(error)}`)];
   }
@@ -13775,14 +14154,14 @@ var languageServiceGate = {
   run: (_sources, config, root) => {
     const { paths, missing, commands } = targets(config, root);
     const unresolved = [];
-    const found = [...paths].flatMap((path) => judge(root, path, unresolved));
+    const found = [...paths].flatMap((path) => judge2(root, path, unresolved));
     warnUninstalled(CHECK, root, unresolved);
     return [...missing, ...found.map((one) => typeCheckedBy(one, commands))];
   }
 };
 var PACKAGE_CHECK = "package-rules-as-root";
 function globMatcher(glob, exclude) {
-  let segments = posix9.normalize(glob).replace(/\/$/, "").split("/").filter((segment) => segment !== ".");
+  let segments = posix10.normalize(glob).replace(/\/$/, "").split("/").filter((segment) => segment !== ".");
   if (segments.at(-1) === "**") {
     if (!exclude)
       return () => false;
@@ -13804,7 +14183,7 @@ var strings = (value) => Array.isArray(value) ? value.filter((one) => typeof one
 function inputsOf(path, leaf, seen = new Set) {
   if (seen.has(path))
     return {};
-  const own = record2(parseJsonc(readFileSync21(path, "utf8")));
+  const own = record2(parseJsonc(readFileSync2(path, "utf8")));
   const specs = Array.isArray(own["extends"]) ? own["extends"] : [own["extends"]];
   let inputs = {};
   for (const spec of strings(specs)) {
@@ -13861,12 +14240,12 @@ function schemaDefaults(from) {
 function weakerThanRoot(config, root) {
   const { paths: judged, commands } = targets(config, root);
   const paths = [...judged].filter((path) => path !== ROOT_TSCONFIG);
-  if (paths.length === 0 || !existsSync17(join19(root, ROOT_TSCONFIG)))
+  if (paths.length === 0 || !existsSync2(join20(root, ROOT_TSCONFIG)))
     return [];
   const onRoot = (message) => ({ check: PACKAGE_CHECK, path: ROOT_TSCONFIG, line: 0, message });
   let chain;
   try {
-    chain = readChain(join19(root, ROOT_TSCONFIG));
+    chain = readChain(join20(root, ROOT_TSCONFIG));
   } catch (error) {
     return [onRoot(`not readable as JSONC with its extends, so no package is held to it: ${String(error)}`)];
   }
@@ -13882,11 +14261,11 @@ function weakerThanRoot(config, root) {
   const defaults = schemaDefaults(resolve4(root, ROOT_TSCONFIG));
   const top = levels(rootPlugin, defaults);
   const found = paths.flatMap((path) => {
-    const plugin = judge(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join19(root, path)).plugins);
+    const plugin = judge2(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join20(root, path)).plugins);
     if (plugin === undefined)
       return [];
     const own = levels(plugin, defaults);
-    const dir = posix9.dirname(path);
+    const dir = posix10.dirname(path);
     const taken = covers(resolve4(root, path));
     const seen = new Set;
     const weaker = new Set;
@@ -13894,7 +14273,7 @@ function weakerThanRoot(config, root) {
       if (!taken(resolve4(root, file)))
         continue;
       const above = top.takes(file);
-      const here = own.takes(posix9.relative(dir, file));
+      const here = own.takes(posix10.relative(dir, file));
       if (seen.has(`${above};${here}`))
         continue;
       seen.add(`${above};${here}`);
@@ -13906,7 +14285,7 @@ function weakerThanRoot(config, root) {
     if (weaker.size === 0)
       return [];
     const names = [...weaker].sort();
-    const to = posix9.relative(dir, ROOT_TSCONFIG);
+    const to = posix10.relative(dir, ROOT_TSCONFIG);
     return [
       {
         check: PACKAGE_CHECK,
@@ -13921,7 +14300,7 @@ function weakerThanRoot(config, root) {
 }
 var packageRulesAsRoot = {
   info: { id: PACKAGE_CHECK, rules: ["ENF-1", "ENF-13"], summary: "Effect \uD328\uD0A4\uC9C0\uC758 tsconfig\uAC00 \uB8E8\uD2B8 tsconfig.json\uBCF4\uB2E4 Effect \uC9C4\uB2E8\uC744 \uC57D\uD558\uAC8C \uB460" },
-  examined: (config, root) => existsSync17(join19(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
+  examined: (config, root) => existsSync2(join20(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
   run: (_sources, config, root) => weakerThanRoot(config, root)
 };
 
@@ -14056,7 +14435,7 @@ var importCycles = {
 };
 
 // packs/effect-ts/checks/src/rules/layers.ts
-import { posix as posix10 } from "path";
+import { posix as posix11 } from "path";
 var BARREL_FILE = /^index(?:\.(?:[mc]?[jt]sx?))?$/;
 function moduleRoot(path, boundaries) {
   if (boundaries.length === 0)
@@ -14073,6 +14452,22 @@ function moduleRoot(path, boundaries) {
   return;
 }
 var layerOfPath = (layers, path) => layers.find((layer) => inScope(path, layer.paths));
+var admitsImport = (layers, path, specifier) => {
+  if (layers.length === 0)
+    return true;
+  const own = layerOfPath(layers, path);
+  if (own === undefined || own.empty)
+    return false;
+  const name = externalName(specifier);
+  const listed = (globs) => globs.some((glob) => globOf(glob).match(name));
+  return (own.externals.allow === undefined || listed(own.externals.allow)) && !listed(own.externals.deny);
+};
+var inOneUnit = (layers, a, b) => {
+  const own = layerOfPath(layers, a);
+  if (own === undefined || own.empty || own !== layerOfPath(layers, b))
+    return false;
+  return !(own.isolated || own.barrelOnly) || isolationUnit(own, a) === isolationUnit(own, b);
+};
 function layerOfPackage(layers, specifier) {
   let best;
   for (const layer of layers)
@@ -14087,7 +14482,7 @@ function barrelDir(layer, path) {
     return;
   const segments = glob.split("/");
   if (segments.at(-1) !== "**")
-    return posix10.dirname(path);
+    return posix11.dirname(path);
   const prefixGlob = segments.slice(0, -1).join("/");
   if (prefixGlob === "")
     return ".";
@@ -14103,7 +14498,7 @@ function isBarrelTarget(layer, targetPath) {
   const dir = barrelDir(layer, targetPath);
   if (dir === undefined)
     return false;
-  const rel = dir === "." ? targetPath : posix10.relative(dir, targetPath);
+  const rel = dir === "." ? targetPath : posix11.relative(dir, targetPath);
   return !rel.includes("/") && BARREL_FILE.test(rel);
 }
 function expectedBarrelHint(target, targetPath, value) {
@@ -14177,7 +14572,7 @@ var layerImports = {
             ];
           }
           target = layerAt(resolved);
-          if (target === undefined && resolvedOnDisk === undefined && !/\.[a-z0-9]+$/i.test(posix10.basename(resolved))) {
+          if (target === undefined && resolvedOnDisk === undefined && !/\.[a-z0-9]+$/i.test(posix11.basename(resolved))) {
             const barrelCandidate = `${resolved}/index.ts`;
             const barrelLayer = layerAt(barrelCandidate);
             if (barrelLayer !== undefined) {
@@ -14252,16 +14647,244 @@ var layerImports = {
   examined: (config, _root, sources) => config.layers.length === 0 ? 0 : sources.length
 };
 
+// packs/effect-ts/checks/src/effect-source.ts
+var readModule = (module) => `read it first: effect/${module}`;
+
+// packs/effect-ts/checks/src/rules/handmade.ts
+var buildsEffects = (file) => /\bEffect\.[a-zA-Z]/.test(file.text) && specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
+var judged2 = new WeakMap;
+var effectSources = (sources) => sources.filter((file) => {
+  let is = judged2.get(file);
+  if (is === undefined)
+    judged2.set(file, is = !isTestPath(file.path) && buildsEffects(file));
+  return is;
+});
+var dotted = (node) => node?.type === "MemberExpression" ? `${dotted(child(node, "object"))}.${name(child(node, "property")) ?? ""}` : name(node) ?? "";
+function handmade(id, summary, find) {
+  const marker = `${id}:`;
+  const said = `Where Effect cannot replace it, say why above the line: \`// ${marker} <why>\``;
+  const places = new WeakMap;
+  const of = (file) => {
+    let found = places.get(file);
+    if (found === undefined)
+      places.set(file, found = find(file));
+    return found;
+  };
+  return {
+    perFile: ownFile,
+    info: { id, rules: [`enforcement/${id}`], summary: `${summary}. Effect\uB97C \uB9CC\uB4DC\uB294 \uD30C\uC77C\uB9CC \uBCF8\uB2E4` },
+    run: (sources, config) => effectSources(sources).flatMap((file) => of(file).filter(({ node }) => !marked(file, node, marker)).map(({ node, message }) => violation(id, file, node, `${message(config)}. ${said}`))),
+    marked: (sources) => effectSources(sources).reduce((total, file) => total + of(file).filter(({ node }) => marked(file, node, marker)).length, 0),
+    examined: (_config, _root, sources) => effectSources(sources).length
+  };
+}
+var LOOP = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
+var ATTEMPTS = /^(?:attempt\w*|tries|try|retry|retries)$/i;
+var forks = (node) => node !== undefined && dotted(node.type === "CallExpression" ? child(node, "callee") : node).startsWith("Effect.fork");
+var isFork = (node) => node.type === "CallExpression" && (forks(node) || dotted(child(node, "callee")).endsWith(".pipe") && children(node, "arguments").some(forks));
+var sleeps = (node, delayed) => node.type === "CallExpression" && (calleeName(node) === "Effect.sleep" || delayed && calleeName(node) === "Effect.delay");
+var waits = (part) => [...walkWithAncestors(part)].some(({ node, ancestors }) => sleeps(node, true) && !ancestors.some(isFork) && !isFork(node));
+function sleepLoops(file) {
+  if (!file.text.includes("Effect.sleep") && !file.text.includes("Effect.delay"))
+    return [];
+  const found = new Set;
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (sleeps(node, false)) {
+      const at = ancestors.findLastIndex((one) => LOOP.has(one.type) || /^For(?:Of|In)/.test(one.type));
+      const loop = ancestors[at];
+      if (loop !== undefined && LOOP.has(loop.type) && !ancestors.slice(at + 1).some(isFork)) {
+        const counted = ["init", "test", "update"].some((key) => {
+          const part = child(loop, key);
+          return part !== undefined && [...walk(part)].some((one) => one.type === "Identifier" && ATTEMPTS.test(name(one) ?? ""));
+        });
+        if (!counted)
+          found.add(loop);
+      }
+    }
+    if (node.type === "CallExpression") {
+      if (calleeName(node) === "Effect.forever" && children(node, "arguments").some(waits))
+        found.add(node);
+      const callee = child(node, "callee");
+      const chain = [
+        callee?.type === "MemberExpression" ? child(callee, "object") : undefined,
+        ...children(node, "arguments")
+      ];
+      const forever = chain.findIndex((part) => dotted(part) === "Effect.forever");
+      const repeated = forever === -1 ? undefined : chain[forever];
+      if (repeated !== undefined && chain.slice(0, forever).some((part) => part !== undefined && waits(part)))
+        found.add(repeated);
+    }
+    if (node.type === "VariableDeclarator") {
+      const own = name(child(node, "id"));
+      const init = child(node, "init");
+      if (own === undefined || init === undefined)
+        continue;
+      const inside = [...walk(init)];
+      if (inside.some((one) => sleeps(one, false)) && inside.some((one) => one.type === "CallExpression" && name(child(one, "callee")) === own))
+        found.add(node);
+    }
+  }
+  return [...found];
+}
+var sleepLoop = handmade("sleep-loop", "`Effect.sleep`\uC744 \uB450\uACE0 \uB3C4\uB294 \uBC18\uBCF5\uBB38\xB7`Effect.forever`\xB7\uC790\uAE30\uB97C \uB2E4\uC2DC \uBD80\uB974\uB294 \uD568\uC218 (config.sleepLoop)", (file) => sleepLoops(file).map((node) => ({
+  node,
+  message: () => `a loop that sleeps is a Schedule written by hand: Effect.repeat or Effect.retry with Schedule.spaced (\`until\`, \`while\`, \`times\`), Cron for a calendar; ${readModule("Schedule")}`
+})));
+function handedIn(file) {
+  const names = new Map;
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type !== "CallExpression")
+      continue;
+    const callee = child(node, "callee");
+    if (callee?.type !== "MemberExpression" || !/^(?:add|push)$/.test(name(child(callee, "property")) ?? ""))
+      continue;
+    const argument = name(children(node, "arguments")[0]);
+    if (argument === undefined)
+      continue;
+    const at = ancestors.findLastIndex((one) => children(one, "params").some((param) => name(param) === argument));
+    if (at === -1)
+      continue;
+    const object = child(callee, "object");
+    const kept = name(object?.type === "MemberExpression" ? child(object, "property") : object);
+    if (kept === undefined)
+      continue;
+    const made = ancestors[at - 1];
+    const waiter = made?.type === "NewExpression" && name(child(made, "callee")) === "Promise";
+    names.set(kept, waiter && (names.get(kept) ?? true));
+  }
+  return names;
+}
+function listenerSets(file) {
+  if (!file.text.includes("=>"))
+    return [];
+  const kept = handedIn(file);
+  if (kept.size === 0)
+    return [];
+  const aliases = new Map([...walk(file.program)].flatMap((node) => node.type === "TSTypeAliasDeclaration" ? [[name(child(node, "id")) ?? "", child(node, "typeAnnotation")]] : []));
+  const isFunctionType = (type, depth = 0) => {
+    if (type === undefined || depth > 4)
+      return false;
+    if (type.type === "TSFunctionType")
+      return true;
+    if (type.type === "TSParenthesizedType")
+      return isFunctionType(child(type, "typeAnnotation"), depth + 1);
+    return type.type === "TSTypeReference" && isFunctionType(aliases.get(name(child(type, "typeName")) ?? ""), depth + 1);
+  };
+  const argument = (node) => {
+    const given = node === undefined ? undefined : child(node, "typeArguments");
+    return given === undefined ? undefined : children(given, "params")[0];
+  };
+  const holdsFunctions = (node, id) => {
+    const init = child(node, "init") ?? child(node, "value");
+    if (init?.type === "NewExpression" && name(child(init, "callee")) === "Set")
+      return isFunctionType(argument(init));
+    if (init?.type !== "ArrayExpression" || children(init, "elements").length > 0)
+      return false;
+    const annotation = child(id ?? node, "typeAnnotation") ?? child(node, "typeAnnotation");
+    const type = annotation === undefined ? undefined : child(annotation, "typeAnnotation");
+    if (type?.type === "TSArrayType")
+      return isFunctionType(child(type, "elementType"));
+    return type?.type === "TSTypeReference" && name(child(type, "typeName")) === "Array" && isFunctionType(argument(type));
+  };
+  return [...walk(file.program)].flatMap((node) => {
+    if (node.type !== "VariableDeclarator" && node.type !== "PropertyDefinition")
+      return [];
+    const id = child(node, node.type === "VariableDeclarator" ? "id" : "key");
+    const waiters = kept.get(name(id) ?? "");
+    return waiters !== undefined && holdsFunctions(node, id) ? [{ node, waiters }] : [];
+  });
+}
+var UI_LIBRARY = /^(?:react|react-dom|react-native|@lynx-js\/react)(?:\/|$)/;
+var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
+var listenerSet = handmade("listener-set", "\uBD80\uB974\uB294 \uCABD\uC774 \uB9E1\uAE34 \uD568\uC218\uB97C `Set`\xB7\uBC30\uC5F4\uC5D0 \uBAA8\uC544 \uB450\uB294 \uC190 \uAD6C\uB3C5\uACFC \uB300\uAE30 \uBAA9\uB85D (config.listenerSet)", (file) => listenerSets(file).map(({ node, waiters }) => ({
+  node,
+  message: (config) => {
+    if (waiters)
+      return `waiters kept by hand: a Deferred is one value fibers wait for, a Latch a gate they pass once it opens; ${readModule("Deferred")}`;
+    return ofScreen(file, config) ? `listeners kept by hand: a UI store holds its state in reactivity/Atom (its registry subscribes and tells); ${readModule("reactivity/Atom")}` : `listeners kept by hand: SubscriptionRef for a state and its changes, PubSub for events; ${readModule("SubscriptionRef")}`;
+  }
+})));
+var EFFECT_BODY = /^Effect\.(?:gen|fn|fnUntraced|tryPromise|try|sync|promise|suspend)$/;
+var inEffect = (ancestors) => ancestors.some((node) => {
+  if (node.type !== "CallExpression")
+    return false;
+  const callee = child(node, "callee");
+  return EFFECT_BODY.test(dotted(callee)) || callee?.type === "CallExpression" && EFFECT_BODY.test(dotted(child(callee, "callee")));
+});
+var refusedByCompiler = (path) => /^(?:apps|packages|modules)\/[^/]+\/src\//.test(path) && !/(?:^|\/)(?:main\.ts|app-layer[^/]*\.ts)$|(?:^|\/)adapters\//.test(path);
+function boundFrom(file, from) {
+  return new Set([...walk(file.program)].flatMap((node) => {
+    if (node.type !== "ImportDeclaration" || Reflect.get(node, "importKind") === "type")
+      return [];
+    if (!from.test(String(Reflect.get(child(node, "source") ?? {}, "value"))))
+      return [];
+    return children(node, "specifiers").flatMap((one) => {
+      const local = name(child(one, "local"));
+      return local === undefined || Reflect.get(one, "importKind") === "type" ? [] : [local];
+    });
+  }));
+}
+function callsInEffect(file, from) {
+  const bound = boundFrom(file, from);
+  if (bound.size === 0)
+    return [];
+  return [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
+    if (node.type !== "CallExpression" && node.type !== "NewExpression")
+      return [];
+    const callee = child(node, "callee");
+    const of = name(callee?.type === "MemberExpression" ? child(callee, "object") : callee);
+    if (of === undefined || !bound.has(of) || !inEffect(ancestors))
+      return [];
+    const called = dotted(callee).split(".").at(-1) ?? "";
+    if (/^create(?:Hash|Hmac)$/.test(called)) {
+      const next = ancestors.at(-1);
+      if (next?.type !== "MemberExpression" || name(child(next, "property")) !== "update")
+        return [];
+    }
+    return [{ node, called }];
+  });
+}
+var moduleOf = (called, table, otherwise) => table.find(([pattern]) => pattern.test(called))?.[1] ?? otherwise;
+var JOSE_MODULES = [
+  [/JWKSet/, "jose/Jwks"],
+  [/jwt/i, "jose/Jwt"],
+  [/(?:Encrypt|Decrypt)$/i, "jose/Jwe"],
+  [/^(?:import|export|generate|calculate)/, "jose/Jwk"],
+  [/(?:Sign|verify)$|^(?:compact|flattened|general)/i, "jose/Jws"]
+];
+var CRYPTO_MODULES = [
+  [/^random|^getRandom/, "crypto/SecureRandom"],
+  [/Hmac|^timingSafeEqual$/, "crypto/Mac"],
+  [/^(?:hkdf|pbkdf2|scrypt|argon2)/, "crypto/Kdf"],
+  [/^(?:sign|verify|createSign|createVerify|generateKey)/i, "crypto/Signature"],
+  [/Cipher|Decipher/, "crypto/Cipher"]
+];
+function callRule(id, summary, from, compiler, message) {
+  return handmade(id, summary, (file) => compiler && refusedByCompiler(file.path) ? [] : callsInEffect(file, from).map(({ node, called }) => ({
+    node,
+    message: () => message(called)
+  })));
+}
+var joseCall = callRule("jose-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `jose` (config.joseCall)", /^jose(?:\/|$)/, false, (called) => `${called} of jose is called inside an Effect: effect/jose (Jwt, Jwks, Jwk, Jws, Jwe) fails with typed errors and reads the Clock; ${readModule(moduleOf(called, JOSE_MODULES, "jose/Jwt"))}`);
+var nodeFsCall = callRule("node-fs-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:fs` (config.nodeFsCall)", /^(?:node:)?fs(?:\/promises)?$/, true, (called) => `${called} of node:fs is called inside an Effect: the FileSystem service does it; ${readModule("FileSystem")}`);
+var nodeCryptoCall = callRule("node-crypto-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:crypto` (config.nodeCryptoCall)", /^(?:node:)?crypto$/, true, (called) => `${called} of node:crypto is called inside an Effect: effect/crypto does it; ${readModule(moduleOf(called, CRYPTO_MODULES, "crypto/Digest"))}`);
+var HANDMADE_CHECKS = [
+  [sleepLoop, "sleepLoop"],
+  [listenerSet, "listenerSet"],
+  [joseCall, "joseCall"],
+  [nodeFsCall, "nodeFsCall"],
+  [nodeCryptoCall, "nodeCryptoCall"]
+];
+
 // packs/effect-ts/checks/src/rules/reach.ts
-import { existsSync as existsSync18, readFileSync as readFileSync22 } from "fs";
-import { join as join20, posix as posix11 } from "path";
+import { join as join21, posix as posix12 } from "path";
 function resolverOf(root, workspace) {
   const resolve = importResolver(root);
   const targets = new Map;
   const packaged = new Map;
   return {
     target: (from, specifier, typeOnly) => {
-      const key = `${posix11.dirname(from)}\x00${typeOnly}\x00${specifier}`;
+      const key = `${posix12.dirname(from)}\x00${typeOnly}\x00${specifier}`;
       const known = targets.get(key);
       if (known !== undefined)
         return known;
@@ -14284,10 +14907,10 @@ function getOrParse(root, path, cache) {
   const cached = cache.get(path);
   if (cached !== undefined)
     return cached;
-  const full = join20(root, path);
-  if (!existsSync18(full))
+  const full = join21(root, path);
+  if (!existsSync2(full))
     return;
-  const parsed = parseSource(path, readFileSync22(full, "utf8"));
+  const parsed = parseSource(path, readFileSync2(full, "utf8"));
   cache.set(path, parsed);
   return parsed;
 }
@@ -14433,18 +15056,18 @@ var backend = (sources, config) => sources.filter((file) => inScope(file.path, c
 var EFFECT_MODULE = /^(?:effect(?:\/|$)|@effect\/)/;
 var OTHER_SQL = /^(?:postgres|pg|bun:sqlite|slonik|mysql2|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/;
 var SQL_CLIENT = /(?:^|\.)(?:SqlClient|PgClient|SqliteClient|MysqlClient|MssqlClient|ClickhouseClient|LibsqlClient|D1Client)$/;
-var dotted = (node) => {
+var dotted2 = (node) => {
   if (node === undefined)
     return "";
   if (node.type === "MemberExpression")
-    return `${dotted(child(node, "object"))}.${name(child(node, "property")) ?? ""}`;
+    return `${dotted2(child(node, "object"))}.${name(child(node, "property")) ?? ""}`;
   if (node.type === "TSQualifiedName")
-    return `${dotted(child(node, "left"))}.${name(child(node, "right")) ?? ""}`;
+    return `${dotted2(child(node, "left"))}.${name(child(node, "right")) ?? ""}`;
   return name(node) ?? "";
 };
 var typedClient = (node) => {
   const type = child(child(node, "typeAnnotation") ?? node, "typeAnnotation");
-  return type?.type === "TSTypeReference" && SQL_CLIENT.test(dotted(child(type, "typeName")));
+  return type?.type === "TSTypeReference" && SQL_CLIENT.test(dotted2(child(type, "typeName")));
 };
 function clientNames(file) {
   const names = new Set;
@@ -14452,7 +15075,7 @@ function clientNames(file) {
     let id;
     if (node.type === "VariableDeclarator") {
       const init = child(node, "init");
-      if (init?.type === "YieldExpression" && SQL_CLIENT.test(dotted(child(init, "argument"))))
+      if (init?.type === "YieldExpression" && SQL_CLIENT.test(dotted2(child(init, "argument"))))
         id = child(node, "id");
     } else if (node.type === "Identifier" && typedClient(node))
       id = node;
@@ -14481,6 +15104,7 @@ function rowTypes(file) {
   });
 }
 var sqlRowType = {
+  perFile: ownFile,
   info: {
     id: "sql-row-type",
     rules: ["SCH-2"],
@@ -14565,6 +15189,7 @@ function numericDurations(file) {
   return found;
 }
 var numericDuration = {
+  perFile: ownFile,
   info: {
     id: "numeric-duration",
     rules: ["SCHED-10"],
@@ -14573,7 +15198,7 @@ var numericDuration = {
   run: (sources, config) => backend(sources, config).flatMap((file) => numericDurations(file).map(({ node, what }) => violation("numeric-duration", file, node, `${what} is a length of time written as a number: write it as a Duration (\`Duration.seconds(30)\`), and Duration.toMillis where an API takes a number`))),
   examined: (config, _root, sources) => backend(sources, config).length
 };
-var ATTEMPTS = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
+var ATTEMPTS2 = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
 var LOOPS2 = new Set([
   "ForStatement",
   "WhileStatement",
@@ -14618,13 +15243,14 @@ function handRetries(file) {
   if (!file.text.includes("yield*"))
     return [];
   return [...walk(file.program)].filter((node) => {
-    if (!LOOPS2.has(node.type) || !counters(node).some((counter) => ATTEMPTS.test(counter)))
+    if (!LOOPS2.has(node.type) || !counters(node).some((counter) => ATTEMPTS2.test(counter)))
       return false;
     const body = child(node, "body");
     return body !== undefined && yields(body);
   });
 }
 var handRetry = {
+  perFile: ownFile,
   info: {
     id: "hand-retry",
     rules: ["SCHED-3"],
@@ -14637,234 +15263,6 @@ var HABIT_CHECKS = [
   [sqlRowType, "sqlRowType"],
   [numericDuration, "numericDuration"],
   [handRetry, "handRetry"]
-];
-
-// packs/effect-ts/checks/src/effect-source.ts
-var readModule = (module) => `read it first: effect/${module}`;
-
-// packs/effect-ts/checks/src/rules/handmade.ts
-var buildsEffects = (file) => /\bEffect\.[a-zA-Z]/.test(file.text) && specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
-var judged = new WeakMap;
-var effectSources = (sources) => sources.filter((file) => {
-  let is = judged.get(file);
-  if (is === undefined)
-    judged.set(file, is = !isTestPath(file.path) && buildsEffects(file));
-  return is;
-});
-var dotted2 = (node) => node?.type === "MemberExpression" ? `${dotted2(child(node, "object"))}.${name(child(node, "property")) ?? ""}` : name(node) ?? "";
-function handmade(id, summary, find) {
-  const marker = `${id}:`;
-  const said = `Where Effect cannot replace it, say why above the line: \`// ${marker} <why>\``;
-  const places = new WeakMap;
-  const of = (file) => {
-    let found = places.get(file);
-    if (found === undefined)
-      places.set(file, found = find(file));
-    return found;
-  };
-  return {
-    info: { id, rules: [`enforcement/${id}`], summary: `${summary}. Effect\uB97C \uB9CC\uB4DC\uB294 \uD30C\uC77C\uB9CC \uBCF8\uB2E4` },
-    run: (sources, config) => effectSources(sources).flatMap((file) => of(file).filter(({ node }) => !marked(file, node, marker)).map(({ node, message }) => violation(id, file, node, `${message(config)}. ${said}`))),
-    marked: (sources) => effectSources(sources).reduce((total, file) => total + of(file).filter(({ node }) => marked(file, node, marker)).length, 0),
-    examined: (_config, _root, sources) => effectSources(sources).length
-  };
-}
-var LOOP = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
-var ATTEMPTS2 = /^(?:attempt\w*|tries|try|retry|retries)$/i;
-var forks = (node) => node !== undefined && dotted2(node.type === "CallExpression" ? child(node, "callee") : node).startsWith("Effect.fork");
-var isFork = (node) => node.type === "CallExpression" && (forks(node) || dotted2(child(node, "callee")).endsWith(".pipe") && children(node, "arguments").some(forks));
-var sleeps = (node, delayed) => node.type === "CallExpression" && (calleeName(node) === "Effect.sleep" || delayed && calleeName(node) === "Effect.delay");
-var waits = (part) => [...walkWithAncestors(part)].some(({ node, ancestors }) => sleeps(node, true) && !ancestors.some(isFork) && !isFork(node));
-function sleepLoops(file) {
-  if (!file.text.includes("Effect.sleep") && !file.text.includes("Effect.delay"))
-    return [];
-  const found = new Set;
-  for (const { node, ancestors } of walkWithAncestors(file.program)) {
-    if (sleeps(node, false)) {
-      const at = ancestors.findLastIndex((one) => LOOP.has(one.type) || /^For(?:Of|In)/.test(one.type));
-      const loop = ancestors[at];
-      if (loop !== undefined && LOOP.has(loop.type) && !ancestors.slice(at + 1).some(isFork)) {
-        const counted = ["init", "test", "update"].some((key) => {
-          const part = child(loop, key);
-          return part !== undefined && [...walk(part)].some((one) => one.type === "Identifier" && ATTEMPTS2.test(name(one) ?? ""));
-        });
-        if (!counted)
-          found.add(loop);
-      }
-    }
-    if (node.type === "CallExpression") {
-      if (calleeName(node) === "Effect.forever" && children(node, "arguments").some(waits))
-        found.add(node);
-      const callee = child(node, "callee");
-      const chain = [
-        callee?.type === "MemberExpression" ? child(callee, "object") : undefined,
-        ...children(node, "arguments")
-      ];
-      const forever = chain.findIndex((part) => dotted2(part) === "Effect.forever");
-      const repeated = forever === -1 ? undefined : chain[forever];
-      if (repeated !== undefined && chain.slice(0, forever).some((part) => part !== undefined && waits(part)))
-        found.add(repeated);
-    }
-    if (node.type === "VariableDeclarator") {
-      const own = name(child(node, "id"));
-      const init = child(node, "init");
-      if (own === undefined || init === undefined)
-        continue;
-      const inside = [...walk(init)];
-      if (inside.some((one) => sleeps(one, false)) && inside.some((one) => one.type === "CallExpression" && name(child(one, "callee")) === own))
-        found.add(node);
-    }
-  }
-  return [...found];
-}
-var sleepLoop = handmade("sleep-loop", "`Effect.sleep`\uC744 \uB450\uACE0 \uB3C4\uB294 \uBC18\uBCF5\uBB38\xB7`Effect.forever`\xB7\uC790\uAE30\uB97C \uB2E4\uC2DC \uBD80\uB974\uB294 \uD568\uC218 (config.sleepLoop)", (file) => sleepLoops(file).map((node) => ({
-  node,
-  message: () => `a loop that sleeps is a Schedule written by hand: Effect.repeat or Effect.retry with Schedule.spaced (\`until\`, \`while\`, \`times\`), Cron for a calendar; ${readModule("Schedule")}`
-})));
-function handedIn(file) {
-  const names = new Map;
-  for (const { node, ancestors } of walkWithAncestors(file.program)) {
-    if (node.type !== "CallExpression")
-      continue;
-    const callee = child(node, "callee");
-    if (callee?.type !== "MemberExpression" || !/^(?:add|push)$/.test(name(child(callee, "property")) ?? ""))
-      continue;
-    const argument = name(children(node, "arguments")[0]);
-    if (argument === undefined)
-      continue;
-    const at = ancestors.findLastIndex((one) => children(one, "params").some((param) => name(param) === argument));
-    if (at === -1)
-      continue;
-    const object = child(callee, "object");
-    const kept = name(object?.type === "MemberExpression" ? child(object, "property") : object);
-    if (kept === undefined)
-      continue;
-    const made = ancestors[at - 1];
-    const waiter = made?.type === "NewExpression" && name(child(made, "callee")) === "Promise";
-    names.set(kept, waiter && (names.get(kept) ?? true));
-  }
-  return names;
-}
-function listenerSets(file) {
-  if (!file.text.includes("=>"))
-    return [];
-  const kept = handedIn(file);
-  if (kept.size === 0)
-    return [];
-  const aliases = new Map([...walk(file.program)].flatMap((node) => node.type === "TSTypeAliasDeclaration" ? [[name(child(node, "id")) ?? "", child(node, "typeAnnotation")]] : []));
-  const isFunctionType = (type, depth = 0) => {
-    if (type === undefined || depth > 4)
-      return false;
-    if (type.type === "TSFunctionType")
-      return true;
-    if (type.type === "TSParenthesizedType")
-      return isFunctionType(child(type, "typeAnnotation"), depth + 1);
-    return type.type === "TSTypeReference" && isFunctionType(aliases.get(name(child(type, "typeName")) ?? ""), depth + 1);
-  };
-  const argument = (node) => {
-    const given = node === undefined ? undefined : child(node, "typeArguments");
-    return given === undefined ? undefined : children(given, "params")[0];
-  };
-  const holdsFunctions = (node, id) => {
-    const init = child(node, "init") ?? child(node, "value");
-    if (init?.type === "NewExpression" && name(child(init, "callee")) === "Set")
-      return isFunctionType(argument(init));
-    if (init?.type !== "ArrayExpression" || children(init, "elements").length > 0)
-      return false;
-    const annotation = child(id ?? node, "typeAnnotation") ?? child(node, "typeAnnotation");
-    const type = annotation === undefined ? undefined : child(annotation, "typeAnnotation");
-    if (type?.type === "TSArrayType")
-      return isFunctionType(child(type, "elementType"));
-    return type?.type === "TSTypeReference" && name(child(type, "typeName")) === "Array" && isFunctionType(argument(type));
-  };
-  return [...walk(file.program)].flatMap((node) => {
-    if (node.type !== "VariableDeclarator" && node.type !== "PropertyDefinition")
-      return [];
-    const id = child(node, node.type === "VariableDeclarator" ? "id" : "key");
-    const waiters = kept.get(name(id) ?? "");
-    return waiters !== undefined && holdsFunctions(node, id) ? [{ node, waiters }] : [];
-  });
-}
-var UI_LIBRARY = /^(?:react|react-dom|react-native|@lynx-js\/react)(?:\/|$)/;
-var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
-var listenerSet = handmade("listener-set", "\uBD80\uB974\uB294 \uCABD\uC774 \uB9E1\uAE34 \uD568\uC218\uB97C `Set`\xB7\uBC30\uC5F4\uC5D0 \uBAA8\uC544 \uB450\uB294 \uC190 \uAD6C\uB3C5\uACFC \uB300\uAE30 \uBAA9\uB85D (config.listenerSet)", (file) => listenerSets(file).map(({ node, waiters }) => ({
-  node,
-  message: (config) => {
-    if (waiters)
-      return `waiters kept by hand: a Deferred is one value fibers wait for, a Latch a gate they pass once it opens; ${readModule("Deferred")}`;
-    return ofScreen(file, config) ? `listeners kept by hand: a UI store holds its state in reactivity/Atom (its registry subscribes and tells); ${readModule("reactivity/Atom")}` : `listeners kept by hand: SubscriptionRef for a state and its changes, PubSub for events; ${readModule("SubscriptionRef")}`;
-  }
-})));
-var EFFECT_BODY = /^Effect\.(?:gen|fn|fnUntraced|tryPromise|try|sync|promise|suspend)$/;
-var inEffect = (ancestors) => ancestors.some((node) => {
-  if (node.type !== "CallExpression")
-    return false;
-  const callee = child(node, "callee");
-  return EFFECT_BODY.test(dotted2(callee)) || callee?.type === "CallExpression" && EFFECT_BODY.test(dotted2(child(callee, "callee")));
-});
-var refusedByCompiler = (path) => /^(?:apps|packages|modules)\/[^/]+\/src\//.test(path) && !/(?:^|\/)(?:main\.ts|app-layer[^/]*\.ts)$|(?:^|\/)adapters\//.test(path);
-function boundFrom(file, from) {
-  return new Set([...walk(file.program)].flatMap((node) => {
-    if (node.type !== "ImportDeclaration" || Reflect.get(node, "importKind") === "type")
-      return [];
-    if (!from.test(String(Reflect.get(child(node, "source") ?? {}, "value"))))
-      return [];
-    return children(node, "specifiers").flatMap((one) => {
-      const local = name(child(one, "local"));
-      return local === undefined || Reflect.get(one, "importKind") === "type" ? [] : [local];
-    });
-  }));
-}
-function callsInEffect(file, from) {
-  const bound = boundFrom(file, from);
-  if (bound.size === 0)
-    return [];
-  return [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
-    if (node.type !== "CallExpression" && node.type !== "NewExpression")
-      return [];
-    const callee = child(node, "callee");
-    const of = name(callee?.type === "MemberExpression" ? child(callee, "object") : callee);
-    if (of === undefined || !bound.has(of) || !inEffect(ancestors))
-      return [];
-    const called = dotted2(callee).split(".").at(-1) ?? "";
-    if (/^create(?:Hash|Hmac)$/.test(called)) {
-      const next = ancestors.at(-1);
-      if (next?.type !== "MemberExpression" || name(child(next, "property")) !== "update")
-        return [];
-    }
-    return [{ node, called }];
-  });
-}
-var moduleOf = (called, table, otherwise) => table.find(([pattern]) => pattern.test(called))?.[1] ?? otherwise;
-var JOSE_MODULES = [
-  [/JWKSet/, "jose/Jwks"],
-  [/jwt/i, "jose/Jwt"],
-  [/(?:Encrypt|Decrypt)$/i, "jose/Jwe"],
-  [/^(?:import|export|generate|calculate)/, "jose/Jwk"],
-  [/(?:Sign|verify)$|^(?:compact|flattened|general)/i, "jose/Jws"]
-];
-var CRYPTO_MODULES = [
-  [/^random|^getRandom/, "crypto/SecureRandom"],
-  [/Hmac|^timingSafeEqual$/, "crypto/Mac"],
-  [/^(?:hkdf|pbkdf2|scrypt|argon2)/, "crypto/Kdf"],
-  [/^(?:sign|verify|createSign|createVerify|generateKey)/i, "crypto/Signature"],
-  [/Cipher|Decipher/, "crypto/Cipher"]
-];
-function callRule(id, summary, from, compiler, message) {
-  return handmade(id, summary, (file) => compiler && refusedByCompiler(file.path) ? [] : callsInEffect(file, from).map(({ node, called }) => ({
-    node,
-    message: () => message(called)
-  })));
-}
-var joseCall = callRule("jose-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `jose` (config.joseCall)", /^jose(?:\/|$)/, false, (called) => `${called} of jose is called inside an Effect: effect/jose (Jwt, Jwks, Jwk, Jws, Jwe) fails with typed errors and reads the Clock; ${readModule(moduleOf(called, JOSE_MODULES, "jose/Jwt"))}`);
-var nodeFsCall = callRule("node-fs-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:fs` (config.nodeFsCall)", /^(?:node:)?fs(?:\/promises)?$/, true, (called) => `${called} of node:fs is called inside an Effect: the FileSystem service does it; ${readModule("FileSystem")}`);
-var nodeCryptoCall = callRule("node-crypto-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:crypto` (config.nodeCryptoCall)", /^(?:node:)?crypto$/, true, (called) => `${called} of node:crypto is called inside an Effect: effect/crypto does it; ${readModule(moduleOf(called, CRYPTO_MODULES, "crypto/Digest"))}`);
-var HANDMADE_CHECKS = [
-  [sleepLoop, "sleepLoop"],
-  [listenerSet, "listenerSet"],
-  [joseCall, "joseCall"],
-  [nodeFsCall, "nodeFsCall"],
-  [nodeCryptoCall, "nodeCryptoCall"]
 ];
 
 // packs/effect-ts/checks/src/rules/until-named.ts
@@ -14994,8 +15392,7 @@ var requiredImports = {
 };
 
 // packs/effect-ts/checks/src/rules/scopes.ts
-import { existsSync as existsSync19 } from "fs";
-import { join as join21 } from "path";
+import { join as join22 } from "path";
 var ID2 = "scope-reads-nothing";
 var CODE = /\.[cm]?[jt]sx?$/;
 var KEY = "packs.effect-ts.config";
@@ -15066,7 +15463,7 @@ function areas(sources, config, root) {
 function fileLists(config, root) {
   const onDisk = (glob) => [...new Bun.Glob(glob).scanSync({ cwd: root })].length > 0;
   const tsconfigs = config.tsconfigs.filter((pattern) => /[*?[{]/.test(pattern));
-  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync19(join21(root, pattern)));
+  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join22(root, pattern)));
   const tests = config.testNames;
   const workflows = config.ciWorkflow?.workflows ?? [];
   const someWorkflow = workflows.join(" ") !== DEFAULT_WORKFLOWS && scanFiles(root, workflows, []).length > 0;
@@ -15212,16 +15609,24 @@ var KEY_RULES = keyRules({
 var KEY_LIST = "names that hold a secret, such as password, token, secret and cookie";
 
 // packs/effect-ts/checks/src/rules/structure.ts
-var taggedErrors = (file) => [...walk(file.program)].flatMap((node) => {
-  if (node.type !== "ClassDeclaration" && node.type !== "ClassExpression")
-    return [];
-  const outer = child(node, "superClass");
-  if (outer?.type !== "CallExpression" || calleeName(child(outer, "callee")) !== "Schema.TaggedError")
-    return [];
-  const first = children(outer, "arguments")[0];
-  const tag = first?.type === "Literal" ? Reflect.get(first, "value") : undefined;
-  return [{ className: name(child(node, "id")), tag: typeof tag === "string" ? tag : undefined, node }];
-});
+var tagged = new WeakMap;
+var taggedErrors = (file) => {
+  let found = tagged.get(file);
+  if (found !== undefined)
+    return found;
+  found = [...walk(file.program)].flatMap((node) => {
+    if (node.type !== "ClassDeclaration" && node.type !== "ClassExpression")
+      return [];
+    const outer = child(node, "superClass");
+    if (outer?.type !== "CallExpression" || calleeName(child(outer, "callee")) !== "Schema.TaggedError")
+      return [];
+    const first = children(outer, "arguments")[0];
+    const tag = first?.type === "Literal" ? Reflect.get(first, "value") : undefined;
+    return [{ className: name(child(node, "id")), tag: typeof tag === "string" ? tag : undefined, node }];
+  });
+  tagged.set(file, found);
+  return found;
+};
 var taggedErrorTags = {
   info: { id: "tagged-error-tags", rules: ["ERR-2", "ENF-12"], summary: "\uD074\uB798\uC2A4 \uC774\uB984\uACFC \uB2E4\uB974\uAC70\uB098 \uC911\uBCF5\uB41C TaggedError \uD0DC\uADF8" },
   run: (sources) => {
@@ -15242,6 +15647,7 @@ var insideTheProgram = (file, config) => !inScope(file.path, config.scopes.entry
 var programFiles = (sources, config) => sources.filter((file) => insideTheProgram(file, config));
 var RUN = /^run(Promise|Fork|Sync|Callback)(Exit|With)?$|^runMain$/;
 var runOnlyAtEntry = {
+  perFile: ownFile,
   info: { id: "effect-run-only-at-entry", rules: ["RUN-1", "LAY-7"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C Effect\uB97C \uC2E4\uD589\uD558\uB294 run*\xB7ManagedRuntime.make" },
   run: (sources, config) => programFiles(sources, config).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type === "MemberExpression") {
@@ -15256,6 +15662,7 @@ var runOnlyAtEntry = {
   examined: (config, _root, sources) => programFiles(sources, config).length
 };
 var envOnlyAtEntry = {
+  perFile: ownFile,
   info: { id: "env-only-at-entry", rules: ["CFG-1"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C process.env\xB7Bun.env \uC9C1\uC811 \uC77D\uAE30" },
   run: (sources, config) => programFiles(sources, config).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type !== "MemberExpression" || name(child(node, "property")) !== "env")
@@ -15270,6 +15677,7 @@ var sized = (sources, config) => sources.flatMap((file) => {
   return limit === undefined ? [] : [{ path: file.path, lines: countPosixLines(file.text), limit }];
 });
 var maxFileLines = {
+  perFile: ownFile,
   info: {
     id: "max-file-lines",
     rowIsSize: true,
@@ -15288,6 +15696,7 @@ var maxFileLines = {
   examined: (config, _root, sources) => sized(sources, config).length
 };
 var longFile = {
+  perFile: ownFile,
   info: {
     id: "long-file",
     rowIsSize: true,
@@ -15408,6 +15817,7 @@ var promiseCatchMessage = (reference, call) => {
   return `${reference} turns a failure into a value: catchTag(s) for the expected failures, or a \`// ${POLICY} <why>\` comment above it`;
 };
 var noSilentSwallow = {
+  perFile: ownFile,
   info: { id: "no-silent-swallow", rules: ["ERR-9", "ERR-17"], summary: "\uC815\uCC45 \uC8FC\uC11D \uC5C6\uC774 \uC2E4\uD328\uB97C \uAC12\uC73C\uB85C \uBC14\uAFB8\uB294 catch\xB7option\xB7ignore \uBC0F \uBB34\uC74C try/catch" },
   run: (sources) => sources.flatMap((file) => {
     const nodes = [...walk(file.program)];
@@ -15844,6 +16254,7 @@ function dropsOf(file, strict) {
 }
 var serverFiles = (sources, config) => sources.filter((file) => !inScope(file.path, config.scopes.browser));
 var silentDrop = {
+  perFile: ownFile,
   info: {
     id: "silent-drop",
     rules: ["ERR-9", "OBS-8"],
@@ -15936,6 +16347,7 @@ function leaksIn(file, config) {
   return [...found.values()];
 }
 var sensitiveLog = {
+  perFile: ownFile,
   info: {
     id: "sensitive-log",
     rules: ["OBS-7"],
@@ -15949,8 +16361,7 @@ var sensitiveLog = {
 };
 
 // packs/effect-ts/checks/src/rules/repo.ts
-import { existsSync as existsSync20, readFileSync as readFileSync23 } from "fs";
-import { join as join22 } from "path";
+import { join as join23 } from "path";
 var LOCKFILE = "bun.lock";
 var BUN_VERSION = /^bun@\d+\.\d+\.\d+(?:[-+].+)?$/;
 function ignoredAt(text, name) {
@@ -15966,7 +16377,7 @@ function ignoredAt(text, name) {
   }
   return at;
 }
-var examined2 = (root) => existsSync20(join22(root, "package.json")) ? 1 : 0;
+var examined2 = (root) => existsSync2(join23(root, "package.json")) ? 1 : 0;
 var lockfileRule = {
   info: {
     id: "lockfile",
@@ -15977,8 +16388,8 @@ var lockfileRule = {
   run: (_sources, _config, root) => {
     if (examined2(root) === 0)
       return [];
-    const gitignore = join22(root, ".gitignore");
-    const line = existsSync20(gitignore) ? ignoredAt(readFileSync23(gitignore, "utf8"), LOCKFILE) : 0;
+    const gitignore = join23(root, ".gitignore");
+    const line = existsSync2(gitignore) ? ignoredAt(readFileSync2(gitignore, "utf8"), LOCKFILE) : 0;
     if (line > 0)
       return [
         {
@@ -15988,7 +16399,7 @@ var lockfileRule = {
           message: `.gitignore ignores ${LOCKFILE}: remove the line and commit the lockfile`
         }
       ];
-    if (existsSync20(join22(root, LOCKFILE)))
+    if (existsSync2(join23(root, LOCKFILE)))
       return [];
     return [
       {
@@ -16029,8 +16440,7 @@ var toolchainPinnedRule = {
 };
 
 // packs/effect-ts/checks/src/rules/std.ts
-import { existsSync as existsSync21 } from "fs";
-import { join as join23 } from "path";
+import { join as join24 } from "path";
 var COMMANDS = ["bun run check", "vp lint", "pack-effect-ts check"];
 var TEST_FILES = ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/test/**/*.ts", "**/tests/**/*.ts"];
 var ciWorkflowRule = {
@@ -16041,7 +16451,7 @@ var ciWorkflowRule = {
 var renovatePresetRule = {
   info: stdCheckInfo("renovate-preset", ["ENF-14"]),
   run: (_sources, config, root) => config.renovatePreset === undefined ? [] : renovatePreset(root, config.renovatePreset),
-  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync21(join23(root, file))) === true ? 1 : 0
+  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join24(root, file))) === true ? 1 : 0
 };
 var testNamesRule = {
   info: stdCheckInfo("test-names", ["TST-13"]),
@@ -16072,8 +16482,7 @@ var STACK_POLICY_CHECKS = [
 ];
 
 // packs/effect-ts/checks/src/rules/tsconfig-base.ts
-import { existsSync as existsSync22 } from "fs";
-import { join as join24 } from "path";
+import { join as join25 } from "path";
 // packs/effect-ts/checks/tsconfig.compiler.json
 var tsconfig_compiler_default = {
   compilerOptions: {
@@ -16100,7 +16509,7 @@ var MODULE_PAIRS = [
   [module, moduleResolution],
   ["NodeNext", "NodeNext"]
 ];
-var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync22(join24(root, file)));
+var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join25(root, file)));
 var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
 var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
 var SHIPPED = new Set(["noEmit", "target"]);
@@ -16128,12 +16537,12 @@ function difference(chain) {
 }
 function heldMessage(root, path) {
   try {
-    return difference(readLinks(join24(root, path), { strictExtends: true }));
+    return difference(readLinks(join25(root, path), { strictExtends: true }));
   } catch (error) {
     return `not readable as JSONC with its extends: ${String(error)}`;
   }
 }
-function judged2(root, commands) {
+function judged3(root, commands) {
   const own = rootConfig(root);
   return new Set([...own === undefined ? [] : [own], ...commands.keys()]);
 }
@@ -16145,12 +16554,12 @@ var tsconfigBase = {
   },
   run: (_sources, config, root) => {
     const commands = commandedProjects(config, root);
-    return [...judged2(root, commands)].flatMap((path) => {
+    return [...judged3(root, commands)].flatMap((path) => {
       const message = heldMessage(root, path);
       return message === undefined ? [] : [typeCheckedBy({ check: "tsconfig-base", path, line: 0, message }, commands)];
     });
   },
-  examined: (config, root) => judged2(root, commandedProjects(config, root)).size
+  examined: (config, root) => judged3(root, commandedProjects(config, root)).size
 };
 var probe = (id, kind, compilerOptions, expectedMessage) => ({
   id,
@@ -16352,7 +16761,14 @@ var letsDefectThrough = (round, declared) => {
   return handles;
 };
 var MESSAGE = "a defect ends this loop: forked, it stops unseen while the rest goes on, so put Effect.catchDefect, with its failure-policy comment, inside the round; where the process is meant to end and start again, say so above this line with `// loop-defect: <why>`";
+var ended = new WeakMap;
 function loopsIn(file) {
+  let found = ended.get(file);
+  if (found === undefined)
+    ended.set(file, found = findLoops(file));
+  return found;
+}
+function findLoops(file) {
   if (isTestPath(file.path) || !MAY_LOOP.test(file.text))
     return [];
   const declared = declarationsOf(file.program);
@@ -16379,6 +16795,7 @@ function loopsIn(file) {
   return found;
 }
 var loopDefect = {
+  perFile: ownFile,
   info: {
     id: "loop-defect",
     rules: ["SCHED-9"],
@@ -16440,6 +16857,7 @@ var againIn = (file, node) => {
   return { what: "`Layer.mergeAll`", again: repeated2(file, children(node, "arguments")) };
 };
 var repeatedElement = {
+  perFile: ownFile,
   info: {
     id: "repeated-element",
     rules: ["ARC-24"],
@@ -16458,12 +16876,10 @@ var repeatedElement = {
 };
 
 // packs/effect-ts/checks/src/rules/test-globals.ts
-import { readFileSync as readFileSync25 } from "fs";
-import { join as join26 } from "path";
+import { join as join27 } from "path";
 
 // packs/effect-ts/checks/src/rules/test-source.ts
-import { readdirSync as readdirSync7, readFileSync as readFileSync24 } from "fs";
-import { join as join25 } from "path";
+import { join as join26 } from "path";
 var TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 var SKIPPED2 = {
   ".git": true,
@@ -16504,8 +16920,8 @@ function readThere(path, read, none) {
   }
 }
 function testFiles(root, exclude, under = "") {
-  const dir = join25(root, under);
-  return readThere(under, () => readdirSync7(dir, { withFileTypes: true }), []).flatMap((entry) => {
+  const dir = join26(root, under);
+  return readThere(under, () => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     const path = under === "" ? entry.name : `${under}/${entry.name}`;
     if (entry.isDirectory())
       return SKIPPED2[entry.name] === true || isCargoOutput(dir, entry.name) || inScope(path, exclude) || inScope(`${path}/`, exclude) ? [] : testFiles(root, exclude, path);
@@ -16875,7 +17291,7 @@ var testReadsSourceRule = {
     severity: "warning"
   },
   run: (_sources, config, root) => testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-    const text = readThere(path, () => readFileSync24(join25(root, path), "utf8"), "");
+    const text = readThere(path, () => readFileSync2(join26(root, path), "utf8"), "");
     const file = MAY_READ.test(text) ? parseTest(path, text) : undefined;
     if (file === undefined)
       return [];
@@ -17097,7 +17513,7 @@ var helper = (root, base, read) => {
   for (const path of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
     if (!/\.tsx?$/.test(path))
       continue;
-    const text = readThere(path, () => readFileSync25(join26(root, path), "utf8"), undefined);
+    const text = readThere(path, () => readFileSync2(join27(root, path), "utf8"), undefined);
     if (text === undefined)
       continue;
     found = parseTest(path, text);
@@ -17198,7 +17614,7 @@ var leftIn = (root, file, globals, unparsed, helpers) => {
   return [...found].map(([path, line]) => ({ line, path }));
 };
 var isolates = (root) => {
-  const text = readThere("package.json", () => readFileSync25(join26(root, "package.json"), "utf8"), "{}");
+  const text = readThere("package.json", () => readFileSync2(join27(root, "package.json"), "utf8"), "{}");
   let script;
   try {
     const manifest = Bun.JSONC.parse(text);
@@ -17229,7 +17645,7 @@ var testGlobalLeft = {
       message
     });
     const found = testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-      const text = readThere(path, () => readFileSync25(join26(root, path), "utf8"), "");
+      const text = readThere(path, () => readFileSync2(join27(root, path), "utf8"), "");
       const file = MAY_WRITE.test(text) ? parseTest(path, text) : undefined;
       if (file === undefined)
         return [];
@@ -17374,9 +17790,9 @@ function castMessage(file, node) {
     return;
   return "type assertion nothing checks: decode the value with Schema or narrow it with a guard; where it only widens, write `x satisfies T as T`, which the compiler checks";
 }
-var judged3 = new WeakMap;
-function judge2(file) {
-  const known = judged3.get(file);
+var judged4 = new WeakMap;
+function judge3(file) {
+  const known = judged4.get(file);
   if (known !== undefined)
     return known;
   const casts = [...walk(file.program)].flatMap((node) => {
@@ -17400,7 +17816,7 @@ function judge2(file) {
     marked: casts.length - refused.length,
     violations: refused.map(({ node, message, line }) => violation(ID3, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
   };
-  judged3.set(file, result);
+  judged4.set(file, result);
   return result;
 }
 var noUncheckedCasts = {
@@ -17409,22 +17825,21 @@ var noUncheckedCasts = {
     rules: ["STY-8"],
     summary: "\uC774\uC720\uB97C \uC801\uC9C0 \uC54A\uC740 \uD0C0\uC785 \uB2E8\uC5B8(`as T`\xB7`<T>x`\xB7`as any`\xB7`as unknown`\xB7`!`)"
   },
-  run: (sources) => sources.flatMap((file) => judge2(file).violations),
-  marked: (sources) => sources.reduce((sum, file) => sum + judge2(file).marked, 0),
+  run: (sources) => sources.flatMap((file) => judge3(file).violations),
+  marked: (sources) => sources.reduce((sum, file) => sum + judge3(file).marked, 0),
   examined: everySource
 };
 
 // packs/effect-ts/checks/src/rules/union-split.ts
-import { existsSync as existsSync23, readFileSync as readFileSync26 } from "fs";
-import { join as join28, posix as posix12 } from "path";
+import { join as join29, posix as posix13 } from "path";
 
 // packs/effect-ts/checks/src/rules/union-types.ts
 import { createRequire as createRequire4 } from "module";
-import { join as join27, resolve as resolve5 } from "path";
+import { join as join28, resolve as resolve5 } from "path";
 async function load(root) {
   const typescript = installed(resolve5(root), "typescript");
   if (typescript !== undefined) {
-    const require2 = createRequire4(join27(resolve5(root), "package.json"));
+    const require2 = createRequire4(join28(resolve5(root), "package.json"));
     for (const specifier of ["typescript/async", "typescript/unstable/async"]) {
       let resolved;
       try {
@@ -17684,7 +18099,7 @@ var listed2 = (files) => files.length <= 3 ? files.join(", ") : `${files.slice(0
 async function answers(typescript, api, root, probes, about) {
   const files = [...new Set(probes.map((probe) => probe.file))];
   about(listed2(files));
-  const openFiles = files.map((file) => join27(root, file));
+  const openFiles = files.map((file) => join28(root, file));
   const snapshot = await (api.createSnapshot ?? api.updateSnapshot)?.call(api, { openFiles });
   if (snapshot === undefined)
     throw new Unavailable("TYPES_UNAVAILABLE", `${root}: this TypeScript has no snapshot API the pack knows`);
@@ -17695,7 +18110,7 @@ async function answers(typescript, api, root, probes, about) {
   const byProject = new Map;
   for (const [index, probe] of probes.entries()) {
     about(probe.file);
-    const file = join27(root, probe.file);
+    const file = join28(root, probe.file);
     const project = await snapshot.getDefaultProjectForFile(file);
     const source = await project?.program.getSourceFile(file);
     const node = source === undefined ? undefined : nodeAt(source.text, source, probe.start, probe.end);
@@ -18923,14 +19338,14 @@ var ID4 = "unguarded-union-split";
 var GUIDE = "effect-dev-guide reference/style.md STY-14";
 var DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies"];
 function usesEffect2(root, path, cache) {
-  const dir = posix12.dirname(path);
+  const dir = posix13.dirname(path);
   const known = cache.get(dir);
   if (known !== undefined)
     return known;
-  const manifest = join28(root, dir, "package.json");
+  const manifest = join29(root, dir, "package.json");
   let uses = false;
-  if (existsSync23(manifest)) {
-    const parsed = Bun.JSONC.parse(readFileSync26(manifest, "utf8"));
+  if (existsSync2(manifest)) {
+    const parsed = Bun.JSONC.parse(readFileSync2(manifest, "utf8"));
     uses = DEPENDENCY_FIELDS.some((field) => {
       const deps = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, field) : undefined;
       return typeof deps === "object" && deps !== null && "effect" in deps;
@@ -18940,15 +19355,16 @@ function usesEffect2(root, path, cache) {
   cache.set(dir, uses);
   return uses;
 }
-var judged4 = (sources, root, cache) => sources.filter((file) => !isTestPath(file.path) && !inScope(file.path, DEFAULT_GENERATED_EXEMPT) && usesEffect2(root, file.path, cache));
+var judged5 = (sources, root, cache) => sources.filter((file) => !isTestPath(file.path) && !inScope(file.path, DEFAULT_GENERATED_EXEMPT) && usesEffect2(root, file.path, cache));
 async function findingsOf(sources, root) {
   const cache = new Map;
-  const candidates = judged4(sources, root, cache).flatMap((file) => splitsOf(file).filter(isCandidate).map((split) => ({ path: file.path, split })));
+  const candidates = judged5(sources, root, cache).flatMap(candidatesIn);
   if (candidates.length === 0)
     return { findings: [], unresolved: [] };
-  const { values: domains, unresolved } = await domainsOf(root, candidates.map(({ path, split }) => ({ file: path, ...split.probe, named: split.literals })));
-  const findings = candidates.flatMap(({ path, split }, index) => {
-    const values = domains[index];
+  const answers = await answersTo(root, candidates);
+  const findings = candidates.flatMap((candidate) => {
+    const { path, split } = candidate;
+    const values = answers.get(candidate)?.values;
     if (values === undefined)
       return [];
     const named = split.literals.every((literal) => values.includes(literal));
@@ -18960,7 +19376,33 @@ async function findingsOf(sources, root) {
       }
     ];
   });
-  return { findings, unresolved: unresolved.flatMap((index) => candidates[index] ?? []) };
+  return {
+    findings,
+    unresolved: candidates.filter((candidate) => answers.get(candidate)?.unresolved === true)
+  };
+}
+var candidatesOf = new WeakMap;
+function candidatesIn(file) {
+  let known = candidatesOf.get(file);
+  if (known === undefined)
+    candidatesOf.set(file, known = splitsOf(file).filter(isCandidate).map((split) => ({ path: file.path, split })));
+  return known;
+}
+var kept;
+async function answersTo(root, candidates) {
+  if (!treeHeld())
+    kept = undefined;
+  if (kept?.epoch !== treeTypeEpoch())
+    kept = { epoch: treeTypeEpoch(), answers: new WeakMap };
+  const { answers } = kept;
+  const asked = candidates.filter((candidate) => !answers.has(candidate));
+  if (asked.length === 0)
+    return answers;
+  const { values, unresolved } = await domainsOf(root, asked.map(({ path, split }) => ({ file: path, ...split.probe, named: split.literals })));
+  const open = new Set(unresolved);
+  for (const [index, candidate] of asked.entries())
+    answers.set(candidate, { values: values[index], unresolved: open.has(index) });
+  return answers;
 }
 var writeInstead = (split) => {
   const object = baseOf(split.subject) ?? split.subject;
@@ -18997,11 +19439,11 @@ var unguardedUnionSplit = {
       check: ID4,
       path: finding.path,
       line: finding.split.line,
-      key: posix12.dirname(finding.path),
+      key: posix13.dirname(finding.path),
       message: message(finding)
     }));
   },
-  examined: (_config, root, sources) => judged4(sources, root, new Map).length
+  examined: (_config, root, sources) => judged5(sources, root, new Map).length
 };
 
 // packs/effect-ts/checks/src/pack.ts
@@ -19085,6 +19527,31 @@ var probeScopes = (portImplementations) => ({
   ...Object.fromEntries(UNTIL_NAMED.map(({ key }) => [key, undefined]))
 });
 var PROBE_ZOD_MANIFEST = JSON.stringify({ name: "probe-zod", private: true, dependencies: { zod: "^4.0.0" } });
+var blockedBy = (blocker, what) => blocker === undefined ? undefined : `${what}; blocked by ${blocker.text}`;
+var importSeed = (specifier, scope, compiler) => ({
+  folder: (file, path, config, root) => {
+    const fits = (candidate) => !inScope(candidate, config.scopes.browser) && !(compiler && refusedByCompiler(candidate)) && admitsImport(config.layers, candidate, specifier);
+    if (fits(path))
+      return;
+    const folders = config.roots.filter((one) => statSync(join30(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix14.dirname(source));
+    return [...new Set(folders)].sort().find((folder) => inScope(posix14.join(folder, file), scope(config)) && fits(posix14.join(folder, file)));
+  },
+  excuse: (path) => compiler && refusedByCompiler(path) ? "no folder of the scope is one the check judges: the compiler refuses the import in a src folder outside adapters, and the check leaves such a file to the type check" : undefined
+});
+var SEED_NEEDS = {
+  workspaces: {
+    excuse: (_path, _blockers, _config, root) => isWorkspace(manifests(root)) ? undefined : "the root package.json declares no `workspaces`, so the check reads nothing"
+  },
+  "entry-path": {
+    excuse: (path, blockers, config) => inScope(path, config.scopes.entry) ? undefined : blockedBy(blockers.find((one) => one.check.endsWith("-only-at-entry")), "config.scopes.entry does not cover the file")
+  },
+  "same-unit": {
+    excuse: (path, blockers, config) => inOneUnit(config.layers, path, posix14.join(posix14.dirname(path), "main.ts")) ? undefined : blockedBy(blockers.find((one) => one.check === "layer-imports"), "the layers do not put the file and main.ts beside it in one unit")
+  },
+  "jose-import": importSeed("jose", (config) => config.scopes.backend, false),
+  "node-fs-import": importSeed("node:fs/promises", (config) => config.scopes.portImplementations, true),
+  "node-crypto-import": importSeed("node:crypto", (config) => config.scopes.portImplementations, true)
+};
 var TYPE_DEBT_LAST_DAY = "2027-01-31";
 var EFFECT_NEGATIVE_CONTROLS = [
   {
@@ -19295,7 +19762,7 @@ export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId }
 ];
 function loadFiles(root, config) {
   if (config.roots !== DEFAULT_ROOTS) {
-    const missing = config.roots.filter((one) => !existsSync24(join29(root, one)));
+    const missing = config.roots.filter((one) => !existsSync2(join30(root, one)));
     if (missing.length > 0) {
       throw new Unavailable("CONFIG_INVALID", `packs.effect-ts.config.roots: ${missing.map((one) => `\`${one}\``).join(", ")} is not there under ${root}: name the folders and files that hold the sources, or remove the entry`);
     }
@@ -19323,7 +19790,7 @@ async function runChecks(ids, files, root, config, context) {
     if (isStackPolicyCheck(id))
       continue;
     const rule = ruleOf(id);
-    violations.push(...await rule.run(filesOf(rule, files), config, root));
+    violations.push(...await runRule(rule, filesOf(rule, files), config, root));
   }
   const stackIds = ids.filter(isStackPolicyCheck);
   if (stackIds.length === 0)
@@ -19352,7 +19819,7 @@ function filesRead(files, root, config, measured) {
 }
 var definition = {
   packageJson: package_default,
-  packageRoot: join29(import.meta.dir, ".."),
+  packageRoot: join30(import.meta.dir, ".."),
   skill: "effect-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
@@ -19361,6 +19828,9 @@ var definition = {
   optInChecks: ["sensitive-log"],
   negativeControls: EFFECT_NEGATIVE_CONTROLS,
   offChecks,
+  seedsHoldTree: true,
+  seedsTogether: ["unguarded-union-split"],
+  seedNeeds: SEED_NEEDS,
   warningChecks: (config) => UNTIL_NAMED.filter(({ key }) => config[key] === undefined).map(({ rule }) => rule.info.id),
   runCheck: async (checkId, root, config, context) => {
     const files = loadFiles(root, config);
@@ -19385,6 +19855,11 @@ var definition = {
     const analysed = files.layerSources.length;
     if (config.minFiles !== undefined && analysed < config.minFiles) {
       throw new Unavailable("TOO_FEW_FILES", `pack-effect-ts examined ${analysed} file(s), below configured minFiles ${config.minFiles}: check roots, exclude, and layerInclude`);
+    }
+    const { only } = context;
+    if (only !== undefined) {
+      const alone = await runChecks([only], files, root, config, context);
+      return { ...alone, violations: alone.violations.filter((one) => one.check === only), analysed, slack: lineSlack(config) };
     }
     const result = await runChecks(CHECKS.map((check) => check.id).filter((id) => id !== requiredImports.info.id), files, root, config, context);
     const required = judgeRequiredImports(files.sources, config, root);

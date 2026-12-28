@@ -15,7 +15,8 @@
       "scope": "entry",
       "file": "app-layer-seeded.ts",
       "content": "import { Effect } from \"effect\";\nexport const value = Effect.runPromise(Effect.succeed(1));\n",
-      "expect": "pass"
+      "expect": "pass",
+      "needs": "entry-path"
     }
   ]
 }

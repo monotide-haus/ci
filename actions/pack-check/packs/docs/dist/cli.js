@@ -9083,6 +9083,8 @@ function isoToday(override) {
 }
 
 // tools/kit/src/baseline.ts
+var MAX_BASELINE_DAYS = 90;
+var latestExpiry = (today) => new Date(Date.parse(`${today}T00:00:00Z`) + MAX_BASELINE_DAYS * 86400000).toISOString().slice(0, 10);
 var count = int().min(1);
 var edition = string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional();
 var BaselineEntrySchema = union([
@@ -9212,6 +9214,9 @@ function validateAdoptMeta(meta, today) {
     throw new Unavailable("USAGE", `--expires ${meta.expires} is already expired (today is ${today} UTC)`);
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
+  const latest = latestExpiry(today);
+  if (meta.expires > latest)
+    throw new Unavailable("USAGE", `--expires ${meta.expires} is more than ${MAX_BASELINE_DAYS} days ahead: give ${latest} or an earlier day (today is ${today} UTC)`);
 }
 function term(meta, check) {
   const { ruling, expires, issue } = meta;
@@ -9280,8 +9285,105 @@ function readopt(violations, baseline, check, meta, today = isoToday()) {
   return { ...baseline, [check]: Object.fromEntries(filled) };
 }
 // tools/kit/src/declaration.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
-import { join } from "path";
+import { join as join2 } from "path";
+
+// tools/kit/src/tree.ts
+import {
+  existsSync as diskExists,
+  lstatSync as diskLstat,
+  readdirSync as diskReaddir,
+  readFileSync as diskRead,
+  realpathSync as diskRealpath,
+  statSync as diskStat
+} from "fs";
+import { join, relative, sep } from "path";
+
+class Answers {
+  known = new Map;
+  ask(path, read) {
+    if (held === undefined || !within(path, held.root))
+      return read();
+    let answer = this.known.get(path);
+    if (answer === undefined) {
+      try {
+        answer = { value: read() };
+      } catch (error) {
+        answer = { error };
+      }
+      this.known.set(path, answer);
+    }
+    if ("error" in answer)
+      throw answer.error;
+    return answer.value;
+  }
+  forget(stale) {
+    for (const path of this.known.keys())
+      if (stale(path))
+        this.known.delete(path);
+  }
+  clear() {
+    this.known.clear();
+  }
+}
+var texts = new Answers;
+var names = new Answers;
+var entries = new Answers;
+var stats = new Answers;
+var links = new Answers;
+var there = new Answers;
+var real = new Answers;
+var ALL = [texts, names, entries, stats, links, there, real];
+var scans = new Map;
+var clearedOnChange = [];
+var clearedOnRelease = [];
+var held;
+var typeEpoch = 0;
+var within = (path, dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
+function holdTree(root) {
+  held = { root };
+  return () => {
+    held = undefined;
+    for (const answers of ALL)
+      answers.clear();
+    scans.clear();
+    for (const memo of [...clearedOnChange, ...clearedOnRelease])
+      memo.clear();
+  };
+}
+function scanStale({ cwd, pattern }, changed) {
+  const literal = /^\.{0,2}\//.test(pattern);
+  const glob = new Bun.Glob(pattern);
+  return changed.some((path) => within(cwd, path) || within(path, cwd) && (literal || glob.match(relative(cwd, path).split(sep).join("/"))));
+}
+function treeChanged(changed, retypes) {
+  if (retypes)
+    typeEpoch++;
+  for (const memo of clearedOnChange)
+    memo.clear();
+  const stale = (path) => changed.some((one) => within(path, one) || within(one, path));
+  for (const answers of ALL)
+    answers.forget(stale);
+  for (const [key, scan] of scans)
+    if (scanStale(scan, changed))
+      scans.delete(key);
+}
+function memo2(cleared) {
+  const known = new Map;
+  cleared.push(known);
+  return (key, make) => {
+    if (held === undefined)
+      return make();
+    let answer = known.get(key);
+    if (answer === undefined)
+      known.set(key, answer = { value: make() });
+    return answer.value;
+  };
+}
+var whileHeld = () => memo2(clearedOnRelease);
+var readFileSync2 = (path, encoding) => texts.ask(path, () => diskRead(path, encoding));
+var existsSync2 = (path) => there.ask(path, () => diskExists(path));
+
+// tools/kit/src/declaration.ts
 var DECLARATION_FILE = ".agent-packs.yaml";
 var DECLARATION_SCHEMA = "agent-packs/1";
 var LongEntrySchema = strictObject({
@@ -9294,7 +9396,7 @@ var DeclarationSchema = object({
   packs: record(string2(), union([string2(), LongEntrySchema]))
 });
 function readPackEntry(root, pack) {
-  const path = join(root, DECLARATION_FILE);
+  const path = join2(root, DECLARATION_FILE);
   if (!existsSync2(path))
     throw new Unavailable("DECLARATION_REQUIRED", `${path} does not exist: declare the pack there first`);
   return parsePackEntry(readFileSync2(path, "utf8"), path, pack);
@@ -9332,7 +9434,7 @@ function compareCodePoints(a, b) {
 // tools/kit/src/negative-control.ts
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
-import { basename, dirname, join as join2 } from "path";
+import { basename, dirname, join as join3 } from "path";
 var CATCH_ALL_EXCLUDES = {
   "*": true,
   "**": true,
@@ -9530,10 +9632,10 @@ async function runNegativeControls(packName, definition, config, context, resolv
       }
       effectiveConfig = patched;
     }
-    const probeRoot = mkdtempSync(join2(tmpdir(), "pack-kit-probe-"));
+    const probeRoot = mkdtempSync(join3(tmpdir(), "pack-kit-probe-"));
     try {
       for (const [rel, content] of Object.entries(probe.files)) {
-        const full = join2(probeRoot, rel);
+        const full = join3(probeRoot, rel);
         mkdirSync(dirname(full), { recursive: true });
         writeFileSync2(full, content, "utf8");
       }
@@ -9671,11 +9773,12 @@ function formatRead(read) {
 }
 // tools/kit/src/program.ts
 import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
-import { isAbsolute, join as join6, normalize, resolve } from "path";
+import { isAbsolute, join as join7, normalize, posix as posix3, resolve } from "path";
+import { format } from "util";
 
 // tools/kit/src/exemptions.ts
 import { readFileSync as readFileSync4, statSync } from "fs";
-import { join as join3, posix } from "path";
+import { join as join4, posix } from "path";
 
 // tools/kit/src/git.ts
 import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
@@ -9826,18 +9929,23 @@ function judgeExemptions(input) {
   const violations = [];
   const notices = [];
   let lines;
-  const say = ({ check, key }, message) => {
-    lines ??= readFileSync4(join3(root, file), "utf8").split(`
+  const about = ({ check, key }, message) => {
+    lines ??= readFileSync4(join4(root, file), "utf8").split(`
 `);
     const from = lines.findIndex((line) => line.includes(`${JSON.stringify(check)}:`));
     const at = from < 0 ? -1 : lines.findIndex((line, index) => index > from && line.includes(`${JSON.stringify(key)}:`));
-    violations.push({
+    return {
       check: EXEMPTION_CHECK,
       path: file,
       line: at + 1,
       message: `${check} "${key}" ${message}`
-    });
+    };
   };
+  const say = (row, message) => {
+    violations.push(about(row, message));
+  };
+  const latest = latestExpiry(input.today);
+  const farther = ({ entry }) => entry.ruling === undefined && entry.expires > latest ? `expires ${entry.expires}, more than ${MAX_BASELINE_DAYS} days ahead (the latest date is ${latest})` : undefined;
   const ruled = rows.filter((row) => row.entry.ruling !== undefined);
   const totals = new Map;
   if (ruled.length > 0) {
@@ -9884,6 +9992,11 @@ function judgeExemptions(input) {
       line: 0,
       message: `${unread}: a new or prolonged exemption is not seen here; in a workflow this stops the run (${depth})`
     });
+    for (const row of rows) {
+      const far = farther(row);
+      if (far !== undefined)
+        notices.push(about(row, far));
+    }
     return { violations, notices };
   }
   for (const { id, terms, held } of totals.values()) {
@@ -9913,7 +10026,7 @@ function judgeExemptions(input) {
     const moved = renamed.some(([, to]) => names.has(to));
     for (const [from, row] of Object.entries(base.rows[check] ?? {})) {
       const id = `${check} ${from}`;
-      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join3(root, from)))
+      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join4(root, from)))
         continue;
       if (namesAfter(from, renamed).some((name) => names.has(name)) || moved && members.includes(from)) {
         continued.add(id);
@@ -9936,8 +10049,13 @@ function judgeExemptions(input) {
       continue;
     }
     const why = was === undefined ? `is new (count ${entry.count})` : grown ? `counts ${entry.count}, ${was.count} on the base` : was.expires !== undefined && entry.expires > was.expires ? `expires ${entry.expires}, ${was.expires} on the base` : undefined;
+    const far = farther(row);
     if (why !== undefined)
-      say(row, `${why}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+      say(row, `${why}${was === undefined && far !== undefined ? ` and ${far}` : ""}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+    else if (far !== undefined && was?.counted === true)
+      say(row, `${far}, and names no day on the base: write a day within the limit`);
+    else if (far !== undefined)
+      notices.push(about(row, far));
   }
   return { violations, notices };
 }
@@ -9946,8 +10064,8 @@ function judgeExemptions(input) {
 var exemptionRulings = () => [];
 
 // tools/kit/src/rules.ts
-import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync5 } from "fs";
-import { join as join4, relative, sep } from "path";
+import { existsSync as existsSync4, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
+import { join as join5, relative as relative2, sep as sep2 } from "path";
 var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
 function cells(line) {
   const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -9974,16 +10092,16 @@ function titleOf(cell) {
   return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
 }
 function ruleFiles(skillDir) {
-  const reference = join4(skillDir, "reference");
-  const nested = existsSync4(reference) ? readdirSync(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join4(reference, entry)) : [];
-  return [join4(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
+  const reference = join5(skillDir, "reference");
+  const nested = existsSync4(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join5(reference, entry)) : [];
+  return [join5(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
 }
 function parseRuleTables(skillDir) {
   const rules = [];
   const problems = [];
   const seen = new Map;
   for (const full of ruleFiles(skillDir)) {
-    const file = relative(skillDir, full).split(sep).join("/");
+    const file = relative2(skillDir, full).split(sep2).join("/");
     const lines = readFileSync5(full, "utf8").split(`
 `);
     let fenced = false;
@@ -10029,8 +10147,8 @@ function parseRuleTables(skillDir) {
 }
 
 // tools/kit/src/seed.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join5, posix as posix2 } from "path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { join as join6, posix as posix2 } from "path";
 var SEED_CONFIG_SCHEMA = strictObject({
   command: array(string2()).min(1).optional(),
   dirs: record(string2(), string2()).optional()
@@ -10041,7 +10159,8 @@ var SeedSchema = strictObject({
   content: string2(),
   expect: _enum(["fail", "warn", "pass"]),
   catalogOnly: boolean2().optional(),
-  replaces: boolean2().optional()
+  replaces: boolean2().optional(),
+  needs: string2().optional()
 }).superRefine((seed, ctx) => {
   if (seed.replaces === true && seed.catalogOnly !== true) {
     ctx.addIssue({
@@ -10059,72 +10178,186 @@ var SeedFileSchema = strictObject({
 function readSeedFiles(dir) {
   if (!existsSync5(dir))
     return [];
-  return readdirSync2(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
-    const parsed = Bun.YAML.parse(readFileSync6(join5(dir, name), "utf8"));
+  return readdirSync3(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
+    const parsed = Bun.YAML.parse(readFileSync6(join6(dir, name), "utf8"));
     const result = SeedFileSchema.safeParse(parsed);
     if (!result.success) {
       const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("SEED_INVALID", `${join5(dir, name)}: ${why}`);
+      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: ${why}`);
     }
     if (`${result.data.check}.yaml` !== name)
-      throw new Unavailable("SEED_INVALID", `${join5(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
+      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
     return result.data;
   });
 }
 var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
-function runSeed(run, check, seed, rules = []) {
+function seedPath(run, seed) {
   const dir = run.dirs[seed.scope];
   if (dir === undefined)
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
-  const relative = posix2.join(dir, seed.file);
-  const full = join5(run.root, relative);
   if (posix2.isAbsolute(dir) || posix2.normalize(dir).startsWith(".."))
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
+  return posix2.join(dir, seed.file);
+}
+function holdSignals() {
+  let signalled;
+  const hold = (signal) => {
+    signalled = signal;
+  };
+  const held = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of held)
+    process.on(signal, hold);
+  return {
+    received: () => signalled,
+    release: () => {
+      for (const signal of held)
+        process.off(signal, hold);
+    }
+  };
+}
+function assertUnplanted(run, seeds) {
+  const paths = new Set(seeds.flatMap((seed) => seed.replaces === true ? [] : [seedPath(run, seed)]));
+  const left = [...paths].filter((path) => existsSync5(join6(run.root, path)));
+  if (left.length > 0)
+    throw new Unavailable("SEED_EXISTS", `already there: ${left.join(", ")}. If a stopped seed run left them, delete them and run again`);
+}
+function plant(run, seed) {
+  const path = seedPath(run, seed);
+  const full = join6(run.root, path);
   let created;
-  for (let current = posix2.normalize(dir);current !== "." && current !== ""; current = posix2.dirname(current))
-    if (!existsSync5(join5(run.root, current)))
+  for (let current = posix2.dirname(path);current !== "." && current !== ""; current = posix2.dirname(current))
+    if (!existsSync5(join6(run.root, current)))
       created = current;
   const original = existsSync5(full) ? readFileSync6(full) : undefined;
   if (seed.replaces === true && original === undefined)
-    throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
-  if (seed.replaces !== true && original !== undefined)
-    throw new Unavailable("SEED_EXISTS", `${relative} already exists: remove the leftover seed first`);
-  const hold = () => {};
-  process.on("SIGINT", hold);
-  process.on("SIGTERM", hold);
-  try {
-    if (created !== undefined)
-      mkdirSync2(join5(run.root, dir), { recursive: true });
-    writeFileSync3(full, seed.content);
-    const [program, ...args] = run.command;
-    if (program === undefined)
-      throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
-    const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
-    if (result.signalCode === "SIGINT" || result.signalCode === "SIGTERM" || result.exitCode === 130 || result.exitCode === 143)
-      throw new Unavailable("INTERRUPTED", `${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}; ${relative} is ${original === undefined ? "removed" : "restored"}`);
-    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
-    const qualified = `${run.pack}/${check} [`;
-    const named = output.split(`
-`).some((line) => {
-      const at = line.indexOf(qualified);
-      if (at === -1 || !line.includes(relative))
-        return false;
-      const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
-      return rules.every((rule) => cited.includes(rule));
-    });
-    const exitCode = result.exitCode ?? -1;
-    const caught = seedCaught(seed.expect, exitCode, named);
-    return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
-  } finally {
+    throw new Unavailable("SEED_TARGET_MISSING", `${path} does not exist: a replacing seed stands in for an existing file`);
+  assertUnplanted(run, [seed]);
+  const remove = () => {
     if (original === undefined)
       rmSync2(full, { force: true });
     else
       writeFileSync3(full, original);
     if (created !== undefined)
-      rmSync2(join5(run.root, created), { recursive: true, force: true });
-    process.off("SIGINT", hold);
-    process.off("SIGTERM", hold);
+      rmSync2(join6(run.root, created), { recursive: true, force: true });
+  };
+  try {
+    if (created !== undefined)
+      mkdirSync2(join6(run.root, posix2.dirname(path)), { recursive: true });
+    writeFileSync3(full, seed.content);
+  } catch (error) {
+    remove();
+    throw error;
   }
+  return { path, changed: [full, ...created === undefined ? [] : [join6(run.root, created)]], remove };
+}
+function naming(run, check, rules, path, output) {
+  const qualified = `${run.pack}/${check} [`;
+  return output.split(`
+`).filter((line) => {
+    const at = line.indexOf(qualified);
+    if (at === -1 || !line.includes(path))
+      return false;
+    const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
+    return rules.every((rule) => cited.includes(rule));
+  });
+}
+function judge(run, check, seed, rules, path, { exitCode, output }) {
+  const named = naming(run, check, rules, path, output);
+  const warned = seed.expect === "warn" && exitCode === 1 && named.length > 0 && named.every((line) => line.startsWith("warning: "));
+  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught: warned || seedCaught(seed.expect, exitCode, named.length > 0), exitCode };
+  return outcome.caught ? outcome : { ...outcome, blockers: blockersOn(run.pack, path, output) };
+}
+function blockersOn(pack, path, output) {
+  return output.split(`
+`).flatMap((line) => {
+    const found = /^([^/ ]+)\/([^ ]+) \[[^\]]*\] /.exec(line);
+    if (found === null || found[1] !== pack)
+      return [];
+    const at = line.slice(found[0].length);
+    if (!at.startsWith(`${path}:`) && !at.startsWith(`${path} `))
+      return [];
+    const guide = line.lastIndexOf(" (");
+    return [{ check: found[2] ?? "", text: line.endsWith(")") && guide !== -1 ? line.slice(0, guide) : line }];
+  });
+}
+var stopped = (by, planted, seed) => new Unavailable("INTERRUPTED", `${by}; ${planted.path} is ${seed.replaces === true ? "restored" : "removed"}`);
+var retypes = (seed, path) => seed.replaces === true || /(^|\/)tsconfig[^/]*\.json$/.test(path) || /\bdeclare\s+(global|module)\b/.test(seed.content);
+function runSeed(run, check, seed, rules = []) {
+  const [program, ...args] = run.command;
+  if (program === undefined)
+    throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
+  const signals = holdSignals();
+  try {
+    const planted = plant(run, seed);
+    try {
+      const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
+      if (["SIGINT", "SIGTERM", "SIGHUP"].includes(String(result.signalCode)) || [130, 143, 129].includes(result.exitCode ?? 0))
+        throw stopped(`${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}`, planted, seed);
+      return judge(run, check, seed, rules, planted.path, { exitCode: result.exitCode ?? -1, output: `${result.stdout.toString()}${result.stderr.toString()}` });
+    } finally {
+      planted.remove();
+    }
+  } finally {
+    signals.release();
+  }
+}
+async function overPlanted(run, seeds, use) {
+  const signals = holdSignals();
+  const planted = [];
+  let retyped = false;
+  const changed = () => treeChanged(planted.flatMap((one) => one.changed), retyped);
+  try {
+    for (const seed of seeds) {
+      const one = plant(run, seed);
+      planted.push(one);
+      retyped ||= retypes(seed, one.path);
+    }
+    changed();
+    return await use(async (ask) => {
+      const said = await ask();
+      await Bun.sleep(1);
+      const signal = signals.received();
+      if (signal !== undefined)
+        throw new Unavailable("INTERRUPTED", `seed was stopped by ${signal}; what it planted is taken away`);
+      return said;
+    });
+  } finally {
+    for (const one of planted.toReversed())
+      one.remove();
+    changed();
+    signals.release();
+  }
+}
+function runSeedHeld(run, check, seed, rules, ask) {
+  return overPlanted(run, [seed], async (told) => {
+    const path = seedPath(run, seed);
+    const judged = async (only) => judge(run, check, seed, rules, path, await told(() => ask(only)));
+    const alone = await judged(check);
+    return alone.caught ? alone : await judged(undefined);
+  });
+}
+async function runSeedsHeld(run, check, seeds, rules, ask) {
+  const together = new Map;
+  for (const seed of seeds) {
+    const path = seedPath(run, seed);
+    if (!together.has(path) && !retypes(seed, path))
+      together.set(path, seed);
+  }
+  if (together.size < 2)
+    return new Map;
+  return overPlanted(run, [...together.values()], async (told) => {
+    const said = await told(() => ask(check));
+    const caught = new Map;
+    if (said.exitCode !== 0 && said.exitCode !== 1)
+      return caught;
+    for (const [path, seed] of together) {
+      const exitCode = naming(run, check, rules, path, said.output).some((line) => !line.startsWith("warning: ")) ? 1 : 0;
+      const outcome = judge(run, check, seed, rules, path, { exitCode, output: said.output });
+      if (outcome.caught)
+        caught.set(seed, outcome);
+    }
+    return caught;
+  });
 }
 
 // tools/kit/src/program.ts
@@ -10154,14 +10387,14 @@ function packName(packageName) {
   return packageName.slice(PACKAGE_PREFIX.length);
 }
 function skillDir(packageRoot, skill) {
-  const candidates = [join6(packageRoot, "skill", skill), join6(packageRoot, "..", "skills", skill)];
-  const found = candidates.find((dir) => existsSync6(join6(dir, "SKILL.md")));
+  const candidates = [join7(packageRoot, "skill", skill), join7(packageRoot, "..", "skills", skill)];
+  const found = candidates.find((dir) => existsSync6(join7(dir, "SKILL.md")));
   if (found === undefined)
     throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
   return found;
 }
 var USAGE = `usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK EXEMPTION] [--readopt-baseline CHECK EXEMPTION] [--migrate-baseline EXEMPTION] [--catalog] [--path PATH]
-EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date).
+EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date). The date lies at most ${MAX_BASELINE_DAYS} days ahead (UTC); check warns of a row farther ahead, and fails one the change adds.
 check refuses (${EXEMPTION_CHECK}): a row without a ruling that is new, counts more or expires later than on the base of the change, so a row adopted with --expires fails until its finding is fixed; a ruled row whose ruling is not listed for this repository, pack and check or is past its until day, or whose ruling's total is passed: the listed one, and the base's once it holds rows of the ruling. In Actions a base that cannot be read stops the run (fetch-depth: 2).`;
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -10340,9 +10573,11 @@ var sizeOf = (entries = {}) => {
   const rows = Object.values(entries);
   return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
 };
-async function check2(pack, options, { today, env, rulings }) {
+var probed = whileHeld();
+async function check2(pack, options, { today, env, rulings, only: asked }) {
   const { config, decisions } = pack.config(options.root);
   const ids = new Set(pack.definition.checks.map((c) => c.id));
+  const only = asked !== undefined && ids.has(asked) ? asked : undefined;
   const sized = new Set(pack.definition.checks.filter((c) => c.rowIsSize === true).map((c) => c.id));
   const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
   const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
@@ -10385,7 +10620,7 @@ async function check2(pack, options, { today, env, rulings }) {
   }
   let preloadedBaseline;
   if (config.baseline !== undefined && options.migrateBaseline === undefined) {
-    const baselinePath = join6(options.root, config.baseline);
+    const baselinePath = join7(options.root, config.baseline);
     preloadedBaseline = readBaseline(baselinePath);
     assertBaselinableEntries(baselinePath, preloadedBaseline);
   }
@@ -10396,7 +10631,7 @@ async function check2(pack, options, { today, env, rulings }) {
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
-    const probeRun = await runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules);
+    const probeRun = await probed(JSON.stringify([pack.name, config, today]), () => runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules));
     probes = probeRun.summary;
     if (probeRun.violations.length > 0) {
       return emitCheckOutput(pack, options, config, {
@@ -10412,7 +10647,7 @@ async function check2(pack, options, { today, env, rulings }) {
       });
     }
   }
-  const result = await pack.definition.run(options.root, config, runContext);
+  const result = await pack.definition.run(options.root, config, only === undefined ? runContext : { ...runContext, only });
   if (result.analysed === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
   const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
@@ -10423,7 +10658,7 @@ async function check2(pack, options, { today, env, rulings }) {
   let known = 0;
   let notices = [];
   if (config.baseline !== undefined) {
-    const path = join6(options.root, config.baseline);
+    const path = join7(options.root, config.baseline);
     let baseline;
     if (options.migrateBaseline !== undefined) {
       const meta = { ...options.migrateBaseline, covers: covers(options.migrateBaseline.ruling) };
@@ -10451,7 +10686,7 @@ async function check2(pack, options, { today, env, rulings }) {
         writeBaseline(path, baseline);
       }
     }
-    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
+    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error" && (only === undefined || id === only)));
     ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
     const exemptions = judgeExemptions({
       root: options.root,
@@ -10484,39 +10719,118 @@ async function check2(pack, options, { today, env, rulings }) {
     read: result.read
   });
 }
-function seed(pack, options) {
+async function checkHere(definition, root, runtime) {
+  const printed = [];
+  const { log, warn, error } = console;
+  const keep = (...parts) => {
+    printed.push(format(...parts));
+  };
+  console.log = keep;
+  console.warn = keep;
+  console.error = keep;
+  try {
+    const exitCode = await runPack(definition, ["check", "--root", root], runtime);
+    return { exitCode, output: printed.join(`
+`) };
+  } finally {
+    console.log = log;
+    console.warn = warn;
+    console.error = error;
+  }
+}
+async function seed(pack, options, runtime) {
   const { config } = pack.config(options.root);
-  const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
-  const files = readSeedFiles(join6(pack.definition.packageRoot, "seeded"));
+  const declared = config.seed?.command ?? ["{pack}", "check"];
+  const run = { root: options.root, pack: pack.name, command: expandCommand(declared), dirs: config.seed?.dirs ?? {} };
+  const files = readSeedFiles(join7(pack.definition.packageRoot, "seeded"));
   if (files.length === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
-  const outcomes = [];
+  const planned = [];
   let catalogOnly = 0;
-  let off = 0;
   const offChecks = pack.definition.offChecks?.(config) ?? [];
   for (const file of files)
     for (const one of file.seeds) {
-      if (!options.catalog && one.catalogOnly === true)
+      if (!options.catalog && one.catalogOnly === true) {
         catalogOnly++;
-      else if (offChecks.includes(file.check))
-        off++;
-      else {
-        const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
-        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, expected, file.rules));
+        continue;
       }
+      const need = one.needs === undefined ? undefined : pack.definition.seedNeeds?.[one.needs];
+      if (one.needs !== undefined && need === undefined)
+        throw new Unavailable("SEED_INVALID", `seeded/${file.check}.yaml: pack-${pack.name} knows no needs \`${one.needs}\``);
+      const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
+      planned.push({ check: file.check, seed: expected, rules: file.rules, off: offChecks.includes(file.check), need });
     }
+  const nothing = () => new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only, of checks that are off or not applicable): nothing proves this repo's wiring`);
+  if (!planned.some((one) => !one.off && one.seed.expect !== "pass"))
+    throw nothing();
+  assertUnplanted(run, planned.flatMap((one) => one.off ? [] : [one.seed]));
+  const outcomes = [];
+  const skipped = [];
+  const judgeAll = async (runOne) => {
+    for (const one of planned) {
+      const { scope, file, expect, needs } = one.seed;
+      const dir = run.dirs[scope];
+      if (one.off) {
+        const path = dir === undefined ? file : posix3.join(dir, file);
+        skipped.push({ check: one.check, scope, path, expect, reason: "the config turns the check off", need: undefined });
+        continue;
+      }
+      const folder = one.need?.folder?.(file, seedPath(run, one.seed), config, options.root);
+      const outcome = await runOne(folder === undefined ? run : { ...run, dirs: { ...run.dirs, [scope]: folder } }, one);
+      const { blockers, ...judged } = outcome;
+      const why = judged.caught ? undefined : one.need?.excuse(judged.path, blockers ?? [], config, options.root);
+      if (why === undefined)
+        outcomes.push(judged);
+      else
+        skipped.push({ check: one.check, scope, path: judged.path, expect, reason: `not applicable here: ${why}`, need: needs });
+    }
+  };
+  if (pack.definition.seedsHoldTree === true && declared.join(" ") === "{pack} check") {
+    const from = process.cwd();
+    process.chdir(options.root);
+    const release = holdTree(options.root);
+    try {
+      const ask = (only) => checkHere(pack.definition, options.root, { ...runtime, only });
+      const waiting = new Set(pack.definition.seedsTogether);
+      const caught = new Map;
+      await judgeAll(async (seedRun, one) => {
+        if (waiting.delete(one.check)) {
+          const batch = planned.flatMap((other) => other.check === one.check && !other.off && other.need === undefined ? [other.seed] : []);
+          for (const [seed, outcome] of await runSeedsHeld(run, one.check, batch, one.rules ?? [], ask))
+            caught.set(seed, outcome);
+        }
+        return caught.get(one.seed) ?? runSeedHeld(seedRun, one.check, one.seed, one.rules ?? [], ask);
+      });
+    } finally {
+      release();
+      process.chdir(from);
+    }
+  } else
+    await judgeAll((seedRun, one) => runSeed(seedRun, one.check, one.seed, one.rules));
   if (!outcomes.some((outcome) => outcome.expect !== "pass"))
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
+    throw nothing();
   const missed = outcomes.filter((outcome) => !outcome.caught);
+  const proven = new Set(outcomes.filter((outcome) => outcome.expect !== "pass").map((outcome) => outcome.check));
+  const unproven = files.map((file) => file.check).filter((check) => !proven.has(check));
   if (options.json) {
-    const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
+    const data = { seeds: outcomes, skipped: skipped.map(({ need: _need, ...one }) => one), unproven };
+    const body = missed.length === 0 ? { data } : { data, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
     console.log(envelope(pack.meta("seed"), missed.length === 0, body));
   } else {
     for (const o of outcomes)
       console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    for (const o of skipped)
+      console.log(`skip ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (${o.reason})`);
+    const off = skipped.filter((one) => one.need === undefined).length;
+    const byNeed = new Map;
+    for (const { need } of skipped)
+      if (need !== undefined)
+        byNeed.set(need, (byNeed.get(need) ?? 0) + 1);
     const skippedNote = [
       catalogOnly === 0 ? "" : `${catalogOnly} catalog-only seed(s) not run here`,
-      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`
+      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`,
+      byNeed.size === 0 ? "" : `${skipped.length - off} seed(s) not applicable here (${[...byNeed].map(([need, count]) => `${need} ${count}`).join(", ")})`,
+      unproven.length === 0 ? "" : `no failing seed ran for ${unproven.join(", ")}`
     ].filter((note) => note !== "").map((note) => `; ${note}`).join("");
     console.error(missed.length === 0 ? `pack-${pack.name} seed: every one of ${outcomes.length} seed(s) behaved as expected${skippedNote}` : `pack-${pack.name} seed: ${missed.length} of ${outcomes.length} seed(s) missed${skippedNote}`);
   }
@@ -10526,7 +10840,7 @@ function guide(pack, options) {
   const relativePath = normalize(options.path);
   if (isAbsolute(relativePath) || relativePath.startsWith(".."))
     throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
-  const file = join6(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
+  const file = join7(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
   if (!existsSync6(file))
     throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
   process.stdout.write(readFileSync7(file));
@@ -10541,9 +10855,9 @@ async function runPack(definition, argv, runtime) {
     if (!isValidIsoDate(today))
       throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
     if (options.command === "check")
-      return await check2(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings() });
+      return await check2(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings(), only: runtime.only });
     if (options.command === "seed")
-      return seed(pack, options);
+      return await seed(pack, options, runtime);
     return guide(pack, options);
   } catch (error) {
     const code = error instanceof Unavailable ? error.code : "INTERNAL";
@@ -11111,15 +11425,15 @@ var KIT_CONFIG_PROPERTIES = {
 
 // packs/docs/checks/src/commands/render.ts
 import { existsSync as existsSync13, readFileSync as readFileSync13, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
-import { join as join15, resolve as resolve4 } from "path";
+import { join as join16, resolve as resolve4 } from "path";
 
 // packs/docs/checks/src/checks/generated.ts
 import { existsSync as existsSync12, readFileSync as readFileSync12 } from "fs";
-import { join as join13 } from "path";
+import { join as join14 } from "path";
 
 // packs/docs/checks/src/data.ts
-import { existsSync as existsSync10, readFileSync as readFileSync11, statSync as statSync3 } from "fs";
-import { join as join11, posix as posix4 } from "path";
+import { existsSync as existsSync10, readFileSync as readFileSync11, statSync as statSync4 } from "fs";
+import { join as join12, posix as posix5 } from "path";
 
 // packs/docs/checks/src/render/words.ts
 var LANGUAGES = ["ko", "en"];
@@ -11158,7 +11472,7 @@ var WORDS = {
 
 // packs/docs/checks/package.json
 var name = "pack-docs";
-var version2 = "13.0.2";
+var version2 = "14.1.0";
 
 // packs/docs/checks/src/config.ts
 var PACK = "docs";
@@ -11192,8 +11506,8 @@ function loadConfig(root) {
 }
 
 // packs/docs/checks/src/files.ts
-import { readdirSync as readdirSync3 } from "fs";
-import { join as join7 } from "path";
+import { readdirSync as readdirSync4 } from "fs";
+import { join as join8 } from "path";
 var GLOB_CHARS = /[*?[\]{}]/;
 function excludes(entry, path) {
   const trimmed = entry.replace(/\/+$/, "");
@@ -11205,7 +11519,7 @@ function walkFiles(root, include, exclude) {
   const globs = include.map((glob) => new Bun.Glob(glob));
   const out = [];
   const walk = (relative) => {
-    for (const entry of readdirSync3(join7(root, relative), { withFileTypes: true })) {
+    for (const entry of readdirSync4(join8(root, relative), { withFileTypes: true })) {
       const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
       if (exclude.some((ex) => excludes(ex, path)))
         continue;
@@ -11385,7 +11699,7 @@ var type = _enum(["string", "number", "integer", "boolean", "null", "array", "ob
 var count2 = int().nonnegative();
 var branches = array(unknown()).min(1);
 var named = record(string2(), unknown());
-var names = array(string2());
+var names2 = array(string2());
 var bound = union([number2(), boolean2()]);
 var KEYWORDS = object({
   $id: string2(),
@@ -11399,8 +11713,8 @@ var KEYWORDS = object({
   properties: named,
   patternProperties: named,
   dependentSchemas: named,
-  dependentRequired: record(string2(), names),
-  required: names,
+  dependentRequired: record(string2(), names2),
+  required: names2,
   minProperties: count2,
   maxProperties: count2,
   minItems: count2,
@@ -11664,7 +11978,7 @@ function openSchema(schema, others = []) {
     }
   };
 }
-function judge(schema, value) {
+function judge2(schema, value) {
   try {
     return schema.safeParse(value).error?.issues ?? [];
   } catch (error) {
@@ -11766,20 +12080,20 @@ function objectRules(pointer, words, part, same, optional, rules) {
 
 // packs/docs/checks/src/pinned.ts
 import { existsSync as existsSync8, readFileSync as readFileSync9 } from "fs";
-import { join as join9 } from "path";
+import { join as join10 } from "path";
 
 // packs/docs/checks/src/copies.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync7, readdirSync as readdirSync4 } from "fs";
-import { join as join8 } from "path";
+import { existsSync as existsSync7, readdirSync as readdirSync5 } from "fs";
+import { join as join9 } from "path";
 var SCHEMAS_DIR = "docs/schemas";
 var PINS_FILE = `${SCHEMAS_DIR}/pins.json`;
 var PINS_NAME = "pins.json";
 var COPY_NAME = /^(?!pins\.json$)[a-z][a-z0-9.-]*\.(json|yaml)$/;
 var GEN_COPY = /\.gen\.(?:json|yaml)$/;
 var copiesIn = (root) => {
-  const dir = join8(root, SCHEMAS_DIR);
-  return existsSync7(dir) ? readdirSync4(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /\.(?:json|ya?ml)$/.test(entry.name) && entry.name !== PINS_NAME).map((entry) => entry.name).sort() : [];
+  const dir = join9(root, SCHEMAS_DIR);
+  return existsSync7(dir) ? readdirSync5(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /\.(?:json|ya?ml)$/.test(entry.name) && entry.name !== PINS_NAME).map((entry) => entry.name).sort() : [];
 };
 var sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -11894,7 +12208,7 @@ function readJsonFile(full) {
 
 // packs/docs/checks/src/pinned.ts
 function readPinned(root) {
-  const recordFile = join9(root, PINS_FILE);
+  const recordFile = join10(root, PINS_FILE);
   if (!existsSync8(recordFile))
     return [];
   let pins;
@@ -11911,7 +12225,7 @@ function readPinned(root) {
     const name = isRecord2(pin) ? pin["file"] : undefined;
     if (typeof name !== "string" || !COPY_NAME.test(name))
       continue;
-    const file = join9(root, SCHEMAS_DIR, name);
+    const file = join10(root, SCHEMAS_DIR, name);
     if (!existsSync8(file))
       continue;
     let schema;
@@ -12005,10 +12319,10 @@ function compileSchema(schema, pinned = []) {
   const zodSchema = canonical !== undefined ? canonical.schema : document.compile();
   return {
     root: schema,
-    validate: (value) => formatZodIssues(judge(zodSchema, value), value),
+    validate: (value) => formatZodIssues(judge2(zodSchema, value), value),
     at: (pointer) => {
       const sub = document.compileAt(pointer.replaceAll("%", "%25"));
-      return sub === undefined ? undefined : (value) => judge(sub, value).length === 0;
+      return sub === undefined ? undefined : (value) => judge2(sub, value).length === 0;
     }
   };
 }
@@ -12072,8 +12386,8 @@ function registerPinned(all) {
 }
 
 // packs/docs/checks/src/schemas.ts
-import { existsSync as existsSync9, readdirSync as readdirSync5, readFileSync as readFileSync10, statSync as statSync2 } from "fs";
-import { isAbsolute as isAbsolute2, join as join10, posix as posix3, relative as relative2, resolve as resolve2 } from "path";
+import { existsSync as existsSync9, readdirSync as readdirSync6, readFileSync as readFileSync10, statSync as statSync3 } from "fs";
+import { isAbsolute as isAbsolute2, join as join11, posix as posix4, relative as relative3, resolve as resolve2 } from "path";
 var extraDirs = [];
 function setSchemaDirs(dirs) {
   extraDirs = dirs.map((dir) => resolve2(dir));
@@ -12094,13 +12408,13 @@ function takeSchemasFlag(argv) {
   }
   return { argv: rest, dirs };
 }
-var isDirectory = (path) => existsSync9(path) && statSync2(path).isDirectory();
+var isDirectory = (path) => existsSync9(path) && statSync3(path).isDirectory();
 var Identified = looseObject({ $id: string2() });
 function idsIn(dir) {
   if (!isDirectory(dir))
     return [];
-  return readdirSync5(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => entry.name).sort().flatMap((name) => {
-    const file = join10(dir, name);
+  return readdirSync6(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => entry.name).sort().flatMap((name) => {
+    const file = join11(dir, name);
     try {
       const read = Identified.safeParse(JSON.parse(readFileSync10(file, "utf8")));
       return read.success ? [[read.data.$id, file]] : [];
@@ -12116,13 +12430,13 @@ function buildIndex(root, guide) {
     if (!isDirectory(dir))
       throw new Unavailable("SCHEMAS_DIR_NOT_FOUND", `--schemas ${dir}\uAC00 \uD3F4\uB354\uAC00 \uC544\uB2C8\uB2E4`);
   const byId = new Map;
-  for (const dir of [join10(guide, "schemas"), join10(root, SCHEMAS_DIR), ...extraDirs])
+  for (const dir of [join11(guide, "schemas"), join11(root, SCHEMAS_DIR), ...extraDirs])
     for (const [id, file] of idsIn(dir))
       byId.set(id, file);
   return { byId };
 }
 function displayPath(root, full) {
-  const inside = relative2(root, full).split("\\").join("/");
+  const inside = relative3(root, full).split("\\").join("/");
   return inside === "" || inside.startsWith("../") || isAbsolute2(inside) ? full : inside;
 }
 function resolveSchemaRef(root, index, ref, baseDir, label) {
@@ -12137,17 +12451,17 @@ function resolveSchemaRef(root, index, ref, baseDir, label) {
   }
   if (ref.startsWith("/"))
     return bad(`${label}\uB294 \uC2A4\uD0A4\uB9C8 \uC0AC\uBCF8\uC758 \uC0C1\uB300 \uACBD\uB85C\uB098 \uC2A4\uD0A4\uB9C8\uC758 \`$id\`\uC5EC\uC57C \uD55C\uB2E4 (${ref})`);
-  const path = posix3.normalize(posix3.join(baseDir, ref));
+  const path = posix4.normalize(posix4.join(baseDir, ref));
   if (path === ".." || path.startsWith("../"))
     return bad(`${label}\uAC00 \uC800\uC7A5\uC18C \uBC16\uC744 \uAC00\uB9AC\uD0A8\uB2E4 (${ref})`);
-  const full = join10(root, path);
-  if (!existsSync9(full) || !statSync2(full).isFile())
+  const full = join11(root, path);
+  if (!existsSync9(full) || !statSync3(full).isFile())
     return bad(`${label}\uAC00 \uAC00\uB9AC\uD0A4\uB294 ${path}\uAC00 \uC5C6\uB2E4`);
   return { ok: true, path, full };
 }
 
 // packs/docs/checks/src/data.ts
-var isFile = (path) => existsSync10(path) && statSync3(path).isFile();
+var isFile = (path) => existsSync10(path) && statSync4(path).isFile();
 var SIDECAR = /\.meta\.json$/;
 var CLI_CONTRACT = /\.cli\.json$/;
 var ATIP_CONTRACT = /^atip\/\d+(?:\.\d+)*$/;
@@ -12163,9 +12477,9 @@ function parseJson(text) {
   }
 }
 function readDataFile(root, path) {
-  const text = readFileSync11(join11(root, path), "utf8");
+  const text = readFileSync11(join12(root, path), "utf8");
   const { json, parseError } = parseJson(text);
-  return { path, stem: posix4.basename(path).replace(/\.json$/, ""), dir: posix4.dirname(path), text, json, parseError, sidecar: SIDECAR.test(path), contract: isAtipContract(path, json) };
+  return { path, stem: posix5.basename(path).replace(/\.json$/, ""), dir: posix5.dirname(path), text, json, parseError, sidecar: SIDECAR.test(path), contract: isAtipContract(path, json) };
 }
 var dataExclude = (config) => [...STRUCTURAL_DATA_EXCLUDE, ...config.exclude];
 var proseExclude = (config) => [...STRUCTURAL_PROSE_EXCLUDE, ...config.exclude];
@@ -12175,7 +12489,7 @@ function openWorkspace(root, config, guide) {
   const data = new Map(files.filter((path) => !path.endsWith(".jsonl")).map((path) => [path, readDataFile(root, path)]));
   const rows = files.filter((path) => path.endsWith(".jsonl")).map((path) => {
     const sidecarPath = sidecarOf(path);
-    if (!isFile(join11(root, sidecarPath)))
+    if (!isFile(join12(root, sidecarPath)))
       return { path, sidecarPath, sidecar: undefined };
     const sidecar = data.get(sidecarPath) ?? readDataFile(root, sidecarPath);
     data.set(sidecarPath, sidecar);
@@ -12202,7 +12516,7 @@ function schemaRef(workspace, file) {
 
 // packs/docs/checks/src/render-file.ts
 import { existsSync as existsSync11 } from "fs";
-import { basename as basename2, dirname as dirname2, join as join12 } from "path";
+import { basename as basename2, dirname as dirname2, join as join13 } from "path";
 
 // packs/docs/checks/src/schemas/ids.ts
 var META_SCHEMA_ID = "urn:pack-docs:meta";
@@ -12344,7 +12658,7 @@ var PIN_UNREGISTRABLE = "\uC0AC\uBCF8\uC744 \uC190\uC73C\uB85C \uACE0\uCE58\uC9C
 var PIN_OLD_SPEC = "\uBCF5\uC0AC\uD574 \uC628 \uBA85\uC138\uBA74 \uC0C8 \uC6D0\uBCF8\uC744 \uB2E4\uC2DC \uBCF5\uC0AC\uD558\uACE0, \uC9C1\uC811 \uC4F4 \uBA85\uC138\uBA74 \uADF8 \uD0A4\uB97C \uC9C0\uC6B4\uB2E4";
 
 // packs/docs/checks/src/render/cells.ts
-import { posix as posix5 } from "path";
+import { posix as posix6 } from "path";
 var EMPTY = "\u2014";
 var oneLine = (text) => text.replace(/\r\n|\r|\n/g, "<br>");
 var escapeCell = (text) => oneLine(text.replaceAll("|", "\\|"));
@@ -12354,7 +12668,7 @@ function resolveEvidencePath(path, baseDir) {
     return path;
   if (path.startsWith("/") || path.startsWith("./") || path.startsWith("../") || path.startsWith("~/") || path.includes(":"))
     return path;
-  return posix5.relative(baseDir, path);
+  return posix6.relative(baseDir, path);
 }
 function evidence(value, baseDir) {
   const ref = text(value["ref"]);
@@ -16650,7 +16964,7 @@ function specBeside(schemaFile) {
   const stem = SCHEMA_FILE.exec(basename2(schemaFile))?.[1];
   if (stem === undefined)
     return;
-  const file = join12(dirname2(schemaFile), `${stem}.render.json`);
+  const file = join13(dirname2(schemaFile), `${stem}.render.json`);
   if (!existsSync11(file))
     return;
   let json;
@@ -16690,7 +17004,7 @@ function leftovers(workspace) {
   const candidates = [];
   const others = [];
   for (const path of walkFiles(workspace.root, ["**/*.gen.*.json"], genJsonExclude(workspace.config))) {
-    const { json } = parseJson(readFileSync12(join13(workspace.root, path), "utf8"));
+    const { json } = parseJson(readFileSync12(join14(workspace.root, path), "utf8"));
     const meta = isRecord2(json) && typeof json["diagram_type"] === "string" && isRecord2(json["meta"]) ? json["meta"] : undefined;
     (typeof meta?.["subtitle"] === "string" && meta["subtitle"].includes("pack-docs render") ? candidates : others).push(path);
   }
@@ -16715,7 +17029,7 @@ var generatedCheck = {
         continue;
       }
       const { path, text } = generated;
-      const full = join13(workspace.root, path);
+      const full = join14(workspace.root, path);
       if (!existsSync12(full)) {
         out.push({ check: ID, path, line: 0, message: `${file.path}\uC5D0\uC11C \uB9CC\uB4E0 \uC0DD\uC131\uBB3C\uC774 \uC5C6\uB2E4: \`pack-docs render\`\uB97C \uB3CC\uB9B0\uB2E4` });
         continue;
@@ -16732,7 +17046,7 @@ var generatedCheck = {
     }
     for (const gen of walkFiles(workspace.root, ["**/*.gen.md"], dataExclude(workspace.config))) {
       const source = `${gen.slice(0, -".gen.md".length)}.json`;
-      if (!isFile(join13(workspace.root, source)) || SIDECAR.test(source))
+      if (!isFile(join14(workspace.root, source)) || SIDECAR.test(source))
         out.push({ check: ID, path: gen, line: 0, message: SIDECAR.test(source) ? `${source}\uB294 JSONL\uC758 \uC0AC\uC774\uB4DC\uCE74\uB77C \uD398\uC774\uC9C0\uB97C \uB9CC\uB4E4\uC9C0 \uC54A\uB294\uB2E4: \uC0DD\uC131\uBB3C\uC744 \uC9C0\uC6B4\uB2E4` : `\uC6D0\uCC9C ${source}\uAC00 \uC5C6\uB2E4: \uC0DD\uC131\uBB3C\uB9CC \uB0A8\uC558\uC73C\uB2C8 \uC9C0\uC6B4\uB2E4` });
     }
     const { candidates, others } = leftovers(workspace);
@@ -16746,8 +17060,8 @@ var generatedCheck = {
 };
 
 // packs/docs/checks/src/guide.ts
-import { join as join14 } from "path";
-var PACKAGE_ROOT = join14(import.meta.dir, "..");
+import { join as join15 } from "path";
+var PACKAGE_ROOT = join15(import.meta.dir, "..");
 var SKILL = "document-standard";
 var guideDir = () => skillDir(PACKAGE_ROOT, SKILL);
 
@@ -16809,7 +17123,7 @@ function renderCommand(argv) {
 `));
   let written = 0;
   for (const { path, text } of outputs) {
-    const full = join15(root, path);
+    const full = join16(root, path);
     if (existsSync13(full) && readFileSync13(full, "utf8") === text)
       continue;
     writeFileSync4(full, text);
@@ -16818,7 +17132,7 @@ function renderCommand(argv) {
   }
   const { candidates: stale } = leftovers(workspace);
   for (const path of stale) {
-    rmSync3(join15(root, path));
+    rmSync3(join16(root, path));
     console.log(path);
   }
   console.error(`pack-docs render: ${outputs.length} file(s), ${written} written${stale.length === 0 ? "" : `, ${stale.length} removed`}${skipped === 0 ? "" : `, ${skipped} skipped (no $schema)`}`);
@@ -16826,12 +17140,12 @@ function renderCommand(argv) {
 }
 
 // packs/docs/checks/src/pack.ts
-import { existsSync as existsSync20 } from "fs";
-import { join as join27 } from "path";
+import { existsSync as existsSync21 } from "fs";
+import { join as join29 } from "path";
 
 // packs/docs/checks/src/checks/citations.ts
 import { existsSync as existsSync14, readFileSync as readFileSync14 } from "fs";
-import { dirname as dirname3, join as join16, posix as posix6 } from "path";
+import { dirname as dirname3, join as join17, posix as posix7 } from "path";
 
 // packs/docs/checks/src/comments.ts
 var lineEnd = (source, from) => {
@@ -17462,7 +17776,7 @@ var INLINE = /\]\(\s*<?([^()\s<>#]*\.gen\.md)#([^()\s<>]+)/g;
 var DEFINITION = /^\s{0,3}\[[^\]]+\]:\s*<?([^\s<>#]*\.gen\.md)#([^\s<>]+)/;
 var SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 var IN_COMMENT = /([^\s"'`()[\]{}<>,;|=\u300C\u300D\u300E\u300F\uFF08\uFF09\u3001\u3002\uFF0C\u00B7\u2018\u2019\u201C\u201D]*\.md)(?:#([^\s"'`()[\]{}<>,;|\u300C\u300D\u300E\u300F\uFF08\uFF09\u3001\u3002\uFF0C\u00B7\u2026\u2014\u2013\u2018\u2019\u201C\u201D]*)|:(\d+)|(?![A-Za-z0-9_#/-]|\.[A-Za-z0-9]))/gu;
-var CHAPTER = /\/\d\d-[^/]*$/;
+var CHAPTER = /\/\d{2,3}-[^/]*$/;
 var ADDRESS = /\b[a-z][a-z0-9+.-]*:\/\/\S*/gi;
 var NOT_OURS = ["node_modules", ".git", "dist"];
 var decode2 = (text) => {
@@ -17478,7 +17792,7 @@ var proseViolations = (workspace, textOf) => {
   const out = [];
   for (const path of workspace.prose) {
     const inFence = fenceScanner();
-    readFileSync14(join16(workspace.root, path), "utf8").split(`
+    readFileSync14(join17(workspace.root, path), "utf8").split(`
 `).forEach((raw, index) => {
       if (inFence(raw))
         return;
@@ -17492,7 +17806,7 @@ var proseViolations = (workspace, textOf) => {
           continue;
         const target = decode2(rawTarget);
         const anchor = decode2(rawAnchor);
-        const resolved = target.startsWith("/") ? posix6.normalize(target.slice(1)) : posix6.normalize(posix6.join(dirname3(path), target));
+        const resolved = target.startsWith("/") ? posix7.normalize(target.slice(1)) : posix7.normalize(posix7.join(dirname3(path), target));
         const at = { check: ID2, path, line: index + 1 };
         if (resolved.startsWith("../"))
           out.push({ ...at, message: `${rawTarget}#${rawAnchor}: \uC800\uC7A5\uC18C \uBC16\uC758 \uD30C\uC77C\uC744 \uC778\uC6A9\uD55C\uB2E4` });
@@ -17524,7 +17838,7 @@ function resolver3(root) {
     if (named === undefined) {
       named = new Map;
       for (const path of walkFiles(root, ["**/*.md"], NOT_OURS)) {
-        const base = posix6.basename(path);
+        const base = posix7.basename(path);
         const same = named.get(base);
         if (same === undefined)
           named.set(base, [path]);
@@ -17540,23 +17854,23 @@ function resolver3(root) {
       return found.length === 0 ? undefined : found;
     }
     const absolute = target.startsWith("/");
-    const beside = posix6.normalize(absolute ? target.slice(1) : posix6.join(dirname3(source), target));
-    const fromRoot = posix6.normalize(absolute ? target.slice(1) : target);
-    const direct = [...new Set([fromRoot, beside])].filter((path) => !path.startsWith("../") && isFile(join16(root, path)));
+    const beside = posix7.normalize(absolute ? target.slice(1) : posix7.join(dirname3(source), target));
+    const fromRoot = posix7.normalize(absolute ? target.slice(1) : target);
+    const direct = [...new Set([fromRoot, beside])].filter((path) => !path.startsWith("../") && isFile(join17(root, path)));
     if (direct.length > 0)
       return direct;
     if (absolute || beside.startsWith("../"))
       return;
-    return documentsNamed(posix6.basename(fromRoot)).filter((path) => `/${path}`.endsWith(`/${fromRoot}`));
+    return documentsNamed(posix7.basename(fromRoot)).filter((path) => `/${path}`.endsWith(`/${fromRoot}`));
   };
 }
 var holds = (text, anchor) => text.includes(`id="${anchor}"`) || text.includes(`{#${anchor}}`) || text.includes(`{#${anchor} `);
-var which = (target, documents) => documents.length <= 3 ? documents.join(", ") : `${posix6.basename(target)}(\uAC19\uC740 \uC774\uB984\uC758 \uBB38\uC11C ${documents.length}\uAC1C)`;
+var which = (target, documents) => documents.length <= 3 ? documents.join(", ") : `${posix7.basename(target)}(\uAC19\uC740 \uC774\uB984\uC758 \uBB38\uC11C ${documents.length}\uAC1C)`;
 function commentViolations(workspace, textOf) {
   const out = [];
   const documentsOf = resolver3(workspace.root);
   for (const path of commentSources(workspace)) {
-    const source = readFileSync14(join16(workspace.root, path), "utf8");
+    const source = readFileSync14(join17(workspace.root, path), "utf8");
     if (!source.includes(".md"))
       continue;
     for (const { line, text } of commentLines(path, source)) {
@@ -17568,7 +17882,7 @@ function commentViolations(workspace, textOf) {
         if (/[>}\])]/.test(said[match.index - 1] ?? ""))
           continue;
         const rawTarget = written.replace(/^\*+(?![*/])/, "");
-        if (/[:*$\u2026\\]|^~/.test(rawTarget) || posix6.basename(rawTarget) === ".md")
+        if (/[:*$\u2026\\]|^~/.test(rawTarget) || posix7.basename(rawTarget) === ".md")
           continue;
         const mention = rawAnchor === undefined && number === undefined;
         if (mention && !CHAPTER.test(rawTarget))
@@ -17613,7 +17927,7 @@ var citationsCheck = {
     const texts = new Map;
     const textOf = (path) => {
       if (!texts.has(path))
-        texts.set(path, existsSync14(join16(workspace.root, path)) ? readFileSync14(join16(workspace.root, path), "utf8") : undefined);
+        texts.set(path, existsSync14(join17(workspace.root, path)) ? readFileSync14(join17(workspace.root, path), "utf8") : undefined);
       return texts.get(path);
     };
     return [...proseViolations(workspace, textOf), ...commentViolations(workspace, textOf)];
@@ -17621,8 +17935,8 @@ var citationsCheck = {
 };
 
 // packs/docs/checks/src/checks/design-layout.ts
-import { existsSync as existsSync15, readdirSync as readdirSync6, readFileSync as readFileSync15 } from "fs";
-import { join as join17 } from "path";
+import { existsSync as existsSync15, readdirSync as readdirSync7, readFileSync as readFileSync15 } from "fs";
+import { join as join18 } from "path";
 var ID3 = "design-layout";
 var SELF_CONTAINED_ID = "design-self-contained";
 var CHAPTER_FILE = /^(\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
@@ -17647,19 +17961,19 @@ var PLACEHOLDER = /^<[^<>]+>$/;
 var FRONT_MATTER_OPEN = /^---\s*$/;
 var FRONT_MATTER_CLOSE = /^(?:---|\.\.\.)\s*$/;
 function chapterFolders(workspace) {
-  const designRoot = join17(workspace.root, "docs", "design");
+  const designRoot = join18(workspace.root, "docs", "design");
   if (!existsSync15(designRoot))
     return [];
   const exclude = proseExclude(workspace.config);
   const read = (path) => !exclude.some((ex) => excludes(ex, path));
   const folders = [];
   const add = (relDir, edition) => {
-    const entries = readdirSync6(join17(workspace.root, relDir), { withFileTypes: true });
+    const entries = readdirSync7(join18(workspace.root, relDir), { withFileTypes: true });
     const files = entries.filter((e) => e.isFile() && e.name.endsWith(".md") && !e.name.endsWith(".gen.md") && read(`${relDir}/${e.name}`)).map((e) => e.name).sort();
     folders.push({ relDir, edition, files });
     return entries;
   };
-  for (const target of readdirSync6(designRoot, { withFileTypes: true })) {
+  for (const target of readdirSync7(designRoot, { withFileTypes: true })) {
     const relDir = `docs/design/${target.name}`;
     if (!target.isDirectory() || !read(relDir))
       continue;
@@ -17671,7 +17985,7 @@ function chapterFolders(workspace) {
   }
   return folders;
 }
-var readText = (workspace, path) => readFileSync15(join17(workspace.root, path), "utf8");
+var readText = (workspace, path) => readFileSync15(join18(workspace.root, path), "utf8");
 function frontMatterEnd(lines) {
   if (!FRONT_MATTER_OPEN.test(lines[0] ?? ""))
     return -1;
@@ -17868,28 +18182,283 @@ var designSelfContainedCheck = {
   }))
 };
 
+// packs/docs/checks/src/checks/doc-numbering.ts
+import { existsSync as existsSync16 } from "fs";
+import { join as join19, posix as posix8 } from "path";
+var ID4 = "doc-numbering";
+var DOCS_PREFIX = "docs/";
+var DOCS_SCHEMAS_PREFIX = "docs/schemas/";
+var DESIGN_LAYOUT_DOC = /^docs\/design\/[^/]+\/(?:(?:spec|product)\/)?[^/]+\.md$/;
+var FIXED_NAMES_LOWER = new Set([
+  "readme.md",
+  "agents.md",
+  "claude.md",
+  "changelog.md",
+  "contributing.md",
+  "license.md",
+  "security.md",
+  "summary.md",
+  "index.md"
+]);
+var NUMBERED_DOC = /^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
+var SPEC_SERIAL_DOC = /^[A-Z][A-Z0-9]*-\d{4}(?:-[a-z0-9]+)*\.md$/;
+var DATED_DOC = /^\d{4}-\d{2}-\d{2}(?:-[a-z0-9]+)*\.md$/;
+var SEMVER_DOC = /^v?\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?\.md$/;
+var ADR_DOC = /^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
+var LETTER_SUFFIX_PREFIX = /^(\d+)[a-zA-Z]+-/;
+var DIGITS_PREFIX = /^(\d+)-/;
+var MAX_DOC_NUM = 999;
+var formatThree = (n) => String(n).padStart(3, "0");
+var formatFour = (n) => String(n).padStart(4, "0");
+function inDocsSite(root, dir, cache) {
+  let current = dir;
+  const visited = [];
+  while (current === "docs" || current.startsWith(DOCS_PREFIX)) {
+    const cached = cache.get(current);
+    if (cached !== undefined) {
+      for (const item of visited)
+        cache.set(item, cached);
+      return cached;
+    }
+    visited.push(current);
+    if (existsSync16(join19(root, current, "meta.json"))) {
+      for (const item of visited)
+        cache.set(item, true);
+      return true;
+    }
+    if (current === "docs")
+      break;
+    current = posix8.dirname(current);
+  }
+  for (const item of visited)
+    cache.set(item, false);
+  return false;
+}
+function nextAppendNumber(used) {
+  if (used.size === 0)
+    return 0;
+  let max = 0;
+  for (const n of used) {
+    if (n > max)
+      max = n;
+  }
+  const nextDecade = (Math.floor(max / 10) + 1) * 10;
+  if (nextDecade <= 990)
+    return nextDecade;
+  for (let n = max + 1;n <= MAX_DOC_NUM; n++) {
+    if (!used.has(n))
+      return n;
+  }
+  return;
+}
+function nextInsertAfter(used, anchor) {
+  const upper = Math.min((Math.floor(anchor / 10) + 1) * 10, MAX_DOC_NUM + 1);
+  if (anchor + 1 >= upper)
+    return { kind: "none", anchor };
+  for (let n = anchor + 1;n < upper; n++) {
+    if (!used.has(n))
+      return { kind: "slot", anchor, num: n };
+  }
+  return { kind: "full", anchor, upper: upper - 1 };
+}
+function folderInsertExample(used) {
+  if (used.size === 0)
+    return;
+  const sorted = [...used].sort((a, b) => a - b);
+  const checkedDecades = new Set;
+  for (const n of sorted) {
+    const decade = Math.floor(n / 10) * 10;
+    if (checkedDecades.has(decade))
+      continue;
+    checkedDecades.add(decade);
+    const base = used.has(decade) ? decade : n;
+    const suggestion = nextInsertAfter(used, base);
+    if (suggestion.kind === "slot")
+      return suggestion;
+  }
+  const first = sorted[0];
+  return first === undefined ? undefined : nextInsertAfter(used, first);
+}
+function numberingGuidance(used, anchorHint) {
+  if (used.size === 0) {
+    return "\uC774 \uD3F4\uB354\uC758 \uCCAB \uBB38\uC11C\uB294 '000-', \uB2E4\uC74C \uBB38\uC11C\uB294 '010-', \uC0AC\uC774 \uB07C\uC6CC \uB123\uAE30 \uBC88\uD638\uB294 '001-'\uC774\uB2E4";
+  }
+  const next = nextAppendNumber(used);
+  const nextPart = next !== undefined ? `\uB2E4\uC74C \uBB38\uC11C \uBC88\uD638\uB294 '${formatThree(next)}-'` : "'999' \uB4A4\uB85C \uC774\uC5B4 \uBD99\uC77C \uBC88\uD638\uAC00 \uC5C6\uB2E4";
+  const insert = anchorHint !== undefined ? nextInsertAfter(used, anchorHint) : folderInsertExample(used);
+  if (insert === undefined)
+    return next !== undefined ? `${nextPart}\uC774\uB2E4` : nextPart;
+  if (insert.kind === "slot") {
+    const insertPart = anchorHint !== undefined ? `'${formatThree(insert.anchor)}' \uB4A4\uC5D0 \uB07C\uC6CC \uB123\uC744 \uBC88\uD638\uB294 '${formatThree(insert.num)}-'\uC774\uB2E4` : `\uC0AC\uC774\uC5D0 \uB07C\uC6CC \uB123\uC744 \uBC88\uD638\uB294 '${formatThree(insert.anchor)}' \uB4A4 '${formatThree(insert.num)}-'\uCC98\uB7FC 1\uC529 \uC62C\uB9B0\uB2E4`;
+    return next !== undefined ? `${nextPart}\uC774\uACE0, ${insertPart}` : `${nextPart}. ${insertPart}`;
+  }
+  const blockedPart = insert.kind === "none" ? `'${formatThree(insert.anchor)}' \uB4A4\uC5D0 \uB07C\uC6CC \uB123\uC744 \uBC88\uD638\uAC00 \uC5C6\uB2E4` : `'${formatThree(insert.anchor)}'~'${formatThree(insert.upper)}' \uC0AC\uC774 \uB07C\uC6CC \uB123\uAE30 \uBC88\uD638\uAC00 \uB2E4 \uCC3C\uB2E4`;
+  return next !== undefined ? `${nextPart}\uC774\uACE0, ${blockedPart}` : `${nextPart}. ${blockedPart}`;
+}
+function inferAnchorFromLegacy(digits, used) {
+  const parsed = Number.parseInt(digits, 10);
+  if (Number.isNaN(parsed))
+    return;
+  if (digits.length === 3 && parsed <= MAX_DOC_NUM && used.has(parsed))
+    return parsed;
+  if (digits.length <= 2) {
+    const scaled = parsed * 10;
+    if (scaled <= MAX_DOC_NUM && used.has(scaled))
+      return scaled;
+  }
+  return;
+}
+function invalidNameMessage(name, used) {
+  const letterMatch = LETTER_SUFFIX_PREFIX.exec(name);
+  if (letterMatch?.[1] !== undefined) {
+    const anchor = inferAnchorFromLegacy(letterMatch[1], used);
+    return `\uBC88\uD638 \uB4A4 \uC601\uBB38 \uC811\uBBF8\uC0AC(NNa-)\uB294 \uC4F0\uC9C0 \uC54A\uB294\uB2E4: ${name}. \uC138 \uC790\uB9AC \uC22B\uC790(NNN-<slug>.md)\uB9CC \uC4F4\uB2E4. ${numberingGuidance(used, anchor)}`;
+  }
+  const digitsMatch = DIGITS_PREFIX.exec(name);
+  if (digitsMatch?.[1] !== undefined) {
+    if (digitsMatch[1].length !== 3) {
+      const anchor = inferAnchorFromLegacy(digitsMatch[1], used);
+      return `\uBB38\uC11C \uBC88\uD638 \uC811\uB450\uC0AC\uB294 \uC138 \uC790\uB9AC \uC22B\uC790(000~999, 10\uB2E8\uC704 \uC99D\uAC00\xB7\uB07C\uC6CC \uB123\uAE30\uB294 1\uB2E8\uC704)\uC5EC\uC57C \uD55C\uB2E4: ${name}. ${numberingGuidance(used, anchor)}`;
+    }
+    const existingNum = Number.parseInt(digitsMatch[1], 10);
+    const conflictNote = used.has(existingNum) ? `. '${digitsMatch[1]}' \uBC88\uD638\uB3C4 \uC774\uBBF8 \uC4F0\uC774\uACE0 \uC788\uC5B4 ${numberingGuidance(used, existingNum)}` : "";
+    return `\uBB38\uC11C \uD30C\uC77C \uC774\uB984\uC758 \uC2AC\uB7EC\uADF8\uB294 \uC18C\uBB38\uC790 kebab-case(NNN-<slug>.md)\uC5EC\uC57C \uD55C\uB2E4: ${name}${conflictNote}`;
+  }
+  if (/^\d/.test(name)) {
+    return `\uBB38\uC11C \uD30C\uC77C \uC774\uB984\uC774 \uADDC\uCE59(NNN-<slug>.md)\uC5D0 \uB9DE\uC9C0 \uC54A\uB294\uB2E4: ${name}. ${numberingGuidance(used)}`;
+  }
+  return `\uBB38\uC11C \uD30C\uC77C \uC774\uB984\uC5D0 \uC138 \uC790\uB9AC \uBC88\uD638 \uC811\uB450\uC0AC(NNN-<slug>.md)\uAC00 \uC5C6\uB2E4: ${name}. ${numberingGuidance(used)}`;
+}
+var docNumberingCheck = {
+  info: {
+    id: ID4,
+    rules: ["DATA-24"],
+    summary: "docs/ \uC544\uB798 \uC0AC\uB78C\uC774 \uC77D\uB294 \uB9C8\uD06C\uB2E4\uC6B4 \uBB38\uC11C\uC758 \uC138 \uC790\uB9AC \uBC88\uD638 \uC811\uB450\uC0AC(NNN-<slug>.md, 10\uB2E8\uC704\xB7\uB07C\uC6CC \uB123\uAE30 1\uB2E8\uC704, \uC601\uBB38 \uC811\uBBF8\uC0AC \uAE08\uC9C0)\uC640 \uAC19\uC740 \uD3F4\uB354 \uC548 \uBC88\uD638 \uC911\uBCF5 \uAE08\uC9C0 (DATA-24)"
+  },
+  run: (workspace) => {
+    const docsSiteCache = new Map;
+    const candidates = [];
+    const usedNumbersByDir = new Map;
+    const usedAdrsByDir = new Map;
+    const usedNumbersOf = (dir) => {
+      let set = usedNumbersByDir.get(dir);
+      if (set === undefined) {
+        set = new Set;
+        usedNumbersByDir.set(dir, set);
+      }
+      return set;
+    };
+    const usedAdrsOf = (dir) => {
+      let set = usedAdrsByDir.get(dir);
+      if (set === undefined) {
+        set = new Set;
+        usedAdrsByDir.set(dir, set);
+      }
+      return set;
+    };
+    for (const path of workspace.prose) {
+      if (!path.startsWith(DOCS_PREFIX) || !path.endsWith(".md") || path.endsWith(".gen.md") || path.startsWith(DOCS_SCHEMAS_PREFIX) || DESIGN_LAYOUT_DOC.test(path)) {
+        continue;
+      }
+      const dir = posix8.dirname(path);
+      if (inDocsSite(workspace.root, dir, docsSiteCache))
+        continue;
+      const name = posix8.basename(path);
+      if (FIXED_NAMES_LOWER.has(name.toLowerCase()) || name.startsWith("_") || name === "STATUS.md" && existsSync16(join19(workspace.root, dir, "status.json"))) {
+        continue;
+      }
+      if (SPEC_SERIAL_DOC.test(name) || DATED_DOC.test(name) || SEMVER_DOC.test(name)) {
+        continue;
+      }
+      const adrMatch = ADR_DOC.exec(name);
+      if (adrMatch?.[1] !== undefined) {
+        const num = Number.parseInt(adrMatch[1], 10);
+        usedAdrsOf(dir).add(num);
+        candidates.push({ dir, path, name, kind: "adr", prefix: adrMatch[1], num });
+        continue;
+      }
+      const numberedMatch = NUMBERED_DOC.exec(name);
+      if (numberedMatch?.[1] !== undefined) {
+        const num = Number.parseInt(numberedMatch[1], 10);
+        usedNumbersOf(dir).add(num);
+        candidates.push({ dir, path, name, kind: "numbered", prefix: numberedMatch[1], num });
+        continue;
+      }
+      candidates.push({ dir, path, name, kind: "invalid" });
+    }
+    const violations = [];
+    const seenByDir = new Map;
+    for (const item of candidates) {
+      const used = usedNumbersOf(item.dir);
+      if (item.kind === "invalid") {
+        violations.push({
+          check: ID4,
+          path: item.path,
+          line: 1,
+          message: invalidNameMessage(item.name, used)
+        });
+        continue;
+      }
+      let seen = seenByDir.get(item.dir);
+      if (seen === undefined) {
+        seen = new Map;
+        seenByDir.set(item.dir, seen);
+      }
+      const prefix = item.prefix ?? "";
+      const first = seen.get(prefix);
+      if (first === undefined) {
+        seen.set(prefix, item.name);
+        continue;
+      }
+      if (item.kind === "adr") {
+        const adrs = usedAdrsOf(item.dir);
+        let maxAdr = 0;
+        for (const n of adrs) {
+          if (n > maxAdr)
+            maxAdr = n;
+        }
+        const adrHint = maxAdr < 9999 ? `\uB2E4\uC74C ADR \uBC88\uD638\uB294 '${formatFour(maxAdr + 1)}-'\uC774\uB2E4` : "\uACB9\uCE58\uC9C0 \uC54A\uB294 4\uC790\uB9AC ADR \uBC88\uD638\uB97C \uC4F4\uB2E4";
+        violations.push({
+          check: ID4,
+          path: item.path,
+          line: 1,
+          message: `\uAC19\uC740 \uD3F4\uB354\uC5D0 ADR \uBC88\uD638 \uC811\uB450\uC0AC '${prefix}'\uAC00 \uC911\uBCF5\uB41C\uB2E4: '${first}'\uC640 \uACB9\uCE5C\uB2E4. ${adrHint}`
+        });
+        continue;
+      }
+      violations.push({
+        check: ID4,
+        path: item.path,
+        line: 1,
+        message: `\uAC19\uC740 \uD3F4\uB354\uC5D0 \uBC88\uD638 \uC811\uB450\uC0AC '${prefix}'\uAC00 \uC911\uBCF5\uB41C\uB2E4: '${first}'\uC640 \uACB9\uCE5C\uB2E4. ${numberingGuidance(used, item.num)}`
+      });
+    }
+    return violations;
+  }
+};
+
 // packs/docs/checks/src/checks/external-drop.ts
 import { readFileSync as readFileSync16 } from "fs";
-import { basename as basename3, join as join18 } from "path";
-var ID4 = "external-drop";
+import { basename as basename3, join as join20 } from "path";
+var ID5 = "external-drop";
 var DOCS_PROSE = new Bun.Glob("docs/**/*.md");
 var DROP_URL = /https?:\/\/[^/\s)>"]+\/drop\/[^\s)>"`]+/g;
 var externalDropCheck = {
   info: {
-    id: ID4,
+    id: ID5,
     rules: ["DATA-23"],
     summary: "docs/**/*.md \uBCF8\uBB38(\uCF54\uB4DC \uD39C\uC2A4\uC640 \uC778\uC6A9\uBB38 \uC81C\uC678)\uC5D0 \uC801\uD78C \uC678\uBD80 drop \uC8FC\uC18C(\uB8E8\uD2B8 `/drop/` \uACBD\uB85C)\uC758 \uB2E8\uB3C5 \uCD9C\uCC98 (DATA-23)"
   },
   run: (workspace) => workspace.prose.filter((path) => DOCS_PROSE.match(path) && basename3(path).toUpperCase() !== "CHANGELOG.MD").flatMap((path) => {
     const out = [];
     const inFence = fenceScanner();
-    readFileSync16(join18(workspace.root, path), "utf8").split(`
+    readFileSync16(join20(workspace.root, path), "utf8").split(`
 `).forEach((line, at) => {
       if (inFence(line) || /^\s*>/.test(line))
         return;
       for (const [url] of line.matchAll(DROP_URL))
         out.push({
-          check: ID4,
+          check: ID5,
           path,
           line: at + 1,
           message: `\uC678\uBD80 drop \uC8FC\uC18C\uAC00 \uCD9C\uCC98\uB85C \uC801\uD600 \uC788\uB2E4: drop\uC740 \uB9CC\uB8CC\uB418\uBBC0\uB85C \uC6D0\uBCF8\uC744 \uC800\uC7A5\uC18C\uB098 \uC815\uBCF8 \uBCF4\uAD00\uC18C\uC5D0 \uB450\uACE0 \uADF8 \uACBD\uB85C\uB97C \uC778\uC6A9\uD55C\uB2E4 (${url})`
@@ -17900,9 +18469,9 @@ var externalDropCheck = {
 };
 
 // packs/docs/checks/src/checks/hand-tables.ts
-import { readdirSync as readdirSync7, readFileSync as readFileSync17 } from "fs";
-import { join as join19 } from "path";
-var ID5 = "hand-tables";
+import { readdirSync as readdirSync8, readFileSync as readFileSync17 } from "fs";
+import { join as join21 } from "path";
+var ID6 = "hand-tables";
 var DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 function tableLines(text) {
   const lines = text.split(`
@@ -17924,23 +18493,23 @@ function tableLines(text) {
   return out;
 }
 var handTablesCheck = {
-  info: { id: ID5, rules: ["DATA-8"], summary: "\uB370\uC774\uD130 \uD30C\uC77C\uC774 \uC788\uB294 \uD3F4\uB354\uC758 \uC11C\uC220 \uB9C8\uD06C\uB2E4\uC6B4\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C (DATA-8)" },
+  info: { id: ID6, rules: ["DATA-8"], summary: "\uB370\uC774\uD130 \uD30C\uC77C\uC774 \uC788\uB294 \uD3F4\uB354\uC758 \uC11C\uC220 \uB9C8\uD06C\uB2E4\uC6B4\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C (DATA-8)" },
   run: (workspace) => {
     const exclude = proseExclude(workspace.config);
     const dirs = [...new Set(workspace.data.filter((file) => !file.contract).map((file) => file.dir))].sort();
     const statusDirs = new Set(workspace.data.filter((file) => !file.contract && file.stem === "status").map((file) => file.dir));
-    return dirs.flatMap((dir) => readdirSync7(join19(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md") && !entry.name.endsWith(".gen.md") && !(entry.name === "STATUS.md" && statusDirs.has(dir))).map((entry) => dir === "." ? entry.name : `${dir}/${entry.name}`).filter((path) => !exclude.some((entry) => excludes(entry, path))).sort().flatMap((path) => {
-      const text = readFileSync17(join19(workspace.root, path), "utf8");
+    return dirs.flatMap((dir) => readdirSync8(join21(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md") && !entry.name.endsWith(".gen.md") && !(entry.name === "STATUS.md" && statusDirs.has(dir))).map((entry) => dir === "." ? entry.name : `${dir}/${entry.name}`).filter((path) => !exclude.some((entry) => excludes(entry, path))).sort().flatMap((path) => {
+      const text = readFileSync17(join21(workspace.root, path), "utf8");
       const lines = text.split(`
 `);
-      return tableLines(text).map((line) => ({ check: ID5, path, line, message: `\uB370\uC774\uD130 \uD3F4\uB354\uC758 \uC11C\uC220\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C\uAC00 \uC788\uB2E4: \uD45C\uB294 \uB370\uC774\uD130\uC5D0 \uCE78\uC744 \uB354\uD574 render\uB85C \uB9CC\uB4E0\uB2E4 (${(lines[line - 1] ?? "").trim().slice(0, 60)})` }));
+      return tableLines(text).map((line) => ({ check: ID6, path, line, message: `\uB370\uC774\uD130 \uD3F4\uB354\uC758 \uC11C\uC220\uC5D0 \uC190\uC73C\uB85C \uC4F4 \uD45C\uAC00 \uC788\uB2E4: \uD45C\uB294 \uB370\uC774\uD130\uC5D0 \uCE78\uC744 \uB354\uD574 render\uB85C \uB9CC\uB4E0\uB2E4 (${(lines[line - 1] ?? "").trim().slice(0, 60)})` }));
     }));
   }
 };
 
 // packs/docs/checks/src/checks/vocabulary.ts
-import { existsSync as existsSync16, readdirSync as readdirSync8, readFileSync as readFileSync18 } from "fs";
-import { basename as basename4, join as join20 } from "path";
+import { existsSync as existsSync17, readdirSync as readdirSync9, readFileSync as readFileSync18 } from "fs";
+import { basename as basename4, join as join22 } from "path";
 
 // packs/docs/checks/src/source-text.ts
 var JSON_STRING = /"((?:[^"\\]|\\.)*)"(\s*:)?/g;
@@ -18001,7 +18570,7 @@ function withoutComments(source) {
 }
 
 // packs/docs/checks/src/checks/vocabulary.ts
-var ID6 = "vocabulary";
+var ID7 = "vocabulary";
 var RECORDS = [
   "docs/schemas/**",
   "registry/vocabulary/**",
@@ -18050,9 +18619,9 @@ function loadVocabulary(root, dataPaths) {
       vocabFiles.add(path);
     }
   }
-  const schemasDir = join20(root, "docs", "schemas");
-  if (existsSync16(schemasDir)) {
-    for (const entry of readdirSync8(schemasDir, { withFileTypes: true })) {
+  const schemasDir = join22(root, "docs", "schemas");
+  if (existsSync17(schemasDir)) {
+    for (const entry of readdirSync9(schemasDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "pins.json")
         continue;
       if (entry.name.endsWith(".schema.json") || entry.name.endsWith(".invariants.json") || entry.name.endsWith(".render.json"))
@@ -18063,7 +18632,7 @@ function loadVocabulary(root, dataPaths) {
   const entries = [];
   const labels = new Set;
   for (const relPath of vocabFiles) {
-    const { json: parsed } = parseJson(readFileSync18(join20(root, relPath), "utf8"));
+    const { json: parsed } = parseJson(readFileSync18(join22(root, relPath), "utf8"));
     if (!isRecord2(parsed))
       continue;
     const schema = parsed["$schema"];
@@ -18133,7 +18702,7 @@ function findIn(path, lines, entries, terms) {
       const kind = entry.status === "deprecated" ? "\uBE44\uAD8C\uC7A5" : "\uAE08\uC9C0";
       const guidance = entry.replacement === "" ? "\uB300\uCCB4\uC5B4 \uC5C6\uC774 \uC0AD\uC81C\uD55C\uB2E4" : `\uC815\uBCF8 \uD45C\uAE30 '${entry.replacement}'\uC744 \uC4F4\uB2E4`;
       out.push({
-        check: ID6,
+        check: ID7,
         path,
         line,
         message: `${kind} \uD45C\uAE30 '${matched(entry, found)}'\uB97C \uC37C\uB2E4: ${guidance}`
@@ -18151,7 +18720,7 @@ function findInUi(workspace, { entries, terms }) {
     return [];
   const { root, config } = workspace;
   const exclude = proseExclude(config);
-  const read = (path) => readFileSync18(join20(root, path), "utf8");
+  const read = (path) => readFileSync18(join22(root, path), "utf8");
   const catalogs = walkFiles(root, [CATALOGS], exclude).filter(isRead).flatMap((path) => findIn(path, numbered(read(path)).flatMap(({ line, text }) => jsonValues(text).map((value) => ({ line, text: value }))), ui, terms));
   if (config.uiSources.length === 0)
     return catalogs;
@@ -18161,7 +18730,7 @@ function findInUi(workspace, { entries, terms }) {
 }
 var vocabularyCheck = {
   info: {
-    id: ID6,
+    id: ID7,
     rules: ["DATA-20"],
     summary: "\uC5B4\uD718 \uC815\uBCF8(vocabulary.schema.json)\uC758 \uAE08\uC9C0 \uD45C\uAE30(hiddenLabel)\uAC00 \uC11C\uC220 \uB9C8\uD06C\uB2E4\uC6B4\uACFC UI \uBB38\uAD6C(\uBA54\uC2DC\uC9C0 \uCE74\uD0C8\uB85C\uADF8, `uiSources`\uC758 TS\xB7TSX)\uC5D0 \uC4F0\uC600\uB294\uC9C0 \uAC80\uC0AC. \uC2DC\uD5D8, \uC8FC\uC11D, \uCF54\uB4DC \uBE14\uB85D, \uC778\uB77C\uC778 \uCF54\uB4DC, \uC778\uC6A9\uBB38\uC740 \uC77D\uC9C0 \uC54A\uB294\uB2E4 (DATA-20)",
     severity: "warning"
@@ -18171,19 +18740,19 @@ var vocabularyCheck = {
     if (vocabulary.entries.length === 0)
       return [];
     const prose = vocabulary.entries.filter((entry) => entry.prose);
-    const inProse = prose.length === 0 ? [] : workspace.prose.filter(isRead).flatMap((path) => findIn(path, proseLines(readFileSync18(join20(workspace.root, path), "utf8")), prose, vocabulary.terms));
+    const inProse = prose.length === 0 ? [] : workspace.prose.filter(isRead).flatMap((path) => findIn(path, proseLines(readFileSync18(join22(workspace.root, path), "utf8")), prose, vocabulary.terms));
     return [...inProse, ...findInUi(workspace, vocabulary)];
   }
 };
 
 // packs/docs/checks/src/checks/invariants.ts
-import { existsSync as existsSync17 } from "fs";
-import { posix as posix7 } from "path";
+import { existsSync as existsSync18 } from "fs";
+import { posix as posix9 } from "path";
 
 // packs/docs/checks/src/schemas/invariants.ts
 var path2 = string2().regex(/^\$/);
 var rowPath = string2().regex(/^\$/).meta({ description: "\uD589 \uACBD\uB85C: `$`\uAC00 \uBB38\uC11C\uAC00 \uC544\uB2C8\uB77C \uADF8 \uD589(\uB610\uB294 join\uD55C \uD589)\uC774\uB2E4." });
-var join21 = strictObject({
+var join23 = strictObject({
   field: string2().min(1),
   in: path2,
   key: string2().min(1)
@@ -18234,7 +18803,7 @@ var invariant = discriminatedUnion("type", [
     ...base,
     type: literal("covered-per-row").meta({ title: "\uD589\uB9C8\uB2E4 \uD3EC\uD568: \uD589\uC758 \uC9DD\uC774 \uC694\uAD6C\uD558\uB294 \uAC12\uC744 \uD589\uC774 \uBAA8\uB450 \uC900\uB2E4" }),
     rows: path2,
-    join: join21.optional(),
+    join: join23.optional(),
     ids: rowPath.meta({
       description: "\uC694\uAD6C\uB418\uB294 \uAC12\uB4E4. join\uC774 \uC788\uC73C\uBA74 \uC9DD \uD589\uC5D0\uC11C, \uC5C6\uC73C\uBA74 \uADF8 \uD589\uC5D0\uC11C \uACE0\uB978\uB2E4"
     }),
@@ -18245,7 +18814,7 @@ var invariant = discriminatedUnion("type", [
     ...base,
     type: literal("required-when").meta({ title: "\uC870\uAC74\uBD80 \uD544\uC218: \uC870\uAC74\uC774 \uB9DE\uB294 \uD589\uC758 \uC9DD\uC740 \uC870\uAC74\uC2DD\uC744 \uB9CC\uC871\uD55C\uB2E4" }),
     rows: path2,
-    join: join21.optional(),
+    join: join23.optional(),
     when: strictObject({
       left: rowPath.meta({ description: "\uC9DD \uD589(join\uC774 \uC5C6\uC73C\uBA74 \uADF8 \uD589)\uC758 \uAC12" }),
       op: _enum(["==", "!="]),
@@ -18304,7 +18873,7 @@ function overlaps(left, right) {
 }
 
 // packs/docs/checks/src/checks/invariants.ts
-var ID7 = "invariants";
+var ID8 = "invariants";
 function key(value) {
   if (Array.isArray(value))
     return `[${value.map(key).join(",")}]`;
@@ -18316,7 +18885,7 @@ var show = (value) => typeof value === "string" ? value : JSON.stringify(value);
 function nodes(path, data) {
   return find(path, data).map((node) => ({ value: node.value, path: node.normalizedPath() }));
 }
-var within = (path, row) => find(path, row).map((node) => node.value);
+var within2 = (path, row) => find(path, row).map((node) => node.value);
 var rowName = (hit) => {
   const id = isRecord2(hit.value) ? hit.value["id"] : undefined;
   return typeof id === "string" || typeof id === "number" ? String(id) : hit.path;
@@ -18415,8 +18984,8 @@ function runInvariant(invariant, data) {
     case "covered-per-row": {
       const byKeys = invariant["byKeys"] === true;
       return pairs(invariant, data).flatMap(({ row, partner }) => {
-        const given = new Set(within(str("by"), row.value).flatMap((value) => byKeys ? isRecord2(value) ? Object.keys(value) : [] : [value]).map(key));
-        const missing = new Map(within(str("ids"), partner).map((value) => [key(value), value]));
+        const given = new Set(within2(str("by"), row.value).flatMap((value) => byKeys ? isRecord2(value) ? Object.keys(value) : [] : [value]).map(key));
+        const missing = new Map(within2(str("ids"), partner).map((value) => [key(value), value]));
         return [...missing].filter(([name]) => !given.has(name)).map(([, value]) => ({ value, path: row.path, row: rowName(row), detail: `\uC8FC\uC9C0 \uC54A\uC740 \uAC12 ${show(value)}` }));
       });
     }
@@ -18424,8 +18993,8 @@ function runInvariant(invariant, data) {
       const when = isRecord2(invariant["when"]) ? invariant["when"] : {};
       const op = String(when["op"]);
       return pairs(invariant, data).flatMap(({ row, partner }) => {
-        const left = within(String(when["left"]), partner)[0];
-        const right = within(String(when["right"]), row.value)[0];
+        const left = within2(String(when["left"]), partner)[0];
+        const right = within2(String(when["right"]), row.value)[0];
         const equal = left === undefined || right === undefined ? left === right : key(left) === key(right);
         if (op === "==" ? !equal : equal)
           return [];
@@ -18442,7 +19011,7 @@ function runInvariant(invariant, data) {
 var describe3 = (found) => found.row === undefined ? `${found.invariant}: ${found.rule} \uC5B4\uAE0B\uB09C \uAC12 ${show(found.value)} (${found.path})${found.detail === undefined ? "" : ` ${found.detail}`}` : `${found.invariant}: ${found.rule} \uD589 ${found.row}: ${found.detail ?? ""} (${found.path})`;
 var invariantsCheck = {
   info: {
-    id: ID7,
+    id: ID8,
     rules: ["DATA-13"],
     summary: "\uC2A4\uD0A4\uB9C8 \uC606 `<\uC885\uB958>.invariants.json`\uC758 \uCC38\uC870\xB7\uD3EC\uD568\xB7\uB3C4\uB2EC\xB7\uC720\uC77C\xB7\uC8FC\uC18C \uBD84\uB9AC\xB7\uD589\uBCC4 \uD3EC\uD568\xB7\uC870\uAC74\uBD80 \uD544\uC218 \uBD88\uBCC0\uC2DD\uC744 \uC5B4\uAE30\uB294 \uB370\uC774\uD130 (DATA-13)"
   },
@@ -18455,14 +19024,14 @@ var invariantsCheck = {
         try {
           parsed = readJsonFile(full);
         } catch (error) {
-          out.push({ check: ID7, path: shown, line: 0, message: `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}` });
+          out.push({ check: ID8, path: shown, line: 0, message: `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}` });
           files.set(full, undefined);
           return [];
         }
         const errors = validateWithZod(InvariantsSchema, parsed);
         if (errors.length > 0) {
           for (const line of errors)
-            out.push({ check: ID7, path: shown, line: 0, message: `\uBD88\uBCC0\uC2DD \uD30C\uC77C\uC774 \uD2C0\uB838\uB2E4: ${line}` });
+            out.push({ check: ID8, path: shown, line: 0, message: `\uBD88\uBCC0\uC2DD \uD30C\uC77C\uC774 \uD2C0\uB838\uB2E4: ${line}` });
           files.set(full, undefined);
         } else
           files.set(full, { invariants: isRecord2(parsed) && Array.isArray(parsed["invariants"]) ? parsed["invariants"].filter(isRecord2) : [] });
@@ -18476,7 +19045,7 @@ var invariantsCheck = {
       if (!ref.ok || file.json === undefined || !isJson(file.json))
         continue;
       const full = ref.full.replace(/\.schema\.json$/, ".invariants.json");
-      if (full === ref.full || !existsSync17(full))
+      if (full === ref.full || !existsSync18(full))
         continue;
       const shown = displayPath(workspace.root, full);
       const found = [];
@@ -18487,11 +19056,11 @@ var invariantsCheck = {
           for (const hit of runInvariant(invariant, file.json))
             found.push({ ...hit, invariant: id, rule });
         } catch (error) {
-          out.push({ check: ID7, path: file.path, line: 0, message: `${id}: JSONPath\uB97C \uD480\uC9C0 \uBABB\uD588\uB2E4 ${error instanceof Error ? error.message : String(error)} (${posix7.basename(shown)})` });
+          out.push({ check: ID8, path: file.path, line: 0, message: `${id}: JSONPath\uB97C \uD480\uC9C0 \uBABB\uD588\uB2E4 ${error instanceof Error ? error.message : String(error)} (${posix9.basename(shown)})` });
         }
       }
       for (const f of found)
-        out.push({ check: ID7, path: file.path, line: 0, message: `${describe3(f)} \uBD88\uBCC0\uC2DD ${shown}` });
+        out.push({ check: ID8, path: file.path, line: 0, message: `${describe3(f)} \uBD88\uBCC0\uC2DD ${shown}` });
     }
     return out;
   }
@@ -18598,15 +19167,15 @@ function overviewProblems(data) {
 }
 
 // packs/docs/checks/src/checks/overview.ts
-var ID8 = "overview";
+var ID9 = "overview";
 var overviewCheck = {
   info: {
-    id: ID8,
+    id: ID9,
     rules: ["DATA-19"],
     summary: "\uC124\uACC4\uC11C\uC758 `overview`: \uC601\uC5ED\uB9C8\uB2E4 \uBB36\uC74C \uD558\uB098\uB098 `others`\uC5D0 \uC815\uD655\uD788 \uD55C \uBC88, \uACB9\uCE58\uC9C0 \uC54A\uB294 \uC790\uB9AC, \uC138 \uB0B1\uB9D0 \uC548\uC758 \uC774\uB984, \uC2E4\uC81C \uC5F0\uACB0\uC774 \uC788\uACE0 \uC798\uB9AC\uC9C0 \uC54A\uB294 `links` (DATA-19)"
   },
   run: (workspace) => workspace.data.flatMap((file) => file.stem !== "design" || file.sidecar || !isRecord2(file.json) ? [] : overviewProblems(file.json).map((message) => ({
-    check: ID8,
+    check: ID9,
     path: file.path,
     line: 0,
     message
@@ -18614,8 +19183,8 @@ var overviewCheck = {
 };
 
 // packs/docs/checks/src/checks/pins.ts
-import { existsSync as existsSync18, readFileSync as readFileSync19 } from "fs";
-import { join as join22 } from "path";
+import { existsSync as existsSync19, readFileSync as readFileSync19 } from "fs";
+import { join as join24 } from "path";
 
 // packs/docs/checks/src/schemas/pins.ts
 var pin = strictObject({
@@ -18643,19 +19212,19 @@ var PinsSchema = strictObject({
 });
 
 // packs/docs/checks/src/checks/pins.ts
-var ID9 = "pins";
+var ID10 = "pins";
 var pinsCheck = {
-  info: { id: ID9, rules: ["DATA-9"], summary: "`docs/schemas/pins.json`\uC774 \uD2C0\uB838\uAC70\uB098, \uC2A4\uD0A4\uB9C8\xB7\uBD88\uBCC0\uC2DD\xB7\uB80C\uB354 \uBA85\uC138\xB7OpenAPI\xB7AsyncAPI\xB7\uC815\uBCF8 \uB370\uC774\uD130(JSON\xB7YAML) \uC0AC\uBCF8\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uAC70\uB098, \uAE30\uB85D \uC5C6\uB294 \uC0AC\uBCF8 (DATA-9)" },
+  info: { id: ID10, rules: ["DATA-9"], summary: "`docs/schemas/pins.json`\uC774 \uD2C0\uB838\uAC70\uB098, \uC2A4\uD0A4\uB9C8\xB7\uBD88\uBCC0\uC2DD\xB7\uB80C\uB354 \uBA85\uC138\xB7OpenAPI\xB7AsyncAPI\xB7\uC815\uBCF8 \uB370\uC774\uD130(JSON\xB7YAML) \uC0AC\uBCF8\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uAC70\uB098, \uAE30\uB85D \uC5C6\uB294 \uC0AC\uBCF8 (DATA-9)" },
   run: (workspace) => {
     const out = [];
-    const dir = join22(workspace.root, SCHEMAS_DIR);
+    const dir = join24(workspace.root, SCHEMAS_DIR);
     const copies = copiesIn(workspace.root);
-    const add = (path, message) => void out.push({ check: ID9, path, line: 0, message });
+    const add = (path, message) => void out.push({ check: ID10, path, line: 0, message });
     const recorded = new Set;
-    if (existsSync18(join22(workspace.root, PINS_FILE))) {
+    if (existsSync19(join24(workspace.root, PINS_FILE))) {
       let parsed;
       try {
-        parsed = readJsonFile(join22(workspace.root, PINS_FILE));
+        parsed = readJsonFile(join24(workspace.root, PINS_FILE));
       } catch (error) {
         add(PINS_FILE, `JSON\uC774 \uC544\uB2C8\uB2E4: ${error instanceof Error ? error.message : String(error)}`);
         return out;
@@ -18674,8 +19243,8 @@ var pinsCheck = {
         if (recorded.has(file))
           add(PINS_FILE, `${file}\uC758 \uAE30\uB85D\uC774 \uB450 \uBC88 \uC774\uC0C1 \uC788\uB2E4: \uC0AC\uBCF8\uB9C8\uB2E4 \uAE30\uB85D \uD558\uB098\uB9CC \uB454\uB2E4`);
         recorded.add(file);
-        const full = join22(dir, file);
-        if (!existsSync18(full))
+        const full = join24(dir, file);
+        if (!existsSync19(full))
           add(PINS_FILE, `\uAE30\uB85D\uD55C \uC0AC\uBCF8 ${SCHEMAS_DIR}/${file}\uAC00 \uC5C6\uB2E4: ${PIN_MISSING}`);
         else if (sha256(readFileSync19(full)) !== pin["sha256"])
           add(PINS_FILE, `${SCHEMAS_DIR}/${file}\uC758 sha256\uC774 \uAE30\uB85D\uACFC \uB2E4\uB974\uB2E4: ${PIN_CHANGED}`);
@@ -18699,8 +19268,8 @@ var pinsCheck = {
 
 // packs/docs/checks/src/checks/public.ts
 import { readFileSync as readFileSync20 } from "fs";
-import { join as join23 } from "path";
-var ID10 = "public";
+import { join as join25 } from "path";
+var ID11 = "public";
 var INTERNAL_HOST = new RegExp(String.raw`(?:(?:(?<=:\/\/)|(?<=(?:^|[\s"'(<=[])\/\/)|(?<![A-Za-z0-9._~%/*-]))(?:[A-Za-z0-9-]+\.)+|(?<=(?:^|[^A-Za-z0-9._~%/-])\*\.)(?:[A-Za-z0-9-]+\.)*)intranet(?:(?:\.[A-Za-z0-9-]+){2,}|\.(?:local|internal|lan|corp|home|localdomain|intra|private)(?![A-Za-z0-9-]))`, "gi");
 var FILE_EXTENSION = new Set("md markdown mdx json jsonl yaml yml toml txt csv tsv html htm xml ts tsx js jsx mjs cjs py rs go sh lock log pdf png jpg jpeg gif svg webp mp4 zip gz tgz tar ini conf cfg env sql css scss proto".split(" "));
 function isFileName(host, before, after) {
@@ -18798,7 +19367,7 @@ function pointerOffsets(text) {
 }
 var publicCheck = {
   info: {
-    id: ID10,
+    id: ID11,
     rules: ["DATA-18"],
     summary: PUBLIC_SUMMARY
   },
@@ -18822,7 +19391,7 @@ var publicCheck = {
       for (const one of found) {
         const at = offsets.get(one.pointer);
         out.push({
-          check: ID10,
+          check: ID11,
           path,
           line: at === undefined ? 0 : firstLine + source.slice(0, at).split(`
 `).length - 1,
@@ -18834,7 +19403,7 @@ var publicCheck = {
       if (file.json !== undefined)
         report(file.path, file.json, file.text, 1);
     for (const rows of workspace.rows)
-      readFileSync20(join23(workspace.root, rows.path), "utf8").split(`
+      readFileSync20(join25(workspace.root, rows.path), "utf8").split(`
 `).forEach((raw, at) => {
         if (raw.trim() === "")
           return;
@@ -18847,9 +19416,9 @@ var publicCheck = {
 };
 
 // packs/docs/checks/src/checks/required-files.ts
-import { existsSync as existsSync19, readdirSync as readdirSync9, readFileSync as readFileSync21 } from "fs";
-import { join as join24 } from "path";
-var ID11 = "required-files";
+import { existsSync as existsSync20, readdirSync as readdirSync10, readFileSync as readFileSync21 } from "fs";
+import { join as join26 } from "path";
+var ID12 = "required-files";
 var CONTRACTS = [
   { kind: "ia", file: "ia.json" },
   { kind: "flow-ia", file: "ia.json" },
@@ -18860,12 +19429,12 @@ var BRAND_FILE = "brand-platform.json";
 var BLUEPRINT_FILE = "service-blueprint.json";
 var UNSETTLED = ["proposed-for-adopt", "open"];
 var violation = (path, message, line = 0) => ({
-  check: ID11,
+  check: ID12,
   path,
   line,
   message
 });
-var subdirs = (root, dir) => existsSync19(join24(root, dir)) ? readdirSync9(join24(root, dir), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
+var subdirs = (root, dir) => existsSync20(join26(root, dir)) ? readdirSync10(join26(root, dir), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
 function contractFolders(workspace) {
   const exclude = dataExclude(workspace.config);
   const skipped = (path) => exclude.some((entry) => excludes(entry, path));
@@ -18873,12 +19442,12 @@ function contractFolders(workspace) {
     const dir = `docs/${kind}/${app}`;
     if (skipped(dir))
       return [];
-    const markdown = readdirSync9(join24(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => `${dir}/${entry.name}`).filter((path) => !skipped(path)).sort()[0];
+    const markdown = readdirSync10(join26(workspace.root, dir), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => `${dir}/${entry.name}`).filter((path) => !skipped(path)).sort()[0];
     return markdown === undefined ? [] : [{ dir, file, markdown }];
   }));
 }
 function defect(root, path) {
-  const full = join24(root, path);
+  const full = join26(root, path);
   if (!isFile(full))
     return "\uC5C6\uB2E4";
   return readFileSync21(full, "utf8").trim().length === 0 ? "\uBE44\uC5B4 \uC788\uB2E4" : undefined;
@@ -18893,7 +19462,7 @@ function lineOf(text, pattern, from = 0) {
 }
 var hasText = (value) => typeof value === "string" ? value.trim().length > 0 : isRecord2(value) && Object.values(value).some((inner) => typeof inner === "string" && inner.trim().length > 0);
 function readJson(root, path) {
-  const text = readFileSync21(join24(root, path), "utf8");
+  const text = readFileSync21(join26(root, path), "utf8");
   return { text, json: parseJson(text).json };
 }
 function unsettled(path, text, json) {
@@ -18917,7 +19486,7 @@ function unsettled(path, text, json) {
 }
 var requiredFilesCheck = {
   info: {
-    id: ID11,
+    id: ID12,
     rules: ["DATA-22"],
     summary: "config.requiredFiles\uC758 \uD544\uC218 \uC815\uBCF8 \uD30C\uC77C, docs/(ia|flow-ia|brand-platform|service-blueprint)/<\uC571>/\uC758 \uC815\uBCF8 JSON, \uC11C\uBE44\uC2A4 \uBE14\uB8E8\uD504\uB9B0\uD2B8\uC758 brandPlatformRef\uC640 \uBE0C\uB79C\uB4DC \uD50C\uB7AB\uD3FC\uC758 \uBBF8\uACB0 \uC0C1\uD0DC \uBC29\uCE58 (DATA-22)"
   },
@@ -18954,14 +19523,14 @@ var requiredFilesCheck = {
 
 // packs/docs/checks/src/checks/prose-lint.ts
 import { readFileSync as readFileSync22 } from "fs";
-import { basename as basename5, join as join25 } from "path";
-var ID12 = "prose-lint";
+import { basename as basename5, join as join27 } from "path";
+var ID13 = "prose-lint";
 var DESIGN_FINAL_DOC = /^docs\/design\/[^/]+\/(?:(?:spec|product)\/)?[^/]+\.md$/;
 var ValeRuleFile = looseObject({
   rules: array(looseObject({ message: unknown().optional(), tokens: unknown().optional() })).nullish()
 });
 function loadProseRules(guideDir) {
-  const rulePath = join25(guideDir, "reference", "prose-lint.vale.yaml");
+  const rulePath = join27(guideDir, "reference", "prose-lint.vale.yaml");
   const parsed = ValeRuleFile.parse(Bun.YAML.parse(readFileSync22(rulePath, "utf8")));
   const out = [];
   for (const rule of parsed.rules ?? []) {
@@ -18979,7 +19548,7 @@ function loadProseRules(guideDir) {
 }
 var proseLintCheck = {
   info: {
-    id: ID12,
+    id: ID13,
     rules: ["DATA-21"],
     summary: "\uC124\uACC4\uC11C \uCD5C\uC885\uD310(docs/design/<\uB300\uC0C1>/\uACFC \uADF8 spec/\xB7product/\uC758 *.md)\uC758 \uBCC0\uACBD \uC774\uB825 \uBB38\uAD6C \uAE08\uC9C0 \uAC80\uC0AC (DATA-21); \uBB38\uC7A5 \uADDC\uC57D(BAN-3, TRNS-7, SLOP-2)\uC740 pack-writing \uC815\uBCF8 \uCC38\uC870",
     severity: "warning"
@@ -18993,11 +19562,11 @@ var proseLintCheck = {
       if (relPath.endsWith(".gen.md") || basename5(relPath).toUpperCase() === "CHANGELOG.MD") {
         continue;
       }
-      const text = readFileSync22(join25(workspace.root, relPath), "utf8");
+      const text = readFileSync22(join27(workspace.root, relPath), "utf8");
       for (const { line, text: prose } of proseLines(text))
         for (const rule of rules)
           if (rule.pattern.test(prose))
-            violations.push({ check: ID12, path: relPath, line, message: rule.message });
+            violations.push({ check: ID13, path: relPath, line, message: rule.message });
     }
     return violations;
   }
@@ -19005,7 +19574,7 @@ var proseLintCheck = {
 
 // packs/docs/checks/src/checks/schema.ts
 import { readFileSync as readFileSync23 } from "fs";
-import { join as join26 } from "path";
+import { join as join28 } from "path";
 
 // packs/docs/checks/src/schemas/common.ts
 var URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s]*$/;
@@ -19135,7 +19704,7 @@ function readOnlyProperties(schema, instance) {
 }
 
 // packs/docs/checks/src/checks/schema.ts
-var ID13 = "schema";
+var ID14 = "schema";
 var ROW_LIMIT = 20;
 function exampleArguments(file) {
   const answers = CLI_CONTRACT.test(file.path) && isRecord2(file.json) ? file.json["answers"] : undefined;
@@ -19182,7 +19751,7 @@ function jsonlLines(text) {
 }
 var schemaCheck = {
   info: {
-    id: ID13,
+    id: ID14,
     rules: ["DATA-2", "DATA-3", "DATA-16", "DATA-17"],
     summary: "\uB370\uC774\uD130 JSON\uC758 `$schema`\uC640 \uC815\uC218 `schemaVersion`, \uC2A4\uD0A4\uB9C8 \uAC80\uC99D, \uBAA9\uB85D \uC548 `id` \uC911\uBCF5, `readOnly` \uCE78, JSONL\uC758 \uC0AC\uC774\uB4DC\uCE74\uC640 \uD589 (DATA-2, DATA-3, DATA-16, DATA-17)"
   },
@@ -19202,7 +19771,7 @@ var schemaCheck = {
       return found;
     };
     const out = [];
-    const add = (path, message, line = 0) => void out.push({ check: ID13, path, line, message });
+    const add = (path, message, line = 0) => void out.push({ check: ID14, path, line, message });
     const readOnly = (path, compiled, value, line = 0) => {
       for (const pointer of readOnlyProperties(compiled, value))
         add(path, `${pointer}\uB294 \uC2A4\uD0A4\uB9C8\uAC00 readOnly\uB85C \uC815\uD55C \uCE78\uC774\uB2E4: \uACC4\uC0B0\uB418\uB294 \uAC12\uC740 \uB370\uC774\uD130\uC5D0 \uC4F0\uC9C0 \uC54A\uACE0 \uC0DD\uC131\uBB3C\uC5D0\uB9CC \uB0B8\uB2E4`, line);
@@ -19237,7 +19806,7 @@ var schemaCheck = {
       }
       for (const dup of duplicateIds(file.json, exampleArguments(file)))
         add(file.path, `${dup.pointer} \uBAA9\uB85D\uC5D0 id "${dup.id}"\uAC00 \uB450 \uBC88 \uB098\uC628\uB2E4`, secondLine(file.text, dup.id));
-      if (file.sidecar && !isFile(join26(workspace.root, rowsOf(file.path))))
+      if (file.sidecar && !isFile(join28(workspace.root, rowsOf(file.path))))
         add(file.path, `\uC0AC\uC774\uB4DC\uCE74\uAC00 \uC124\uBA85\uD558\uB294 ${rowsOf(file.path)}\uAC00 \uC5C6\uB2E4: \uB370\uC774\uD130\uB97C \uB450\uAC70\uB098 \uC0AC\uC774\uB4DC\uCE74\uB97C \uC9C0\uC6B4\uB2E4`);
     }
     for (const rows of workspace.rows)
@@ -19253,7 +19822,7 @@ function checkRows(workspace, rows, validatorFor, add) {
   const meta = rows.sidecar.json;
   if (rows.sidecar.parseError !== undefined || !isRecord2(meta))
     return;
-  const bytes = readFileSync23(join26(workspace.root, rows.path));
+  const bytes = readFileSync23(join28(workspace.root, rows.path));
   const lines = jsonlLines(bytes.toString("utf8"));
   const sidecar = rows.sidecar.path;
   if (Number.isInteger(meta["rows"]) && meta["rows"] !== lines.length)
@@ -19310,7 +19879,8 @@ var CHECKS = [
   vocabularyCheck,
   proseLintCheck,
   requiredFilesCheck,
-  externalDropCheck
+  externalDropCheck,
+  docNumberingCheck
 ];
 var definition = {
   packageJson: { name, version: version2 },
@@ -19323,7 +19893,7 @@ var definition = {
     const workspace = openWorkspace(root, config, context.skillDir);
     const violations = CHECKS.flatMap((check) => check.run(workspace, context));
     const ownInclude = config.include.length !== DEFAULT_INCLUDE.length || config.include.some((glob, at) => glob !== DEFAULT_INCLUDE[at]);
-    const pinned = ownInclude ? 0 : copiesIn(root).length + (existsSync20(join27(root, PINS_FILE)) ? 1 : 0);
+    const pinned = ownInclude ? 0 : copiesIn(root).length + (existsSync21(join29(root, PINS_FILE)) ? 1 : 0);
     const read = workspace.data.length + workspace.rows.length;
     const contract = () => ownInclude ? 0 : config.requiredFiles.length + contractFolders(workspace).length;
     return { violations, analysed: read > 0 ? read : pinned > 0 ? pinned : contract() };

@@ -8,13 +8,15 @@
       "scope": "workspace",
       "file": "package.json",
       "content": "{ \"name\": \"@clean/seeded\", \"private\": true, \"dependencies\": { \"effect\": \"^4.1.0\" } }\n",
-      "expect": "fail"
+      "expect": "fail",
+      "needs": "workspaces"
     },
     {
       "scope": "workspace",
       "file": "package.json",
       "content": "{ \"name\": \"@clean/seeded\", \"private\": true, \"dependencies\": { \"effect\": \"catalog:\", \"@clean/domain\": \"workspace:*\" } }\n",
-      "expect": "pass"
+      "expect": "pass",
+      "needs": "workspaces"
     }
   ]
 }

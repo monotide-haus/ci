@@ -27,7 +27,8 @@
       "scope": "entry",
       "file": "__seeded_layer_same_unit.ts",
       "content": "import { run } from \"./main.ts\";\nexport const again = run;\n",
-      "expect": "pass"
+      "expect": "pass",
+      "needs": "same-unit"
     },
     {
       "scope": "backend",

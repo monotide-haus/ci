@@ -1,5 +1,44 @@
 # Changelog
 
+## v1.13.0 - 2026-12-28
+
+`actions/pack-check` carries `cli-design` 4.1.0, `docs` 14.1.0, `effect-ts` 34.4.0, `rust` 9.1.0, `stack-standard` 9.2.0
+and `writing` 3.1.0. `docs` is a new major: write `14.1.0` in `.agent-packs.yaml` in the pull request that moves the
+action to this release, or the `docs` check stops with exit 2. The others keep their major, so a declared version of that
+major still runs.
+
+### Changed
+
+- `effect-ts` seeds end in seconds to minutes instead of up to half an hour: the repository is read once, and each seed
+  is judged by its own check. A seed that the shape of the repository cannot prove is listed as `skip` with the reason
+  instead of failing as `MISS`, and the last line names the checks that no failing seed ran for. A repository that sets
+  `config.seed.command` still runs that command once for each seed.
+- `seeds.yml`: `public: true` together with `scope` stops with an error.
+
+### What can newly fail, and what to do
+
+`docs` 14:
+
+- New check `doc-numbering` (DATA-24): a Markdown document under `docs/` starts with a three-digit number,
+  `NNN-<slug>.md` in lower-case kebab case (`000-`, then `010-`, `020-`; `011-` goes between `010-` and `020-`), and no
+  two in one folder share a number. Unnumbered names, two-digit numbers and suffixes such as `05a-` fail; each finding
+  names the next free number. Folders are not numbered.
+- Not numbered: `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `LICENSE.md`, `SECURITY.md`,
+  `SUMMARY.md`, `index.md`, `STATUS.md` beside `status.json`, names that start with `_`, generated `*.gen.md`, files
+  under `docs/schemas/`, the chapters of `docs/design/<target>/` and of its `spec/` and `product/` folders, folders of a
+  documentation site (a `meta.json` in the folder or above it, up to `docs/`), and names with a numbering of their own
+  (`RFC-0022.md`, `0001-<slug>.md`, `2026-12-28-<slug>.md`, `1.2.0.md`).
+- What to do: rename the documents and fix the links to them, then run `render` again where a generated page lists them.
+  For documents that have to keep their names, add them to `config.exclude` of `docs`, which also takes them out of the
+  other `docs` checks. A baseline takes no new rows, so this finding cannot be adopted into one.
+- `citations` (DATA-8) also catches a three-digit document path (`docs/system/080-records.md`) that a code comment names
+  without an anchor.
+
+All six packs:
+
+- A dated baseline row lies at most 90 days ahead (UTC). Rows that are already further ahead only warn; a change that
+  adds one fails, and `--adopt-baseline`, `--readopt-baseline` and `--migrate-baseline` refuse a later `--expires`.
+
 ## v1.12.0 - 2026-12-28
 
 Every pack of `actions/pack-check` moves to a new major version: `cli-design` 3.2.0 to 4.0.2, `docs` 12.4.0 to 13.0.2,
