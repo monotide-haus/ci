@@ -1,0 +1,18 @@
+{
+  "schema": "structure-counts/1",
+  "counts": [
+    {
+      "id": "requires-empty",
+      "title": "빈 requires",
+      "count": 24,
+      "better": "lower"
+    },
+    {
+      "id": "events-unsubscribed",
+      "title": "받는 곳 없는 이벤트",
+      "count": 109,
+      "of": 164,
+      "better": "lower"
+    }
+  ]
+}

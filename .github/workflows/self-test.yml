@@ -162,6 +162,34 @@ jobs:
           pack: stack-standard
           root: fixtures/ts
 
+      - name: structure-delta tables, comment and failures
+        run: scripts/test-structure-delta.sh
+
+      # On this pull request: the merge base comes from the real API. The token cannot write comments, so the report
+      # step ends in the job summary with one notice.
+      - name: structure-delta asks whether there is anything to count
+        id: structure
+        uses: ./actions/structure-delta
+        with:
+          mode: size
+          min-files: 1
+
+      - uses: ./actions/structure-delta
+        if: steps.structure.outputs.large == 'true'
+        with:
+          before-file: fixtures/structure-delta/better/before.json
+          after-file: fixtures/structure-delta/better/after.json
+          before-sha: ${{ steps.structure.outputs.before-sha }}
+          after-sha: ${{ steps.structure.outputs.after-sha }}
+          min-files: 1
+
+      - name: The pull request is counted from its merge base
+        if: github.event_name == 'pull_request'
+        env:
+          LARGE: ${{ steps.structure.outputs.large }}
+          BEFORE: ${{ steps.structure.outputs.before-sha }}
+        run: '[ "$LARGE" = true ] && [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]'
+
   rust:
     name: rust fixture
     uses: ./.github/workflows/rust.yml

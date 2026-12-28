@@ -19,8 +19,9 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | `actions/buildkit` | 공유 BuildKit 데몬을 키로 고르고 `docker buildx`를 연결한다 |
 | `actions/skip-tested-tree` | PR에서 통과한 트리와 같은 main 커밋이면 검사를 건너뛴다 |
 | `actions/pack-check` | 함께 커밋한 팩 검사를 돌린다. 토큰과 비공개 레지스트리를 쓰지 않는다 |
+| `actions/structure-delta` | 큰 PR이 저장소의 구조의 수를 어떻게 바꾸는지 PR 댓글과 job summary에 보인다(아래 「구조의 수」) |
 | `renovate/default.json` | 공용 Renovate preset |
-| `fixtures/` | 자체 검사용 최소 프로젝트(Rust, TypeScript, Flutter, Swift) |
+| `fixtures/` | 자체 검사용 최소 프로젝트(Rust, TypeScript, Flutter, Swift)와 `structure-delta`의 표 fixture |
 | `scripts/check-policy.sh` | 이 저장소가 스스로 지키는 규칙(SHA 고정, `runs-on` 기본값 없음, `timeout-minutes`, `permissions`) 검사 |
 
 모든 workflow의 첫 단계는 `skip-tested-tree`다. main push에서 같은 트리가 PR에서 이미 통과했으면 나머지를 건너뛰고, PR 실행이 끝까지 통과하면 그 트리를 기록한다.
@@ -160,6 +161,109 @@ jobs:
 ```
 
 TypeScript 도구(`config.tool: ["bun", "<파일>"]`)는 `cargo` 대신 `bun install --frozen-lockfile`을 먼저 돌린다.
+
+## 구조의 수
+
+큰 PR이 저장소 구조의 수(받는 곳 없는 이벤트, 감싼 포트 같은 것)를 어떻게 바꾸는지 PR에 보인다. 수는 보이기만 한다. 수가 나빠져도 job은 실패하지 않는다.
+
+PR이 파일을 `min-files`(기본 100)개 이상 바꾸거나, 더한 줄과 지운 줄이 합해 `min-lines`(기본 5000)줄 이상이면 큰 PR이다. 세는 일은 호출하는 저장소가 하고, action은 센 파일 둘을 받아 표를 쓴다. 파일의 모양은 다음과 같다. `of`는 선택이고 `better`는 `lower`나 `higher`다. 그 밖의 필드는 읽지 않는다.
+
+```json
+{"schema":"structure-counts/1","counts":[{"id":"events-unsubscribed","title":"받는 곳 없는 이벤트","count":109,"of":164,"better":"lower"}]}
+```
+
+| `mode` | 하는 일 |
+|---|---|
+| `size` | 세기 전에 부른다. output `large`(`true`/`false`)와, `true`일 때 셀 커밋 `before-sha`(머지 기준)와 `after-sha`(head)를 낸다. 한도 아래로 줄어든 PR도 댓글이 이미 있으면 `true`다 |
+| `report`(기본) | `before-file`, `after-file`, `before-sha`, `after-sha`를 받아 PR 댓글 하나와 job summary에 표를 쓴다 |
+
+두 mode 모두 `min-files`, `min-lines`, `github-token`(기본 `github.token`)을 받는다. 한도를 바꾸면 두 호출에 같이 적는다.
+
+- 댓글은 숨은 표시 줄로 찾아 push마다 고친다. PR이 한도 아래로 줄어도 지우지 않고 지금 수로 고친다. 한도 아래이고 댓글이 없으면 아무것도 하지 않고 로그에 적는다.
+- 파일이 없거나 읽지 못하면 그쪽을 「못 읽음」으로 쓰고 까닭을 적는다. 0으로 쓰지 않는다.
+- 댓글을 쓸 수 없는 토큰(fork의 PR, `pull-requests: write` 없음)에서는 job summary에만 쓰고 notice를 하나 남긴다.
+- action 자신의 실패는 warning이고 job은 성공한다. 세는 step은 호출하는 쪽의 것이므로 `continue-on-error: true`를 둔다.
+- `pull_request`에서만 동작한다. `gh`와 `jq`가 필요하다.
+- 댓글의 둘째 줄 `<!-- structure-delta/1 {…} -->`은 같은 수를 기계가 읽는 JSON 한 줄이다. `before`, `after`(커밋 SHA)와 `counts`(`id`, `title`, `better`, `before`, `after`)가 있다. `counts`의 `before`, `after`는 `{"count","of"}`이고 그쪽에 그 `id`가 없으면 `null`이다. 읽지 못한 쪽이 있으면 `"unread":{"before":"까닭"}`이 더 있다.
+
+`<세는 명령>`은 체크아웃한 커밋의 `structure-counts/1` JSON을 표준 출력에 내는 호출하는 쪽의 명령이다(예: `<도구> counts --json`). 머지 기준 커밋의 수는 커밋 SHA를 키로 `actions/cache`에 둔다. PR 실행이 저장한 캐시는 그 PR만 읽으므로, main을 한 번만 세려면 main push에서 세어 저장한다(`count-main`). 캐시가 없으면 PR이 직접 센다. 키에 세는 도구의 버전을 넣어 도구가 바뀌면 다시 세게 한다.
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  count-main:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@<커밋 SHA>
+        with:
+          persist-credentials: false
+      - continue-on-error: true
+        run: <세는 명령> > "$RUNNER_TEMP/before.tmp" && mv "$RUNNER_TEMP/before.tmp" "$RUNNER_TEMP/before.json"
+      - uses: actions/cache/save@<커밋 SHA>
+        with:
+          path: ${{ runner.temp }}/before.json
+          key: structure-counts-<도구 버전>-${{ github.sha }}
+
+  structure:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: monotide-haus/ci/actions/structure-delta@<커밋 SHA>
+        id: size
+        with:
+          mode: size
+      - if: steps.size.outputs.large == 'true'
+        id: base
+        uses: actions/cache@<커밋 SHA>
+        with:
+          path: ${{ runner.temp }}/before.json
+          key: structure-counts-<도구 버전>-${{ steps.size.outputs.before-sha }}
+      - if: steps.size.outputs.large == 'true' && steps.base.outputs.cache-hit != 'true'
+        uses: actions/checkout@<커밋 SHA>
+        with:
+          ref: ${{ steps.size.outputs.before-sha }}
+          path: before
+          persist-credentials: false
+      - if: steps.size.outputs.large == 'true' && steps.base.outputs.cache-hit != 'true'
+        continue-on-error: true
+        working-directory: before
+        # 다 센 뒤에 옮긴다. 세다 만 파일은 캐시에 남지 않는다
+        run: <세는 명령> > "$RUNNER_TEMP/before.tmp" && mv "$RUNNER_TEMP/before.tmp" "$RUNNER_TEMP/before.json"
+      - if: steps.size.outputs.large == 'true'
+        uses: actions/checkout@<커밋 SHA>
+        with:
+          ref: ${{ steps.size.outputs.after-sha }}
+          path: after
+          persist-credentials: false
+      - if: steps.size.outputs.large == 'true'
+        continue-on-error: true
+        working-directory: after
+        run: <세는 명령> > "$RUNNER_TEMP/after.json"
+      - if: steps.size.outputs.large == 'true'
+        uses: monotide-haus/ci/actions/structure-delta@<커밋 SHA>
+        with:
+          before-file: ${{ runner.temp }}/before.json
+          after-file: ${{ runner.temp }}/after.json
+          before-sha: ${{ steps.size.outputs.before-sha }}
+          after-sha: ${{ steps.size.outputs.after-sha }}
+```
 
 ## 러너 종류별 캐시
 

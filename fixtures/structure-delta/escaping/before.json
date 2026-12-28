@@ -1,0 +1,11 @@
+{
+  "schema": "structure-counts/1",
+  "counts": [
+    {
+      "id": "marks",
+      "title": "화살표 --> 와 <!-- 와 | 가 든 제목",
+      "count": 2,
+      "better": "lower"
+    }
+  ]
+}
