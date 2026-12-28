@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a reusable workflow, composite action or preset that does not work as documented
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Workflow or action
+      options:
+        - ".github/workflows/flutter.yml"
+        - ".github/workflows/rust.yml"
+        - ".github/workflows/seeds.yml"
+        - ".github/workflows/swift.yml"
+        - ".github/workflows/ts.yml"
+        - "actions/buildkit"
+        - "actions/pack-check"
+        - "actions/rust-cache"
+        - "actions/setup-bun"
+        - "actions/setup-flutter"
+        - "actions/setup-rust"
+        - "actions/skip-tested-tree"
+        - "actions/structure-delta"
+        - "renovate/default.json"
+        - "Other"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The ref your workflow pins.
+      placeholder: "e.g. a commit SHA with its # vX.Y.Z comment"
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened
+      description: Include the exact error output. Remove secrets and host names first.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: run
+    attributes:
+      label: A run to look at
+      description: Link to a workflow run that shows the problem, if it is public.
+    validations:
+      required: false
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The calling workflow, with its runner, inputs and the files the step reads. Remove secrets, host names and private runner labels first.
+      render: yaml
+    validations:
+      required: false

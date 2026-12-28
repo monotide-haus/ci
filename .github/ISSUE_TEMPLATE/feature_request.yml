@@ -1,0 +1,30 @@
+name: Feature request
+description: Propose a change to a reusable workflow, composite action or preset
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - "Reusable workflow (.github/workflows)"
+        - "Composite action (actions)"
+        - "Pack check (actions/pack-check)"
+        - "Renovate preset (renovate)"
+        - "Documentation"
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem
+      description: What does a repository that uses this one have to do today, and why does that hurt?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The input, output or behaviour to add or change, and what a caller would write.
+    validations:
+      required: true
