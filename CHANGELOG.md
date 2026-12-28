@@ -7,10 +7,10 @@
 - Renovate preset: `@monotide/canon` is raised everywhere a repository names it. Besides `package.json` and `mise.toml`,
   the preset finds `@monotide/canon@x.y.z` in workflows, in scripts (`.ts`, `.js`, `.sh`) and in wrappers without an
   extension under `tools/`, `scripts/` and `bin/`, and `canon_version=x.y.z` in the same files. All places of one
-  repository move in one pull request, which merges by itself once CI passes, a 0.x minor included; a new major waits
-  for a person. A repository that extends the preset without a tag has this at once; one that names a tag
-  (`renovate/default#v1.8.0`) has it when the tag moves to this release. A repository whose canon is older than 0.63
-  runs `canon migrate` once first.
+  repository move in one pull request. It merges by itself once CI passes, a 0.x minor included, when every place names
+  0.63.0 or newer. While one names an older version it waits for a person, who runs `canon migrate` first. A new major
+  waits too. A repository that extends the preset without a tag has this at once; one that names a tag
+  (`renovate/default#v1.8.0`) has it when the tag moves to this release.
 
 ## v1.13.1 - 2026-12-28
 
