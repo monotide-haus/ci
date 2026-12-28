@@ -1,0 +1,32 @@
+{
+  "check": "no-json-parse",
+  "rules": [
+    "SCH-1"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_json_parse.ts",
+      "content": "export const read = (text: string): unknown => JSON.parse(text);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_json_schema.ts",
+      "content": "import { Schema } from \"effect\";\nexport const read = Schema.decodeUnknown(Schema.fromJsonString(Schema.Struct({ a: Schema.String })));\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_json_response.ts",
+      "content": "export const read = (text: string): Promise<unknown> => new Response(text).json();\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_json_zod_in_effect.ts",
+      "content": "import * as z from \"zod\";\nexport const read = (text: string): unknown => z.object({ a: z.string() }).parse(JSON.parse(text));\n",
+      "expect": "fail"
+    }
+  ]
+}

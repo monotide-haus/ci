@@ -1,0 +1,56 @@
+{
+  "check": "no-parallel-typecheck",
+  "rules": [
+    "enforcement/no-parallel-typecheck"
+  ],
+  "seeds": [
+    {
+      "scope": "tools",
+      "file": "__seeded_parallel_workers.ts",
+      "content": "const projects = [\"tsconfig.json\", \"apps/web/tsconfig.json\", \"packages/domain/tsconfig.json\"];\nlet next = 0;\nasync function worker(): Promise<void> {\n  while (true) {\n    const project = projects[next++];\n    if (project === undefined) return;\n    const run = Bun.spawn([\"effect-tsgo\", \"tsc\", \"--noEmit\", \"-p\", project], { stdout: \"pipe\" });\n    await Promise.all([run.exited, new Response(run.stdout).text()]);\n  }\n}\nawait Promise.all(Array.from({ length: 6 }, () => worker()));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_parallel_loop.sh",
+      "content": "for p in packages/* apps/*; do\n  (cd \"$p\" && effect-tsgo tsc --noEmit -p tsconfig.json) &\ndone\nwait\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_parallel_xargs.sh",
+      "content": "ls -d packages/* | xargs -P 8 -I{} node_modules/.bin/tsc --noEmit -p {}/tsconfig.json\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_single_streams.ts",
+      "content": "const run = Bun.spawn([\"effect-tsgo\", \"tsc\", \"--noEmit\", \"-p\", \"tsconfig.json\"], { stdout: \"pipe\", stderr: \"pipe\" });\nawait Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_single_beside_others.ts",
+      "content": "const run = async (command: ReadonlyArray<string>): Promise<number> => Bun.spawn([...command]).exited;\nawait Promise.all([run([\"effect-tsgo\", \"tsc\", \"--noEmit\"]), run([\"vp\", \"lint\"]), run([\"bun\", \"test\"])]);\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "tools",
+      "file": "__seeded_single_in_turn.sh",
+      "content": "for p in packages/* apps/*; do\n  (cd \"$p\" && effect-tsgo tsc --noEmit -p tsconfig.json) || exit 1\ndone\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_parallel_types.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  types:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          for p in packages/* apps/*; do\n            (cd \"$p\" && bunx effect-tsgo tsc --noEmit -p tsconfig.json) &\n          done\n          wait\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workflows",
+      "file": "__seeded_single_types.yml",
+      "content": "name: seeded\non: pull_request\njobs:\n  types:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          bunx effect-tsgo tsc --noEmit -p tsconfig.json &\n          bun run build &\n          wait\n",
+      "expect": "pass"
+    }
+  ]
+}

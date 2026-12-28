@@ -1,0 +1,17 @@
+{
+  "check": "stack-banned-packages",
+  "seeds": [
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-banned\",\n  \"dependencies\": {\n    \"axios\": \"^1.7.0\"\n  }\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-clean\",\n  \"dependencies\": {\n    \"effect\": \"catalog:\"\n  }\n}\n",
+      "expect": "pass"
+    }
+  ]
+}

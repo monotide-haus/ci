@@ -1,0 +1,69 @@
+{
+  "check": "silent-drop",
+  "rules": [
+    "ERR-9",
+    "OBS-8"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_all.ts",
+      "content": "import { Effect } from \"effect\";\nexport const quiet = (effect: Effect.Effect<void, Error>) =>\n  // failure-policy: the next pass tries again; the seed proves a reason does not excuse losing the cause\n  effect.pipe(Effect.catchCause(() => Effect.void));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_excused.ts",
+      "content": "export const close = (end: () => void) => {\n  try {\n    end();\n  } catch (_error) {\n    // failure-policy: closing twice is allowed; the seed proves a reason does not excuse an empty catch\n  }\n};\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_named.ts",
+      "content": "import { Effect } from \"effect\";\nexport const noted = (effect: Effect.Effect<void, { readonly _tag: \"Gone\" }>) =>\n  effect.pipe(Effect.catchTag(\"Gone\", () => Effect.logDebug(\"gone\")));\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_tapped.ts",
+      "content": "import { Effect } from \"effect\";\nexport const noted = (effect: Effect.Effect<void, Error>) =>\n  effect.pipe(\n    Effect.tapError((error) => Effect.logWarning(\"failed\", error)),\n    // failure-policy: logged by the step above\n    Effect.catch(() => Effect.void),\n  );\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_tapped_mute.ts",
+      "content": "import { Effect } from \"effect\";\nexport const quiet = (effect: Effect.Effect<void, Error>, release: Effect.Effect<void>) =>\n  effect.pipe(\n    Effect.tapError(() => release),\n    // failure-policy: a tap that logs nothing records nothing\n    Effect.catch(() => Effect.void),\n  );\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_console.ts",
+      "content": "import { Effect } from \"effect\";\nexport const noted = (effect: Effect.Effect<void, Error>, deviceLog: (line: object) => void) =>\n  effect.pipe(\n    // failure-policy: each handler writes a line\n    Effect.catch(() => {\n      console.warn(\"failed\");\n      return Effect.void;\n    }),\n    Effect.catch(() => {\n      deviceLog({ event: \"failed\" });\n      return Effect.void;\n    }),\n  );\nexport class Closer {\n  constructor(private readonly logger: { warn: (line: string) => void }) {}\n  close(effect: Effect.Effect<void, Error>) {\n    // failure-policy: the logger writes a line\n    return effect.pipe(Effect.catch(() => {\n      this.logger.warn(\"failed\");\n      return Effect.void;\n    }));\n  }\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_tapped_other.ts",
+      "content": "import { Effect } from \"effect\";\nexport const quiet = (effect: Effect.Effect<void, Error>) =>\n  effect.pipe(\n    Effect.tapDefect((defect) => Effect.logError(\"died\", defect)),\n    // failure-policy: the tap above sees defects, this catch drops typed failures\n    Effect.catch(() => Effect.void),\n  );\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_tapped_cause.ts",
+      "content": "import { Effect } from \"effect\";\nexport const noted = (effect: Effect.Effect<void, Error>) =>\n  effect.pipe(\n    Effect.tapCause((cause) => Effect.logError(\"failed\", cause)),\n    Effect.asVoid,\n    // failure-policy: the step above records every cause\n    Effect.catchCause(() => Effect.void),\n  );\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_tapped_steps.ts",
+      "content": "import { Effect } from \"effect\";\nexport const noted = (effect: Effect.Effect<void, Error>) =>\n  effect.pipe(\n    Effect.tapError((error) => Effect.logError(\"failed\", error)),\n    Effect.delay(\"1 second\"),\n    Effect.timed,\n    Effect.onExit(() => Effect.void),\n    Effect.tap(() => Effect.logInfo(\"done\")),\n    // failure-policy: the first step records every typed failure\n    Effect.catch(() => Effect.void),\n  );\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_drop_tapped_by_name.ts",
+      "content": "import { Effect } from \"effect\";\nexport const quiet = (effect: Effect.Effect<void, Error>, recover: () => Effect.Effect<void, Error>) =>\n  effect.pipe(\n    Effect.tapError((error) => Effect.logError(\"failed\", error)),\n    Effect.catchTag(\"Error\", recover),\n    // failure-policy: what `recover` fails with is not on record\n    Effect.catch(() => Effect.void),\n  );\n",
+      "expect": "fail"
+    }
+  ]
+}

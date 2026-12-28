@@ -1,0 +1,17 @@
+{
+  "check": "stack-no-second-lint",
+  "seeds": [
+    {
+      "scope": "root",
+      "file": "biome.json",
+      "content": "{}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{\n  \"name\": \"@clean/seeded-lint-ok\",\n  \"dependencies\": {\n    \"effect\": \"catalog:\"\n  }\n}\n",
+      "expect": "pass"
+    }
+  ]
+}

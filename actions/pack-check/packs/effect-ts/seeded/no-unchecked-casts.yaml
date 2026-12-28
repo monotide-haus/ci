@@ -1,0 +1,50 @@
+{
+  "check": "no-unchecked-casts",
+  "rules": [
+    "STY-8"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_cast.ts",
+      "content": "export const count = (value: string): number => value as unknown as number;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cast_plain.ts",
+      "content": "export const count = (value: string | number): number => value as number;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cast_angle.ts",
+      "content": "export const count = (value: string | number): number => <number>value;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cast_non_null.ts",
+      "content": "export const first = (values: ReadonlyArray<string>): string => values[0]!;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cast_no_reason.ts",
+      "content": "// unchecked-cast:\nexport const count = (value: string | number): number => value as number;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cast_reason.ts",
+      "content": "// unchecked-cast: the seed proves the documented exception\nexport const count = (value: string | number): number => value as number;\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_satisfies.ts",
+      "content": "export const limits = { max: 3 } satisfies Record<string, number>;\nexport const kinds = [\"a\", \"b\"] as const;\nexport const isKind = (value: string): boolean => (kinds satisfies ReadonlyArray<string> as ReadonlyArray<string>).includes(value);\nexport const state = { seen: [] as string[], last: undefined as string | undefined };\n",
+      "expect": "pass"
+    }
+  ]
+}

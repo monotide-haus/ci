@@ -1,0 +1,20 @@
+{
+  "check": "single-version",
+  "rules": [
+    "ENF-9"
+  ],
+  "seeds": [
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{ \"name\": \"@clean/seeded\", \"private\": true, \"dependencies\": { \"effect\": \"^4.1.0\" } }\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "workspace",
+      "file": "package.json",
+      "content": "{ \"name\": \"@clean/seeded\", \"private\": true, \"dependencies\": { \"effect\": \"catalog:\", \"@clean/domain\": \"workspace:*\" } }\n",
+      "expect": "pass"
+    }
+  ]
+}
