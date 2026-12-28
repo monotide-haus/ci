@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How to use the workflows and actions
+    url: https://github.com/monotide-haus/ci/blob/main/README.md
+    about: The inputs of each reusable workflow and action are listed in the README. It is written in Korean.
