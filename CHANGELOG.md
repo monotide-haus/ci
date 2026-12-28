@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.11.0 - 2026-12-28
+
+### Changed
+
+- `ts.yml`: `fetch-depth` defaults to 2 (was 1). A check that compares a file with the base branch, such as a baseline that
+  may only shrink, had no base to read and passed with a warning. A caller that sets `fetch-depth` itself sees no change.
+
 ## v1.10.0 - 2026-12-27
 
 ### Added
