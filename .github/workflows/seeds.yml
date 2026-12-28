@@ -1,0 +1,242 @@
+name: Seeds
+
+# `pack-<name> seed` plants a violation of each check in the repository itself and fails when a check stays silent: a
+# check that reads nothing passes every pull request. Call it on a schedule, by commit SHA; see README.md. It never
+# skips a tree that was tested before. On the default branch it keeps one issue with the names of the silent checks.
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner labels as a JSON array string, e.g. ["ubuntu-24.04"]. No default: the caller names its runner.'
+        required: true
+        type: string
+      cache:
+        description: "`node` (the runner's own bun and package cache) or `github` (GitHub Actions cache)."
+        required: true
+        type: string
+      working-directory:
+        description: Directory of the package.json that pins `packageManager` and holds bun.lock and .agent-packs.yaml.
+        required: false
+        type: string
+        default: .
+      packs:
+        description: Names of the packs to seed, separated by spaces or newlines. Each runs `pack-<name> seed`.
+        required: false
+        type: string
+        default: effect-ts
+      scope:
+        description: >-
+          For a repository that does not install its packs as dependencies: their npm scope, e.g. `@acme`. Each pack then
+          runs as `bunx <scope>/pack-<name>@<version>`, with the version .agent-packs.yaml declares. Empty runs the
+          installed program and downloads nothing.
+        required: false
+        type: string
+        default: ""
+      registry:
+        description: With `scope`, the npm registry bunx fetches the pack from. Empty uses the configured one.
+        required: false
+        type: string
+        default: ""
+      sparse-checkout:
+        description: >-
+          Newline-separated gitignore-style patterns (non-cone mode) for the checkout, e.g. `/*` and `!/vendors/`. Must keep the
+          working directory and the files the checks read. Empty checks out the whole repository.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Minutes the seeds may take. A seed runs the whole check of its pack once.
+        required: false
+        type: number
+        default: 30
+      labels:
+        description: Comma-separated labels of the issue when it is opened, e.g. the one that names its owner.
+        required: false
+        type: string
+        default: ""
+      report-only:
+        description: >-
+          Only set the output and write the job summary: the job passes with silent checks and no issue is touched. For a
+          caller that judges the output itself.
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      silent:
+        description: The checks that stayed silent on their seed, as `<pack>/<check>`, separated by spaces.
+        value: ${{ jobs.seeds.outputs.silent }}
+    secrets:
+      NPM_TOKEN:
+        description: Token for the private npm scope, read by the repository's bunfig.toml as ${NPM_TOKEN}. Leave out for public packages only.
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  seeds:
+    name: seeds
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    # above `timeout-minutes` of the seeds step, so that a run that hangs is still reported
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    outputs:
+      silent: ${{ steps.report.outputs.silent }}
+    steps:
+      - name: Forget the sparse patterns a reused workspace kept
+        working-directory: ${{ github.workspace }}
+        run: rm -f .git/info/sparse-checkout
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: ${{ inputs.sparse-checkout }}
+          sparse-checkout-cone-mode: false
+          # the repository's own code runs below and this job may write issues: no token is left in .git/config
+          persist-credentials: false
+
+      - name: Set up bun
+        uses: monotide-haus/ci/actions/setup-bun@ae802aede5b94a1544d79c8a8b4bdfa3a3518fb9
+        with:
+          cache: ${{ inputs.cache }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: bun install
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: bun install --frozen-lockfile
+
+      # Records each pack's output and exit code; the next step judges them.
+      - name: Seeds
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        env:
+          # only a pack fetched here needs it
+          NPM_TOKEN: ${{ inputs.scope != '' && secrets.NPM_TOKEN || '' }}
+          PACKS: ${{ inputs.packs }}
+          SCOPE: ${{ inputs.scope }}
+          REGISTRY: ${{ inputs.registry }}
+        run: |
+          set -uo pipefail
+          set +e  # a failing run is recorded here and judged by the next step, and the other packs still run
+          out=$RUNNER_TEMP/seeds
+          rm -rf "$out" && mkdir -p "$out" || exit 1
+          # `read -d ''` ends at the end of the input with status 1
+          read -r -d '' -a packs <<< "$PACKS" || true
+          if [ "${#packs[@]}" -eq 0 ]; then echo "::error::packs is empty"; exit 1; fi
+          for pack in "${packs[@]}"; do
+            if ! [[ "$pack" =~ ^[a-z][a-z0-9-]*$ ]]; then echo "::error::not a pack name: $pack"; exit 1; fi
+            if [ -z "$SCOPE" ]; then
+              program=(bunx --no-install --bun "pack-$pack")
+            else
+              version=$(PACK=$pack bun -e '
+                const declared = Bun.YAML.parse(await Bun.file(".agent-packs.yaml").text())?.packs?.[process.env.PACK]?.version;
+                if (!/^\d+\.\d+\.\d+$/.test(declared)) process.exit(1);
+                console.log(declared);
+              ') || { echo "::error::.agent-packs.yaml declares no version of $pack"; exit 1; }
+              program=(bunx --bun)
+              if [ -n "$REGISTRY" ]; then program+=(--registry "$REGISTRY"); fi
+              program+=("$SCOPE/pack-$pack@$version")
+            fi
+            echo "::group::pack-$pack seed"
+            "${program[@]}" seed 2>&1 | tee "$out/$pack.log"
+            echo "${PIPESTATUS[0]}" > "$out/$pack.status"
+            echo "::endgroup::"
+          done
+
+      - name: Report
+        id: report
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PACKS: ${{ inputs.packs }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          LABELS: ${{ inputs.labels }}
+          REPORT_ONLY: ${{ inputs.report-only }}
+        with:
+          script: |
+            const fs = require('fs')
+            const read = (path) => (fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : '')
+            const silent = new Set()
+            const noisy = new Set()
+            const unfinished = []
+            const misses = []
+            for (const pack of process.env.PACKS.split(/\s+/).filter(Boolean)) {
+              const log = read(`${process.env.RUNNER_TEMP}/seeds/${pack}.log`)
+              const status = read(`${process.env.RUNNER_TEMP}/seeds/${pack}.status`).trim()
+              // `MISS <pack>/<check> <fail|warn|pass> <scope> <path> (exit N)`; `pass` is a valid file a check must leave alone
+              const missed = [...log.matchAll(/^MISS (\S+) (fail|warn|pass) .*$/gm)]
+              for (const [line, check, expect] of missed) {
+                ;(expect === 'pass' ? noisy : silent).add(check)
+                misses.push(line)
+              }
+              // the last line counts what was planted: a run that planted nothing, or ended before it, proves nothing
+              const planted = Number(log.match(/^pack-\S+ seed: .*?\b(\d+) seed\(s\)/m)?.[1] ?? 0)
+              if (planted > 0 && (status === '0' || (status === '1' && missed.length > 0))) continue
+              // only the program's own messages go into the issue: unlike the log, its text is not masked
+              const said = log.split('\n').filter((line) => line.startsWith(`pack-${pack}`)).slice(-5)
+              const why = status === '' ? 'the job stopped before the seeds finished' : planted === 0 ? `exit ${status}, no seed was planted` : `exit ${status}`
+              unfinished.push([`- \`pack-${pack} seed\`: ${why}`, ...said.map((line) => `  - ${line}`)].join('\n'))
+            }
+            core.setOutput('silent', [...silent].join(' '))
+
+            const failed = silent.size > 0 || noisy.size > 0 || unfinished.length > 0
+            const list = (checks) => [...checks].map((check) => `- \`${check}\``).join('\n')
+            const sections = [
+              silent.size > 0 && `## Silent checks\n\nThe seeded violation passed.\n\n${list(silent)}`,
+              noisy.size > 0 && `## Checks that report a valid file\n\n${list(noisy)}`,
+              unfinished.length > 0 && `## Seeds that could not run\n\nNo check of these packs is proven.\n\n${unfinished.join('\n')}`,
+              misses.length > 0 && `## Seeds\n\n\`\`\`\n${misses.join('\n')}\n\`\`\``,
+            ].filter(Boolean)
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            await core.summary.addRaw(failed ? sections.join('\n\n') : 'Every check fired on its seed.', true).write()
+
+            if (process.env.REPORT_ONLY === 'true') return
+            const names = [...silent, ...noisy]
+            if (failed) core.setFailed(names.length > 0 ? `seeds missed: ${names.join(', ')}` : 'the seeds could not run')
+
+            // the issue speaks for the default branch: a pull request or another branch only fails its own run
+            const { data: repository } = await github.rest.repos.get(context.repo)
+            if (context.ref !== `refs/heads/${repository.default_branch}`) return
+            const directory = process.env.WORKING_DIRECTORY
+            const marker = `<!-- seeds:${directory} -->`
+            const open = (
+              await github.paginate(github.rest.issues.listForRepo, {
+                ...context.repo,
+                state: 'open',
+                creator: 'github-actions[bot]',
+                per_page: 100,
+              })
+            ).find((issue) => !issue.pull_request && issue.body?.includes(marker))
+
+            if (!failed) {
+              if (!open) return
+              const issue_number = open.number
+              await github.rest.issues.createComment({ ...context.repo, issue_number, body: `Every check fired on its seed again: ${run}` })
+              await github.rest.issues.update({ ...context.repo, issue_number, state: 'closed', state_reason: 'completed' })
+              return
+            }
+
+            const where = directory === '.' ? '' : ` in ${directory}`
+            const what = names.length > 0 ? `Checks that miss their seed${where}: ${names.join(', ')}` : `Seeds could not run${where}`
+            const title = what.length > 200 ? `${what.slice(0, 199)}…` : what
+            // what is wrong, without the run's own details: a comment is added only when it changes
+            const state = `<!-- seeds-state: ${[...names, unfinished.length].join(' ')} -->`
+            const body = [
+              marker,
+              state,
+              `\`pack-<name> seed\` plants a violation of each check in this repository and expects the check to report it. Last run on ${context.sha}: ${run}`,
+              ...sections,
+              'Every run on the default branch updates this issue, and closes it when every check fires.',
+            ].join('\n\n')
+
+            if (!open) {
+              const labels = process.env.LABELS.split(/[,\n]/).map((label) => label.trim()).filter(Boolean)
+              await github.rest.issues.create({ ...context.repo, title, body, labels })
+              return
+            }
+            const issue_number = open.number
+            const changed = !open.body.includes(state)
+            await github.rest.issues.update({ ...context.repo, issue_number, title, body })
+            if (changed) await github.rest.issues.createComment({ ...context.repo, issue_number, body: `${title}: ${run}` })

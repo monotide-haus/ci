@@ -12,6 +12,7 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | `.github/workflows/ts.yml` | bun 버전 확인, `bun install --frozen-lockfile`, `bun run check` |
 | `.github/workflows/flutter.yml` | Flutter 버전 확인, `pub get --enforce-lockfile`, 코드 생성 차이 확인, `dart format`, `flutter analyze`, `flutter test` |
 | `.github/workflows/swift.yml` | Xcode 선택과 확인, `swift format lint`, `swift build`, `swift test`, 선택적 `xcodebuild build` |
+| `.github/workflows/seeds.yml` | `bun install --frozen-lockfile`, 팩마다 `pack-<이름> seed`. 씨앗에 잠잠한 검사가 있으면 job이 실패하고 저장소의 이슈 하나에 그 이름을 적는다 (아래 「씨앗」) |
 | `actions/setup-rust` | `rust-toolchain.toml`의 `channel` 설치와 `rustc --version` 일치 확인 |
 | `actions/rust-cache` | `cache: node`는 sccache, `cache: github`는 `Swatinem/rust-cache`. `stats: true`로 다시 부르면 `sccache --show-stats`를 남긴다 |
 | `actions/setup-bun` | `packageManager`의 bun 버전을 러너의 bun과 비교하고, 다르면 `oven-sh/setup-bun`으로 설치한다. Linux 러너에 `PKG_CACHE_DL_URL`이 있으면 그 캐시에서 받는다 |
@@ -21,10 +22,10 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | `actions/pack-check` | 함께 커밋한 팩 검사를 돌린다. 토큰과 비공개 레지스트리를 쓰지 않는다 |
 | `actions/structure-delta` | 큰 PR이 저장소의 구조의 수를 어떻게 바꾸는지 PR 댓글과 job summary에 보인다(아래 「구조의 수」) |
 | `renovate/default.json` | 공용 Renovate preset |
-| `fixtures/` | 자체 검사용 최소 프로젝트(Rust, TypeScript, Flutter, Swift)와 `structure-delta`의 표 fixture |
+| `fixtures/` | 자체 검사용 최소 프로젝트(Rust, TypeScript, Flutter, Swift, 씨앗)와 `structure-delta`의 표 fixture |
 | `scripts/check-policy.sh` | 이 저장소가 스스로 지키는 규칙(SHA 고정, `runs-on` 기본값 없음, `timeout-minutes`, `permissions`) 검사 |
 
-모든 workflow의 첫 단계는 `skip-tested-tree`다. main push에서 같은 트리가 PR에서 이미 통과했으면 나머지를 건너뛰고, PR 실행이 끝까지 통과하면 그 트리를 기록한다.
+검사 workflow 넷(`rust.yml`, `ts.yml`, `flutter.yml`, `swift.yml`)의 첫 단계는 `skip-tested-tree`다. main push에서 같은 트리가 PR에서 이미 통과했으면 나머지를 건너뛰고, PR 실행이 끝까지 통과하면 그 트리를 기록한다.
 
 ## 호출
 
@@ -42,8 +43,8 @@ jobs:
 - **SHA 고정**: `@<커밋 SHA>`는 40자 전체 커밋 SHA다. Renovate preset(`renovate/default.json`)이 `monotide-haus/ci` 호출을 digest로 추적해 SHA를 올린다.
 - **러너 라벨**: `runs-on`은 호출하는 저장소가 JSON 배열 문자열로 넘긴다. 예: GitHub-hosted는 `'["ubuntu-24.04"]'`, `'["macos-26"]'`. 이 저장소에는 라벨 기본값이 없다.
 - **`cache`**: 필수이고 `node` 또는 `github`만 받는다. 다른 값은 job이 실패한다.
-- **비밀**: workflow가 받는 비밀은 이름이 정해져 있다. 지금은 `ts.yml`의 `NPM_TOKEN`(비공개 npm scope용, 선택)뿐이다. 호출하는 쪽이 이름으로 넘긴다.
-- **권한**: 호출하는 workflow(또는 job)는 `contents: read`와 `actions: read`를 허용해야 한다. `actions: read`는 `skip-tested-tree`가 PR 실행의 기록을 읽는 데 쓴다.
+- **비밀**: workflow가 받는 비밀은 이름이 정해져 있다. 지금은 `ts.yml`과 `seeds.yml`의 `NPM_TOKEN`(비공개 npm scope용, 선택)뿐이다. 호출하는 쪽이 이름으로 넘긴다.
+- **권한**: 호출하는 workflow(또는 job)는 `contents: read`와 `actions: read`를 허용해야 한다. `actions: read`는 `skip-tested-tree`가 PR 실행의 기록을 읽는 데 쓴다. `seeds.yml`은 `contents: read`와 `issues: write`를 받아야 한다. `issues: write`가 없으면 실행이 시작되지 않는다.
 - **동시성**: workflow는 `concurrency`를 정하지 않는다. 호출하는 저장소가 PR에 `cancel-in-progress` 그룹을 둔다. 예는 `.github/workflows/self-test.yml`에 있다.
 
 ### 입력
@@ -54,14 +55,16 @@ jobs:
 | `ts.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `mise`(true/false, 기본 false. true면 checkout 뒤 bun 설정 앞에서 `jdx/mise-action`이 `working-directory`의 `mise.toml`에 적힌 도구를 모두 설치), `fetch-depth`(숫자, 기본 2. `actions/checkout`에 넘긴다. 0은 전체 history), `fetch-filter`(기본 비어 있음. 예: `blob:none`. `fetch-depth: 0`과 함께 쓰면 과거 파일 blob 없이 커밋 그래프만 받아 체크아웃 시간을 줄인다), `changed-paths`(기본 비어 있음. 줄바꿈으로 구분한 확장 정규식. `pull_request`에서 바뀐 파일 중 일치 항목이 없으면 `bun install`과 `bun run check`를 건너뛴다. `push`·`workflow_dispatch` 또는 base diff 불가 시 항상 실행), `after-check`(기본 비어 있음. 줄바꿈으로 구분한 명령을 `bun run check` 뒤 한 단계에서 `bash -euo pipefail`로 실행. 이미 검사한 트리면 건너뛴다), `failure-artifact`(기본 비어 있음. 경로 glob. 값이 있고 job이 실패하면 저장소 루트 기준으로 찾아 `ts-failure-<working-directory>-<실행 시도 번호>` artifact(`/`와 `.`은 `-`로 바뀐다)로 7일 보관하며, 일치하는 파일이 없어도 오류로 치지 않는다) |
 | `flutter.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `codegen`(true/false, 기본 false) |
 | `swift.yml` | `runs-on`, `cache`, `package-path`(기본 `.`), `xcodebuild-scheme`(기본 비어 있음. 값이 있으면 XcodeGen으로 생성한 뒤 `xcodebuild build`), `xcodebuild-destination`(기본 `generic/platform=iOS Simulator`) |
-| 네 workflow 모두 | `sparse-checkout`(기본 비어 있음. 줄바꿈으로 구분한 gitignore 방식 패턴, 예: `/*`와 `!/vendors/`. 생략하면 저장소 전체를 받는다) |
+| `seeds.yml` | `runs-on`, `cache`, `working-directory`(기본 `.`), `packs`(기본 `effect-ts`. 공백이나 줄바꿈으로 구분한 팩 이름. 저마다 `pack-<이름> seed`를 돌린다), `scope`(기본 비어 있음. 팩을 의존성으로 설치하지 않는 저장소의 npm scope. 적으면 `.agent-packs.yaml`의 버전으로 `bunx <scope>/pack-<이름>@<버전>`을 돌리고, 비어 있으면 설치된 것만 돌리고 내려받지 않는다), `registry`(기본 비어 있음. `scope`와 함께 `bunx --registry`에 넘긴다), `timeout-minutes`(숫자, 기본 30. 씨앗 단계의 시간), `labels`(기본 비어 있음. 이슈를 열 때 붙일 라벨, 쉼표로 구분), `report-only`(true/false, 기본 false. true면 출력과 job 요약만 남기고, job을 실패시키지 않으며 이슈를 건드리지 않는다). 출력 `silent` |
+| 모든 workflow | `sparse-checkout`(기본 비어 있음. 줄바꿈으로 구분한 gitignore 방식 패턴, 예: `/*`와 `!/vendors/`. 생략하면 저장소 전체를 받는다) |
 
 workflow가 읽는 설정 파일은 모두 `working-directory`(Swift는 `package-path`) 안에 있다.
 
 | 파일 | 쓰는 곳 |
 |---|---|
 | `rust-toolchain.toml` | `rust.yml`: 툴체인 `channel` |
-| `package.json`의 `packageManager` | `ts.yml`: bun 버전 |
+| `package.json`의 `packageManager` | `ts.yml`, `seeds.yml`: bun 버전 |
+| `.agent-packs.yaml` | `seeds.yml`: 팩의 설정(`config.seed`)과, `scope`를 적었으면 버전 |
 | `mise.toml`의 `[tools] flutter` | `flutter.yml`: Flutter 버전 |
 | `.xcode-version` | `swift.yml`: Xcode 버전 |
 
@@ -90,6 +93,38 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
   with:
     key: <이미지 이름>   # 생략하면 Dockerfile 경로
 ```
+
+## 씨앗
+
+`pack-<이름> seed`는 검사마다 일부러 어긴 파일을 저장소에 잠시 두고, 그 검사가 떨어지는지 본다. 아무것도 읽지 않는 검사는 모든 PR을 통과시키므로, 이것만 알려 준다. 심을 곳은 저장소의 `.agent-packs.yaml`에서 `packs.<이름>.config.seed`가 정한다. 팩의 설치된 판에 `seed`가 있어야 하고, `actions/pack-check`가 싣는 공개 판에는 없다.
+
+```yaml
+name: Seeds
+on:
+  schedule:
+    - cron: "41 18 * * *"   # 저장소마다 다른 분
+  workflow_dispatch:
+  pull_request:
+    paths: [.agent-packs.yaml, package.json, bun.lock]   # 팩의 설정이나 버전이 바뀐 PR
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: seeds-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  seeds:
+    uses: monotide-haus/ci/.github/workflows/seeds.yml@<커밋 SHA>
+    with:
+      runs-on: '["<러너 라벨>"]'
+      cache: node
+```
+
+- 잠잠한 검사(`fail`이나 `warn` 씨앗이 지나간 것)와 멀쩡한 파일을 지적한 검사가 있으면 job이 실패한다. 팩이 끝까지 돌지 못해도(설정의 자리가 비었음, 버전이 다름) 실패한다.
+- 기본 브랜치의 실행(일정, 손으로 돌린 것)은 저장소에 이슈 하나를 열어 검사의 이름을 적고, 다음 실행이 고쳐 쓴다. 이름이 바뀌면 댓글을 남기고, 모두 다시 떨어지면 닫는다. PR의 실행은 이슈를 건드리지 않는다.
+- `working-directory`를 달리해 두 번 부르면 이슈도 둘이다.
+- `skip-tested-tree`를 쓰지 않는다. 같은 트리도 밤마다 다시 돌린다.
+- 자체 시험은 `fixtures/seeds`의 흉내 낸 팩(검사 둘 가운데 하나가 씨앗이 없는 폴더를 읽는다)으로 `report-only` 실행을 하고, `silent`가 그 검사 하나인지 본다. 이슈를 여는 단계는 자체 시험하지 않는다.
 
 ## 팩 검사
 
