@@ -9043,7 +9043,7 @@ import { join as join29 } from "path";
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "34.2.1",
+  version: "34.2.2",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
@@ -16103,8 +16103,11 @@ var MODULE_PAIRS = [
 var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync22(join24(root, file)));
 var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
 var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
+var SHIPPED = new Set(["noEmit", "target"]);
+var emits = (options) => options["noEmit"] === false && (options["outDir"] !== undefined || options["declaration"] === true);
 function optionDifferences(options) {
-  const differing = Object.entries(flags).flatMap(([key, value]) => caseBlind(options[key]) === caseBlind(value) ? [] : [`${key} is ${written(options[key])} (write ${JSON.stringify(value)})`]);
+  const building = emits(options);
+  const differing = Object.entries(flags).flatMap(([key, value]) => building && SHIPPED.has(key) || caseBlind(options[key]) === caseBlind(value) ? [] : [`${key} is ${written(options[key])} (write ${JSON.stringify(value)})`]);
   const pair = [options["module"], options["moduleResolution"]];
   if (MODULE_PAIRS.some((allowed) => allowed.every((value, index) => caseBlind(pair[index]) === caseBlind(value))))
     return differing;

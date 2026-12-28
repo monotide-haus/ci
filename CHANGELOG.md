@@ -3,7 +3,7 @@
 ## v1.12.0 - 2026-12-28
 
 Every pack of `actions/pack-check` moves to a new major version: `cli-design` 3.2.0 to 4.0.2, `docs` 12.4.0 to 13.0.2,
-`effect-ts` 27.1.1 to 34.2.1, `rust` 8.2.0 to 9.0.2, `stack-standard` 8.6.0 to 9.1.2 and `writing` 2.5.0 to 3.0.2.
+`effect-ts` 27.1.1 to 34.2.2, `rust` 8.2.0 to 9.0.2, `stack-standard` 8.6.0 to 9.1.2 and `writing` 2.5.0 to 3.0.2.
 Write the new versions in `.agent-packs.yaml` in the pull request that moves the action to this release, and fix there
 what the list below finds.
 
@@ -50,10 +50,9 @@ All six packs:
 - `language-service-gate`, `package-rules-as-root` and `tsconfig-base` judge every tsconfig that a type check command
   names with `-p`, `--project` or `-b` (in `package.json` scripts, `scripts/`, `tools/` and CI workflows), not only the
   root one. `tsconfig-base` compares values: each of these files must end up with the compiler options of
-  `tsconfig.compiler.json`, through `extends` or written out, and the gate's plugin block. A build config that sets
-  another `target` or `noEmit: false` fails: take the override out of the file and pass what the build needs on the
-  command line (`tsc -p tsconfig.build.json --noEmit false`). Remove lowered diagnostics. These findings cannot be put in
-  a baseline, and `tsc` may then report more.
+  `tsconfig.compiler.json`, through `extends` or written out, and the gate's plugin block. A build config that emits
+  (`noEmit: false` with an `outDir` or `declaration`) keeps its own `noEmit` and `target`. Remove lowered diagnostics.
+  These findings cannot be put in a baseline, and `tsc` may then report more.
 - Copy `tsconfig.base.json` and `vite-preset.js` again. `experimentalApiUsage` is now an error: an API of Effect marked
   `@stability experimental` fails the type check. Only `ai/AgUi`, `ai/AgUiSchema` and `ai/AgUiServer` are allowed; a
   repository with its own `allowedExperimentalApis` lists these three too.
