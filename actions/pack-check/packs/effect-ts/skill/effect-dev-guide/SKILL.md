@@ -9,6 +9,7 @@
 | ENF-1 | `@effect/tsgo`를 단일 빌드 게이트로 돌린다. |
 | ENF-3 | suggestion은 `tsc` 종료 코드에 영향이 없다 |
 | ENF-4 | 의존 방향은 `pack-effect-ts`의 `layers:`가 고정한다 |
+| ENF-5 | 검사가 아무것도 분석하지 않았으면 실패해야 한다 |
 | ENF-9 | 의존 버전은 루트 `package.json`의 `catalog`(묶음이 여럿이면 `catalogs`) 한 곳에만 적고 패키지는 `"dep": "catalog:"`를 쓴다. 필수다 |
 | ENF-12 | `_tag` 중복 검사: |
 | ENF-13 | 루트 tsconfig는 팩의 바탕과 같은 설정을 갖는다: 사내 저장소는 바탕을 `extends`하고, 팩을 설치할 수 없는 저장소(공개 저장소, 루트 패키지를 공개 npm에 발행하는 저장소)는 같은 컴파일러 설정과 차단형 plugin block을 자기 tsconfig에 둔다. |
@@ -23,6 +24,11 @@
 | enforcement/no-direct-tsc | 타입 검사는 `effect-tsgo tsc`로 부르고 `tsc`를 직접 부르지 않는다. |
 | enforcement/no-parallel-typecheck | 타입 검사 프로세스는 한 번에 하나만 띄운다. |
 | enforcement/required-imports | 저장소가 정한 라이브러리는 그 영역의 코드가 실제로 import한다. |
+| enforcement/sleep-loop | 잠을 두고 도는 일은 `Schedule`로 적는다. |
+| enforcement/listener-set | 구독자 모음을 손으로 만들지 않는다. |
+| enforcement/jose-call | Effect 안에서 `jose`를 부르지 않는다. |
+| enforcement/node-fs-call | Effect 안에서 `node:fs`를 부르지 않는다. |
+| enforcement/node-crypto-call | Effect 안에서 `node:crypto`를 부르지 않는다. |
 | ERR-2 | 도메인 에러는 tagged error class로 정의한다. |
 | ERR-9 | 실패를 숨기지 않는다. |
 | ERR-10 | Promise·throw 경계는 typed로 감싼다. |
@@ -31,8 +37,11 @@
 | OBS-7 | 비밀·원문 body·개인 정보를 로그나 span 속성에 넣지 않는다. |
 | OBS-8 | 의도적으로 버리는 실패는 원래 Cause를 로그로 남긴 뒤 버린다 |
 | SCHED-1 | `setTimeout`/`setInterval`/`Date.now` 대신 `Effect.sleep`, `Schedule`, `Effect.timeout`, `Clock`/`DateTime`. |
+| SCHED-3 | 재시도는 일시적이고 멱등인 실패만, 상한 있게, 재시도 주인은 하나. |
 | SCHED-9 | 끝없이 반복하는 일은 회차 안쪽에서 defect까지 받는다. |
+| SCHED-10 | 기다림, 수명, 되풀이 간격 같은 길이는 `Duration`으로 적는다. |
 | SCH-1 | 검증과 도메인 모델은 모두 `Schema`. |
+| SCH-2 | 가장자리(HTTP body, CLI 입력, 파일, 환경, 외부 API 응답, DB 행)에서 실제 schema로 decode하고 |
 | SCH-4 | JSON은 `Schema.fromJsonString(S)`로 |
 | LAY-7 | adapter import는 composition root에만. |
 | CFG-1 | 환경 읽기는 경계 한 곳에서. |

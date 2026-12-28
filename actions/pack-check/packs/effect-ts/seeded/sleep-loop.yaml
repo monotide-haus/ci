@@ -1,0 +1,20 @@
+{
+  "check": "sleep-loop",
+  "rules": [
+    "enforcement/sleep-loop"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_sleep_loop.ts",
+      "content": "import { Effect } from \"effect\";\nexport const poll = Effect.gen(function* () {\n  while (true) {\n    yield* Effect.sleep(\"1 second\");\n  }\n});\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_sleep_marked.ts",
+      "content": "import { Effect } from \"effect\";\nexport const watch = Effect.gen(function* () {\n  // sleep-loop: the deadline moves with every byte read\n  while (true) {\n    yield* Effect.sleep(\"1 second\");\n  }\n});\nexport const send = Effect.gen(function* () {\n  for (let at = 0; at < 3; at += 1) yield* Effect.sleep(\"1 second\").pipe(Effect.forkScoped);\n});\n",
+      "expect": "pass"
+    }
+  ]
+}

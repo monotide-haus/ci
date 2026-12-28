@@ -1,0 +1,20 @@
+{
+  "check": "jose-call",
+  "rules": [
+    "enforcement/jose-call"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_jose_call.ts",
+      "content": "import { Effect } from \"effect\";\nimport { decodeJwt } from \"jose\";\nexport const claims = (token: string) => Effect.sync(() => decodeJwt(token));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_jose_type.ts",
+      "content": "import { Effect } from \"effect\";\nimport type { JWTPayload } from \"jose\";\nexport const claims = (payload: JWTPayload) => Effect.succeed(payload);\n",
+      "expect": "pass"
+    }
+  ]
+}

@@ -4945,6 +4945,7 @@ var initializer2 = (inst, issues) => {
     }
   });
 };
+var ZodError = /* @__PURE__ */ $constructor("ZodError", initializer2);
 var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, undefined, {
   Parent: Error
 });
@@ -5884,6 +5885,28 @@ class Unavailable extends Error {
   }
 }
 
+// tools/kit/src/ruling-schema.ts
+var RULING_ID = /^(?:dir_[0-9a-f]{12}|GT-[1-9]\d*)$/;
+var RULING_ID_MESSAGE = "must be dir_ and 12 hex digits, or GT-<number>";
+var checkId = string2().regex(/^[a-z][a-z0-9-]*$/);
+var allowance = {
+  count: int().min(1),
+  until: date2("must be a valid YYYY-MM-DD calendar date").optional()
+};
+var ExemptionRulingsSchema = array(strictObject({
+  id: string2().regex(RULING_ID, RULING_ID_MESSAGE),
+  words: string2().min(1),
+  saidOn: date2("must be a valid YYYY-MM-DD calendar date"),
+  repo: string2().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/name"),
+  packs: record(string2().regex(/^[a-z][a-z0-9-]*$/), union([
+    strictObject({
+      checks: union([literal("all"), array(checkId).min(1)]),
+      ...allowance
+    }),
+    strictObject({ checks: record(checkId, strictObject(allowance)) })
+  ]))
+}));
+
 // tools/kit/src/is-record.ts
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -6001,12 +6024,17 @@ function validateWaiverRecord(waiver, today, subjectPkg) {
 }
 
 // tools/kit/src/baseline.ts
-var BaselineEntrySchema = strictObject({
-  count: int().min(1),
-  expires: date2("must be a valid YYYY-MM-DD calendar date"),
-  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
-  edition: string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional()
-});
+var count = int().min(1);
+var edition = string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional();
+var BaselineEntrySchema = union([
+  strictObject({
+    count,
+    expires: date2("must be a valid YYYY-MM-DD calendar date"),
+    issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
+    edition
+  }),
+  strictObject({ count, ruling: string2().regex(RULING_ID, RULING_ID_MESSAGE), edition })
+]);
 var BaselineSchema = record(string2(), record(string2(), BaselineEntrySchema));
 function parseBaselineJson(path, code, schema) {
   try {
@@ -6015,13 +6043,13 @@ function parseBaselineJson(path, code, schema) {
     throw new Unavailable(code, `${path} is not JSON: ${String(error)}`);
   }
 }
+var issuesOf = (error) => error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
 function readBaseline(path) {
   if (!existsSync(path))
     return {};
   const result = parseBaselineJson(path, "BASELINE_INVALID", BaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_INVALID", `${path}: ${why}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline --expires YYYY-MM-DD --issue <ref>)`);
+    throw new Unavailable("BASELINE_INVALID", `${path}: ${issuesOf(result.error)}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } or, for an exemption the operator allowed, { "count": <int>=1, "ruling": "<dir_... or GT-N>" }, never both (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline)`);
   }
   return result.data;
 }
@@ -6053,7 +6081,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
     const count = current.get(violation.check)?.get(keyOf(violation)) ?? 0;
     if (entry === undefined)
       failures.push(violation);
-    else if (entry.expires < today)
+    else if (entry.expires !== undefined && entry.expires < today)
       failures.push({
         ...violation,
         message: `${violation.message} [baseline expired on ${entry.expires} (${entry.issue}): fix the violation and remove it from the baseline]`
@@ -6075,7 +6103,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
       const count = current.get(check)?.get(key) ?? 0;
       if (entry.count <= slack(check, key))
         continue;
-      if (entry.expires < today)
+      if (entry.expires !== undefined && entry.expires < today)
         expired.push({ check, key, count: entry.count, current: count, expires: entry.expires, issue: entry.issue });
       else if (count < entry.count)
         stale.push({ check, key, baseline: entry.count, current: count });
@@ -6094,7 +6122,31 @@ function ratchet(violations, baseline, checks) {
   ]));
 }
 var LegacyBaselineSchema = record(string2(), record(string2(), int().min(1)));
+var BaseBaselineSchema = union([
+  BaselineSchema,
+  LegacyBaselineSchema.transform((document) => Object.fromEntries(Object.entries(document).map(([check, entries]) => [
+    check,
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count, counted: true }]))
+  ])))
+]);
+function parseBaseBaseline(text) {
+  try {
+    const result = BaseBaselineSchema.safeParse(JSON.parse(text));
+    return result.success ? { rows: result.data } : { unread: issuesOf(result.error) };
+  } catch (error) {
+    return { unread: String(error) };
+  }
+}
 function validateAdoptMeta(meta, today) {
+  if (meta.ruling !== undefined && !RULING_ID.test(meta.ruling))
+    throw new Unavailable("USAGE", `--ruling ${RULING_ID_MESSAGE} (got ${JSON.stringify(meta.ruling)})`);
+  if (meta.expires === undefined !== (meta.issue === undefined))
+    throw new Unavailable("USAGE", "--expires and --issue go together");
+  if (meta.expires === undefined || meta.issue === undefined) {
+    if (meta.ruling === undefined)
+      throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+    return;
+  }
   if (!isValidIsoDate(meta.expires))
     throw new Unavailable("USAGE", `--expires must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(meta.expires)})`);
   if (meta.expires < today)
@@ -6102,14 +6154,22 @@ function validateAdoptMeta(meta, today) {
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
 }
-function migrateBaseline(path, meta, today = isoToday(), violations = [], countedFiles = new Set) {
+function term(meta, check) {
+  const { ruling, expires, issue } = meta;
+  const dated = expires === undefined || issue === undefined ? undefined : { expires, issue };
+  if (ruling !== undefined && (dated === undefined || meta.covers?.(check) === true))
+    return { ruling };
+  if (dated === undefined)
+    throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+  return dated;
+}
+function migrateBaseline(path, meta, today = isoToday(), violations = [], sized = new Set) {
   validateAdoptMeta(meta, today);
   if (!existsSync(path))
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} does not exist: nothing to migrate`);
   const result = parseBaselineJson(path, "BASELINE_MIGRATE_INVALID", LegacyBaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${why}): already migrated or malformed`);
+    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${issuesOf(result.error)}): already migrated or malformed`);
   }
   const hasEntries = Object.values(result.data).some((entries) => Object.keys(entries).length > 0);
   if (!hasEntries)
@@ -6119,26 +6179,23 @@ function migrateBaseline(path, meta, today = isoToday(), violations = [], counte
     const size = sizes.get(check)?.get(key);
     if (size === undefined)
       return count;
-    return count === 1 && countedFiles.has(check) ? size : Math.min(count, size);
+    return count === 1 && sized.has(check) ? size : Math.min(count, size);
   };
   return Object.fromEntries(Object.entries(result.data).map(([check, entries]) => [
     check,
-    Object.fromEntries(Object.entries(entries).map(([key, count]) => [
-      key,
-      { count: migrated(check, key, count), expires: meta.expires, issue: meta.issue }
-    ]))
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count: migrated(check, key, count), ...term(meta, check) }]))
   ]));
 }
 var major = (version) => Number(version.slice(0, version.indexOf(".")));
 var sameMajor = (entries, edition) => Object.values(entries).find((entry) => entry.edition !== undefined && major(entry.edition) >= major(edition));
 var found = (violations, check, meta) => Object.fromEntries([...counts(violations).get(check) ?? []].map(([key, count]) => [
   key,
-  { count, expires: meta.expires, issue: meta.issue, ...meta.edition === undefined ? {} : { edition: meta.edition } }
+  { count, ...term(meta, check), ...meta.edition === undefined ? {} : { edition: meta.edition } }
 ]));
 function adopt(violations, baseline, check, meta, today = isoToday()) {
   const entries = baseline[check];
   if (entries !== undefined && Object.keys(entries).length > 0) {
-    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} --expires YYYY-MM-DD --issue <ref>` : "";
+    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} with --ruling NUMBER or --expires YYYY-MM-DD --issue <ref>` : "";
     throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)${again}`);
   }
   validateAdoptMeta(meta, today);
@@ -6154,8 +6211,10 @@ function readopt(violations, baseline, check, meta, today = isoToday()) {
   validateAdoptMeta(meta, today);
   const filled = Object.entries(found(violations, check, meta)).map(([key, entry]) => {
     const old = entries[key];
-    if (old === undefined)
+    if (old === undefined || entry.ruling !== undefined)
       return [key, entry];
+    if (old.ruling !== undefined)
+      return [key, { count: entry.count, ruling: old.ruling, edition: meta.edition }];
     const expires = old.expires < entry.expires ? old.expires : entry.expires;
     return [key, { ...entry, expires, issue: entry.count > old.count ? entry.issue : old.issue }];
   });
@@ -6179,9 +6238,12 @@ function readPackEntry(root, pack) {
   const path = join(root, DECLARATION_FILE);
   if (!existsSync2(path))
     throw new Unavailable("DECLARATION_REQUIRED", `${path} does not exist: declare the pack there first`);
+  return parsePackEntry(readFileSync2(path, "utf8"), path, pack);
+}
+function parsePackEntry(text, path, pack) {
   let parsed;
   try {
-    parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
+    parsed = Bun.YAML.parse(text);
   } catch (error) {
     throw new Unavailable("DECLARATION_INVALID", `${path} is not YAML: ${String(error)}`);
   }
@@ -6203,6 +6265,62 @@ function readPackEntry(root, pack) {
     return { version: entry, config: undefined, decisions: undefined };
   return { version: entry.version, config: entry.config, decisions: entry.decisions };
 }
+// tools/kit/src/walk.ts
+import { readdirSync } from "fs";
+import { join as join2, relative, sep } from "path";
+var DEFAULT_IGNORED_DIRS = {
+  node_modules: true,
+  ".git": true,
+  target: true,
+  dist: true,
+  ".next": true,
+  build: true,
+  ".canon": true,
+  vendor: true,
+  vendors: true,
+  scratch: true,
+  ".turbo": true,
+  fixtures: true,
+  "test-fixtures": true,
+  examples: true
+};
+var compiled = new Map;
+function globOf(pattern) {
+  const known = compiled.get(pattern);
+  if (known !== undefined)
+    return known;
+  const glob = new Bun.Glob(pattern);
+  compiled.set(pattern, glob);
+  return glob;
+}
+var matchesExclude = (relPath, exclude) => exclude.some((glob) => globOf(glob).match(relPath));
+var isWalkedFile = (entry) => entry.isFile() || entry.isSymbolicLink() && (entry.name === "package.json" || entry.name === "Cargo.toml");
+function compareCodePoints(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function walkFirstPartyFiles(root, predicate, exclude = []) {
+  const out = [];
+  const visit = (dir) => {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (ent.name in DEFAULT_IGNORED_DIRS)
+          continue;
+        const relDir = relative(root, join2(dir, ent.name)).split(sep).join("/");
+        if (matchesExclude(relDir, exclude) || matchesExclude(`${relDir}/`, exclude))
+          continue;
+        visit(join2(dir, ent.name));
+      } else if (isWalkedFile(ent) && predicate(ent.name)) {
+        const rel = relative(root, join2(dir, ent.name)).split(sep).join("/");
+        if (!matchesExclude(rel, exclude))
+          out.push(rel);
+      }
+    }
+  };
+  visit(root);
+  return out.sort(compareCodePoints);
+}
+
 // tools/kit/src/file-lines.ts
 var CATCH_ALL_WILDCARD = /^(?:(?:\*\*|\*)\/)*\*+(?:\.\*+)?$/;
 var BARE_EXTENSION_WILDCARD = /^(?:(?:\*\*|\*)\/)*\*\.(?:\{[a-z0-9,]+\}|[a-z0-9]+)$/i;
@@ -6233,11 +6351,11 @@ function createMaxFileLinesSchema(defaultLimit, defaultExempt, warns = false) {
   }).prefault({});
 }
 function resolveFileLineLimit(path, config) {
-  if (config.exempt.some((glob) => new Bun.Glob(glob).match(path)))
+  if (config.exempt.some((glob) => globOf(glob).match(path)))
     return;
   let limit = config.limit;
   for (const override of config.overrides) {
-    if (override.files.some((glob) => new Bun.Glob(glob).match(path)))
+    if (override.files.some((glob) => globOf(glob).match(path)))
       limit = override.limit;
   }
   return limit;
@@ -6253,11 +6371,1399 @@ function countPosixLines(text) {
 // tools/kit/src/negative-control.ts
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
-import { basename, dirname, join as join4 } from "path";
+import { basename, dirname, join as join3 } from "path";
+var CATCH_ALL_EXCLUDES = {
+  "*": true,
+  "**": true,
+  "**/*": true,
+  "**/*.*": true,
+  "*/*": true
+};
+function isCatchAllExcludeGlob(pattern) {
+  const normalized = pattern.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  return normalized in CATCH_ALL_EXCLUDES;
+}
+function asPlainObject(value) {
+  return isRecord(value) ? value : undefined;
+}
+function deepEqual(a, b) {
+  if (Object.is(a, b))
+    return true;
+  if (typeof a !== typeof b || a === null || b === null)
+    return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+      return false;
+    return a.every((item, idx) => deepEqual(item, b[idx]));
+  }
+  const objA = asPlainObject(a);
+  const objB = asPlainObject(b);
+  if (objA === undefined || objB === undefined)
+    return false;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length)
+    return false;
+  return keysA.every((k) => deepEqual(objA[k], objB[k]));
+}
+function frozenFieldsOf(config) {
+  const rec = asPlainObject(config);
+  const sp = asPlainObject(rec?.["stackPolicy"]);
+  return {
+    exclude: rec?.["exclude"],
+    layerExclude: rec?.["layerExclude"],
+    "stackPolicy.exclude": sp?.["exclude"],
+    "stackPolicy.waivers": sp?.["waivers"],
+    tsconfigs: rec?.["tsconfigs"]
+  };
+}
+function normalizeProbeConfig(config, probe) {
+  const normalized = { ...config };
+  for (const key of ["baseline", "seed", "minFiles", "clippy"])
+    Reflect.deleteProperty(normalized, key);
+  const fields = asPlainObject(normalized);
+  const patch = {};
+  const sp = asPlainObject(fields?.["stackPolicy"]);
+  if (sp !== undefined) {
+    const nextSp = { ...sp };
+    delete nextSp["waivers"];
+    patch["stackPolicy"] = nextSp;
+  }
+  if (Array.isArray(fields?.["roots"])) {
+    patch["roots"] = ["."];
+  }
+  if (Array.isArray(fields?.["sources"])) {
+    patch["sources"] = ["**/*.rs"];
+  }
+  if (Array.isArray(fields?.["tsconfigs"])) {
+    const probeTsconfigs = Object.keys(probe.files).filter((rel) => /^tsconfig(?:\.[^/]+)?\.json$/.test(basename(rel))).sort(compareCodePoints);
+    patch["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
+  }
+  return Object.assign(normalized, patch);
+}
+function matchesExpectedMessage(actual, expected) {
+  return expected instanceof RegExp ? expected.test(actual) : actual.includes(expected);
+}
+function runPreGuards(definition, config, off) {
+  const results = [];
+  const violations = [];
+  const rec = asPlainObject(config);
+  const checkExcludeList = (fieldName, list) => {
+    if (!Array.isArray(list))
+      return;
+    for (const pattern of list) {
+      if (typeof pattern === "string" && isCatchAllExcludeGlob(pattern)) {
+        const message = `pre-guard failed: ${fieldName} contains catch-all pattern ${JSON.stringify(pattern)}, which disables scanning`;
+        results.push({
+          id: "pre-guard",
+          check: "pre-guard",
+          kind: "must-fail",
+          status: "fail",
+          reason: message
+        });
+        violations.push({
+          check: "inline-negative-control",
+          path: DECLARATION_FILE,
+          line: 0,
+          message
+        });
+      }
+    }
+  };
+  checkExcludeList("exclude", rec?.["exclude"]);
+  const sp = asPlainObject(rec?.["stackPolicy"]);
+  checkExcludeList("stackPolicy.exclude", sp?.["exclude"]);
+  if (Array.isArray(rec?.["roots"]) && rec["roots"].length === 0) {
+    const message = "pre-guard failed: config.roots is empty ([]), which disables source scanning";
+    results.push({
+      id: "pre-guard",
+      check: "pre-guard",
+      kind: "must-fail",
+      status: "fail",
+      reason: message
+    });
+    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
+  }
+  if (Array.isArray(rec?.["sources"]) && rec["sources"].length === 0) {
+    const message = "pre-guard failed: config.sources is empty ([]), which disables source scanning";
+    results.push({
+      id: "pre-guard",
+      check: "pre-guard",
+      kind: "must-fail",
+      status: "fail",
+      reason: message
+    });
+    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
+  }
+  for (const checkId of definition.nonBaselinableChecks ?? []) {
+    if (off.has(checkId) && !definition.optInChecks?.includes(checkId)) {
+      const message = `pre-guard failed: non-baselinable gate "${checkId}" is disabled by consumer config (in offChecks)`;
+      results.push({
+        id: `pre-guard:${checkId}`,
+        check: checkId,
+        kind: "must-fail",
+        status: "fail",
+        reason: message
+      });
+      violations.push({
+        check: "inline-negative-control",
+        path: DECLARATION_FILE,
+        line: 0,
+        message
+      });
+    }
+  }
+  return { results, violations };
+}
+async function runNegativeControls(packName, definition, config, context, resolveRules) {
+  const probes = definition.negativeControls ?? [];
+  const off = new Set(definition.offChecks?.(config) ?? []);
+  for (const probe of probes) {
+    if (probe.kind === "must-fail" && probe.expectedMessage === undefined) {
+      throw new Unavailable("PROBE_CONFIG_INVALID", `must-fail probe "${probe.id}" must declare expectedMessage`);
+    }
+    if (Object.keys(probe.files).length === 0) {
+      throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" must declare at least one file`);
+    }
+  }
+  const pre = runPreGuards(definition, config, off);
+  if (pre.violations.length > 0) {
+    return {
+      summary: {
+        total: pre.results.length,
+        passed: 0,
+        failed: pre.results.length,
+        skipped: 0,
+        results: pre.results
+      },
+      violations: pre.violations
+    };
+  }
+  const results = [];
+  const violations = [];
+  const probeContext = {
+    decisions: undefined,
+    skillDir: context.skillDir,
+    ...context.today !== undefined ? { today: context.today } : {}
+  };
+  for (const probe of probes) {
+    if (off.has(probe.check)) {
+      results.push({
+        id: probe.id,
+        check: probe.check,
+        kind: probe.kind,
+        status: "skipped",
+        reason: `check "${probe.check}" is off in consumer config`
+      });
+      continue;
+    }
+    const normalized = normalizeProbeConfig(config, probe);
+    let effectiveConfig = normalized;
+    if (probe.configPatch !== undefined) {
+      const before = frozenFieldsOf(normalized);
+      const patched = probe.configPatch(structuredClone(normalized));
+      const after = frozenFieldsOf(patched);
+      const changed = Object.keys(before).filter((key) => !deepEqual(before[key], after[key]));
+      if (changed.length > 0) {
+        throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" configPatch modified forbidden field(s): ${changed.join(", ")}`);
+      }
+      effectiveConfig = patched;
+    }
+    const probeRoot = mkdtempSync(join3(tmpdir(), "pack-kit-probe-"));
+    try {
+      for (const [rel, content] of Object.entries(probe.files)) {
+        const full = join3(probeRoot, rel);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync2(full, content, "utf8");
+      }
+      let runResult;
+      try {
+        runResult = definition.runCheck ? await definition.runCheck(probe.check, probeRoot, effectiveConfig, probeContext) : await definition.run(probeRoot, effectiveConfig, probeContext);
+      } catch (error) {
+        const reason = `execution threw: ${error instanceof Error ? error.message : String(error)}`;
+        results.push({
+          id: probe.id,
+          check: probe.check,
+          kind: probe.kind,
+          status: "fail",
+          reason
+        });
+        violations.push({
+          check: "inline-negative-control",
+          path: `probe:${probe.id}`,
+          line: 0,
+          message: reason
+        });
+        continue;
+      }
+      if (runResult.analysed <= 0) {
+        const reason = `expected ${probe.check} to analyse at least 1 input, got analysed=${runResult.analysed}`;
+        results.push({
+          id: probe.id,
+          check: probe.check,
+          kind: probe.kind,
+          status: "fail",
+          reason
+        });
+        violations.push({
+          check: "inline-negative-control",
+          path: `probe:${probe.id}`,
+          line: 0,
+          message: reason
+        });
+        continue;
+      }
+      if (probe.kind === "must-fail") {
+        const expected = probe.expectedMessage;
+        const matching = runResult.violations.filter((v) => expected !== undefined && v.check === probe.check && resolveRules(v).includes(probe.expectedRule) && matchesExpectedMessage(v.message, expected));
+        if (matching.length >= 1) {
+          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
+        } else {
+          const expectedDesc = expected instanceof RegExp ? expected.toString() : JSON.stringify(expected);
+          const message = `expected ${probe.check} [${probe.expectedRule}] matching ${expectedDesc}, got 0 matching violation(s)`;
+          results.push({
+            id: probe.id,
+            check: probe.check,
+            kind: probe.kind,
+            status: "fail",
+            reason: message
+          });
+          violations.push({
+            check: "inline-negative-control",
+            path: `probe:${probe.id}`,
+            line: 0,
+            message
+          });
+        }
+      } else {
+        const hits = runResult.violations.filter((v) => v.check === probe.check);
+        if (hits.length === 0) {
+          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
+        } else {
+          const message = `expected ${probe.check} [${probe.expectedRule}] to pass with 0 violations, got ${hits.length} violation(s): ${hits.map((v) => v.message).join("; ")}`;
+          results.push({
+            id: probe.id,
+            check: probe.check,
+            kind: probe.kind,
+            status: "fail",
+            reason: message
+          });
+          violations.push({
+            check: "inline-negative-control",
+            path: `probe:${probe.id}`,
+            line: 0,
+            message
+          });
+        }
+      }
+    } finally {
+      rmSync(probeRoot, { recursive: true, force: true });
+    }
+  }
+  if (probes.length > 0 && !results.some((r) => r.kind === "must-fail" && r.status !== "skipped")) {
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${packName} ran 0 active must-fail negative-control probe(s): nothing proves the gate can fail`);
+  }
+  const passed = results.filter((r) => r.status === "pass").length;
+  const failed = results.filter((r) => r.status === "fail").length;
+  const skipped = results.filter((r) => r.status === "skipped").length;
+  return {
+    summary: {
+      total: results.length,
+      passed,
+      failed,
+      skipped,
+      results
+    },
+    violations
+  };
+}
+// tools/kit/src/pack-version.ts
+var compatible = (version) => {
+  const [major, minor] = version.split(".");
+  return major === "0" ? `0.${minor}` : `${major}`;
+};
+function holdVersion(pack, declared, version) {
+  if (declared === version)
+    return;
+  if (!/^\d+\.\d+\.\d+$/.test(declared))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${JSON.stringify(declared)}, which is no x.y.z version: this is pack-${pack} ${version}`);
+  if (compatible(declared) !== compatible(version))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, this is pack-${pack} ${version}: another major does not run`);
+  console.error(`pack-${pack}: running ${version}, .agent-packs.yaml declares ${declared}`);
+}
+// tools/kit/src/output.ts
+function formatViolation(pack, violation, rules, guide, severity = "error") {
+  const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
+  const cite = guide === undefined ? "" : ` (${guide})`;
+  const mark = severity === "warning" ? "warning: " : "";
+  return `${mark}${pack}/${violation.check} [${rules.join(",")}] ${at} ${violation.message}${cite}`;
+}
+function envelope(meta, ok, body) {
+  return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
+}
+function formatRead(read) {
+  const groups = new Map;
+  for (const [check, count] of Object.entries(read))
+    groups.set(count, [...groups.get(count) ?? [], check]);
+  const ordered = [...groups].sort(([a], [b]) => a === 0 || b === 0 ? a - b : b - a);
+  return `files read: ${ordered.map(([count, checks]) => `${count} by ${checks.join(", ")}`).join("; ")}`;
+}
+// tools/kit/src/program.ts
+import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
+import { isAbsolute, join as join7, normalize, resolve } from "path";
 
-// tools/kit/src/stack-policy.ts
-import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync4 } from "fs";
-import { join as join3, relative, sep } from "path";
+// tools/kit/src/exemptions.ts
+import { readFileSync as readFileSync4, statSync } from "fs";
+import { join as join4, posix } from "path";
+
+// tools/kit/src/git.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
+function askGit(root, args) {
+  const run = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  if (run.exitCode === 0)
+    return { out: run.stdout.toString().trim() };
+  const why = run.stderr.toString().trim().split(`
+`)[0] ?? "";
+  return { unread: `git ${args.join(" ")}: ${why === "" ? `exit ${run.exitCode}` : why}` };
+}
+function repositoryName(root, env) {
+  if (env["GITHUB_REPOSITORY"])
+    return env["GITHUB_REPOSITORY"];
+  const remote = askGit(root, ["remote", "get-url", "origin"]);
+  if ("unread" in remote)
+    return;
+  return /(?:^|[@/.])github\.com(?::\d+)?[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(remote.out)?.[1];
+}
+var Event = object({
+  before: string2().regex(/^[0-9a-f]+$/).optional(),
+  repository: object({ default_branch: string2().optional() }).optional()
+});
+function eventOf(env) {
+  const path = env["GITHUB_EVENT_PATH"];
+  return path && existsSync3(path) ? Event.parse(JSON.parse(readFileSync3(path, "utf8"))) : {};
+}
+function pushedFrom(root, before) {
+  if (before === undefined || /^0+$/.test(before))
+    return;
+  if (!("unread" in askGit(root, ["cat-file", "-e", `${before}^{commit}`])))
+    return { rev: before };
+  const fetched = askGit(root, ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", before]);
+  if (!("unread" in fetched))
+    return { rev: before };
+  return fetched.unread.includes("not our ref") ? undefined : fetched;
+}
+function baseRevision(root, env) {
+  let spec = "HEAD^1";
+  const head = askGit(root, ["rev-parse", "HEAD"]);
+  if ("unread" in head)
+    return head;
+  if (!(env["GITHUB_EVENT_NAME"] === "pull_request" && head.out === env["GITHUB_SHA"])) {
+    const event = eventOf(env);
+    const main = event.repository?.default_branch ?? "main";
+    const branch = env["GITHUB_BASE_REF"] || (env["GITHUB_REF"] === `refs/heads/${main}` ? undefined : main);
+    if (branch !== undefined) {
+      const merge = askGit(root, ["merge-base", `origin/${branch}`, "HEAD"]);
+      if ("unread" in merge)
+        return merge;
+      spec = merge.out;
+    } else if (env["GITHUB_EVENT_NAME"] === "push") {
+      const from = pushedFrom(root, event.before);
+      if (from !== undefined)
+        return from;
+    }
+  }
+  const commit = askGit(root, ["rev-parse", "--verify", `${spec}^{commit}`]);
+  return "unread" in commit ? commit : { rev: commit.out };
+}
+
+// tools/kit/src/exemptions.ts
+var EXEMPTION_CHECK = "baseline-ruling";
+var rulingOf = (rulings, id, repo) => rulings.find((ruling) => ruling.id === id && ruling.repo.toLowerCase() === repo.toLowerCase());
+function rulingTerms(ruling, pack, check) {
+  const listed = ruling?.packs[pack];
+  if (listed === undefined)
+    return;
+  if ("count" in listed)
+    return listed.checks === "all" || listed.checks.includes(check) ? { count: listed.count, until: listed.until, of: undefined } : undefined;
+  const own = listed.checks[check];
+  return own === undefined ? undefined : { count: own.count, until: own.until, of: check };
+}
+function fileAt(root, rev, path) {
+  const there = askGit(root, ["ls-tree", "--name-only", rev, "--", path]);
+  if ("unread" in there)
+    return there;
+  if (there.out === "")
+    return { text: undefined };
+  const blob = askGit(root, ["cat-file", "blob", `${rev}:./${posix.normalize(path)}`]);
+  return "unread" in blob ? blob : { text: blob.out };
+}
+var DeclaredBaseline = object({ baseline: string2().optional() });
+function renamedSince(root, rev) {
+  const diff = askGit(root, [
+    "diff",
+    "--relative",
+    "--name-status",
+    "-z",
+    "-M",
+    "--diff-filter=R",
+    rev
+  ]);
+  if ("unread" in diff)
+    return [];
+  const fields = diff.out.split("\x00");
+  const pairs = [];
+  for (let at = 0;at + 2 < fields.length; at += 3)
+    pairs.push([fields[at + 1] ?? "", fields[at + 2] ?? ""]);
+  return pairs;
+}
+var isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+function namesAfter(key, renamed) {
+  return renamed.flatMap(([from, to]) => {
+    if (from === key)
+      return [to];
+    if (!from.startsWith(`${key}/`))
+      return [];
+    const rest = from.slice(key.length);
+    if (to.endsWith(rest))
+      return [to.slice(0, -rest.length)];
+    return posix.dirname(from) === key ? [posix.dirname(to)] : [];
+  });
+}
+function baseRows(root, env, pack) {
+  const base = baseRevision(root, env);
+  if ("unread" in base)
+    return base;
+  const at = base.rev.slice(0, 8);
+  const declaration = fileAt(root, base.rev, DECLARATION_FILE);
+  if ("unread" in declaration)
+    return declaration;
+  const empty = {};
+  const none = { rows: empty, rev: base.rev };
+  if (declaration.text === undefined)
+    return none;
+  let file;
+  try {
+    file = DeclaredBaseline.parse(parsePackEntry(declaration.text, DECLARATION_FILE, pack).config ?? {}).baseline;
+  } catch (error) {
+    if (error instanceof Unavailable && error.code === "PACK_NOT_DECLARED")
+      return none;
+    return { unread: `${DECLARATION_FILE} on ${at}: ${String(error)}` };
+  }
+  if (file === undefined)
+    return none;
+  const baseline = fileAt(root, base.rev, file);
+  if ("unread" in baseline)
+    return baseline;
+  if (baseline.text === undefined)
+    return none;
+  const parsed = parseBaseBaseline(baseline.text);
+  return "unread" in parsed ? { unread: `${file} on ${at} is not a baseline: ${parsed.unread}` } : { ...parsed, rev: base.rev };
+}
+function judgeExemptions(input) {
+  const { root, env, pack, file, sized, rulings } = input;
+  const rows = Object.entries(input.baseline).flatMap(([check, entries]) => input.checks.has(check) ? Object.entries(entries).flatMap(([key, entry]) => entry.count > input.slack(check, key) ? [{ check, key, entry }] : []) : []);
+  const violations = [];
+  const notices = [];
+  let lines;
+  const say = ({ check, key }, message) => {
+    lines ??= readFileSync4(join4(root, file), "utf8").split(`
+`);
+    const from = lines.findIndex((line) => line.includes(`${JSON.stringify(check)}:`));
+    const at = from < 0 ? -1 : lines.findIndex((line, index) => index > from && line.includes(`${JSON.stringify(key)}:`));
+    violations.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: at + 1,
+      message: `${check} "${key}" ${message}`
+    });
+  };
+  const ruled = rows.filter((row) => row.entry.ruling !== undefined);
+  const totals = new Map;
+  if (ruled.length > 0) {
+    const repo = repositoryName(root, env);
+    if (repo === undefined)
+      throw new Unavailable("REPOSITORY_UNKNOWN", `${file} holds ${ruled.length} ruled row(s), and neither GITHUB_REPOSITORY nor a GitHub origin remote says which repository this is`);
+    for (const row of ruled) {
+      const id = row.entry.ruling ?? "";
+      const here = rulingOf(rulings, id, repo);
+      const terms = rulingTerms(here, pack, row.check);
+      if (here === undefined)
+        say(row, rulings.some((ruling) => ruling.id === id) ? `names ruling ${id}, which is not one of ${repo}` : `names ruling ${id}, which is not listed`);
+      else if (terms === undefined)
+        say(row, `names ruling ${id}, which does not cover ${row.check} of pack-${pack} in ${repo}`);
+      else {
+        if (terms.until !== undefined && input.today > terms.until)
+          say(row, `names ruling ${id}, whose day ${terms.until} has passed: its rows had to be gone by then, fix them`);
+        const allowance = terms.of === undefined ? id : `${id} ${terms.of}`;
+        const total = totals.get(allowance) ?? { id, terms, held: 0 };
+        total.held += sized.has(row.check) ? 1 : row.entry.count;
+        totals.set(allowance, total);
+      }
+    }
+    for (const { id, terms, held } of totals.values())
+      if (held > terms.count)
+        violations.push({
+          check: EXEMPTION_CHECK,
+          path: file,
+          line: 0,
+          message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, and it allows ${terms.count} in ${repo}: fix findings until they fit`
+        });
+  }
+  if (rows.length === 0)
+    return { violations, notices };
+  const base = baseRows(root, env, pack);
+  if ("unread" in base) {
+    const unread = `the base of this change cannot be read (${base.unread}), and ${rows.length} row(s) of ${file} are compared with it`;
+    const depth = "write fetch-depth: 2 on the actions/checkout of a pull request or a push to main (0 for any other ref)";
+    if (env["GITHUB_ACTIONS"])
+      throw new Unavailable("BASE_UNREADABLE", `${unread}: ${depth}`);
+    notices.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: 0,
+      message: `${unread}: a new or prolonged exemption is not seen here; in a workflow this stops the run (${depth})`
+    });
+    return { violations, notices };
+  }
+  for (const { id, terms, held } of totals.values()) {
+    let before = 0;
+    for (const [check, entries] of Object.entries(base.rows))
+      if (input.checks.has(check) && (terms.of === undefined || terms.of === check)) {
+        for (const [key, row] of Object.entries(entries))
+          if (row.ruling === id && row.count > input.slack(check, key))
+            before += sized.has(check) ? 1 : row.count;
+      }
+    if (before > 0 && held > before)
+      violations.push({
+        check: EXEMPTION_CHECK,
+        path: file,
+        line: 0,
+        message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, ${before} on the base: room a fix freed is not filled again`
+      });
+  }
+  let renamed;
+  const continued = new Set;
+  const carried = (check, key) => {
+    renamed ??= renamedSince(root, base.rev);
+    if (renamed.length === 0)
+      return;
+    const members = input.members(check, key);
+    const names = new Set([key, ...members]);
+    const moved = renamed.some(([, to]) => names.has(to));
+    for (const [from, row] of Object.entries(base.rows[check] ?? {})) {
+      const id = `${check} ${from}`;
+      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join4(root, from)))
+        continue;
+      if (namesAfter(from, renamed).some((name) => names.has(name)) || moved && members.includes(from)) {
+        continued.add(id);
+        return row;
+      }
+    }
+    return;
+  };
+  for (const row of rows) {
+    const { check, key, entry } = row;
+    const was = base.rows[check]?.[key] ?? (entry.ruling === undefined ? carried(check, key) : undefined);
+    const grown = was !== undefined && entry.count > was.count && !(sized.has(check) && was.counted && was.count === 1);
+    if (entry.ruling !== undefined) {
+      if (grown && (was.ruling !== undefined || sized.has(check)))
+        say(row, `counts ${entry.count}, ${was.count} on the base: the count of a ruled row only goes down`);
+      continue;
+    }
+    if (was?.ruling !== undefined) {
+      say(row, `names no ruling, and it names ${was.ruling} on the base: a ruled row keeps it until the finding is fixed and the row taken out`);
+      continue;
+    }
+    const why = was === undefined ? `is new (count ${entry.count})` : grown ? `counts ${entry.count}, ${was.count} on the base` : was.expires !== undefined && entry.expires > was.expires ? `expires ${entry.expires}, ${was.expires} on the base` : undefined;
+    if (why !== undefined)
+      say(row, `${why}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+  }
+  return { violations, notices };
+}
+
+// tools/kit/src/rulings.ts
+var exemptionRulings = () => [];
+
+// tools/kit/src/rules.ts
+import { existsSync as existsSync4, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
+import { join as join5, relative as relative2, sep as sep2 } from "path";
+var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
+function cells(line) {
+  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const out = [];
+  let current = "";
+  for (let i = 0;i < inner.length; i++) {
+    const char = inner[i];
+    if (char === "\\" && inner[i + 1] === "|") {
+      current += "|";
+      i++;
+    } else if (char === "|") {
+      out.push(current.trim());
+      current = "";
+    } else
+      current += char;
+  }
+  out.push(current.trim());
+  return out;
+}
+var TITLE_LIMIT = 160;
+function titleOf(cell) {
+  const bold = /\*\*(.+?)\*\*/.exec(cell);
+  const text = (bold?.[1] ?? cell).replace(/\s+/g, " ").trim();
+  return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
+}
+function ruleFiles(skillDir) {
+  const reference = join5(skillDir, "reference");
+  const nested = existsSync4(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join5(reference, entry)) : [];
+  return [join5(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
+}
+function parseRuleTables(skillDir) {
+  const rules = [];
+  const problems = [];
+  const seen = new Map;
+  for (const full of ruleFiles(skillDir)) {
+    const file = relative2(skillDir, full).split(sep2).join("/");
+    const lines = readFileSync5(full, "utf8").split(`
+`);
+    let fenced = false;
+    let inTable = false;
+    for (let index = 0;index < lines.length; index++) {
+      const line = lines[index] ?? "";
+      if (/^\s*(```|~~~)/.test(line)) {
+        fenced = !fenced;
+        inTable = false;
+        continue;
+      }
+      if (fenced)
+        continue;
+      if (!line.trim().startsWith("|")) {
+        inTable = false;
+        continue;
+      }
+      const row = cells(line);
+      if (!inTable) {
+        const separator = lines[index + 1] ?? "";
+        if (row[0] === "ID" && /^\s*\|?\s*:?-{3,}/.test(separator)) {
+          inTable = true;
+          index++;
+        }
+        continue;
+      }
+      const id = row[0] ?? "";
+      const at = `${file}:${index + 1}`;
+      if (!RULE_ID.test(id)) {
+        problems.push(`${at}: the first cell of a rule row must be a bare id like ERR-10 (got ${JSON.stringify(id)})`);
+        continue;
+      }
+      const earlier = seen.get(id);
+      if (earlier !== undefined) {
+        problems.push(`${at}: rule ${id} is already defined at ${earlier}`);
+        continue;
+      }
+      seen.set(id, at);
+      rules.push({ id, file, title: titleOf(row[1] ?? ""), retired: row.slice(1).join(" | ").includes("\uD3D0\uAE30(") });
+    }
+  }
+  return { rules, problems };
+}
+
+// tools/kit/src/seed.ts
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { join as join6, posix as posix2 } from "path";
+var SEED_CONFIG_SCHEMA = strictObject({
+  command: array(string2()).min(1).optional(),
+  dirs: record(string2(), string2()).optional()
+});
+var SeedSchema = strictObject({
+  scope: string2(),
+  file: string2().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/),
+  content: string2(),
+  expect: _enum(["fail", "warn", "pass"]),
+  catalogOnly: boolean2().optional(),
+  replaces: boolean2().optional()
+}).superRefine((seed, ctx) => {
+  if (seed.replaces === true && seed.catalogOnly !== true) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["catalogOnly"],
+      message: "replaces: true requires catalogOnly: true"
+    });
+  }
+});
+var SeedFileSchema = strictObject({
+  check: string2(),
+  rules: array(string2().regex(RULE_ID)).optional(),
+  seeds: array(SeedSchema).min(1)
+});
+function readSeedFiles(dir) {
+  if (!existsSync5(dir))
+    return [];
+  return readdirSync3(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
+    const parsed = Bun.YAML.parse(readFileSync6(join6(dir, name), "utf8"));
+    const result = SeedFileSchema.safeParse(parsed);
+    if (!result.success) {
+      const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
+      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: ${why}`);
+    }
+    if (`${result.data.check}.yaml` !== name)
+      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
+    return result.data;
+  });
+}
+var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
+function runSeed(run, check, seed, rules = []) {
+  const dir = run.dirs[seed.scope];
+  if (dir === undefined)
+    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
+  const relative = posix2.join(dir, seed.file);
+  const full = join6(run.root, relative);
+  if (posix2.isAbsolute(dir) || posix2.normalize(dir).startsWith(".."))
+    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
+  let created;
+  for (let current = posix2.normalize(dir);current !== "." && current !== ""; current = posix2.dirname(current))
+    if (!existsSync5(join6(run.root, current)))
+      created = current;
+  const original = existsSync5(full) ? readFileSync6(full) : undefined;
+  if (seed.replaces === true && original === undefined)
+    throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
+  if (seed.replaces !== true && original !== undefined)
+    throw new Unavailable("SEED_EXISTS", `${relative} already exists: remove the leftover seed first`);
+  const hold = () => {};
+  process.on("SIGINT", hold);
+  process.on("SIGTERM", hold);
+  try {
+    if (created !== undefined)
+      mkdirSync2(join6(run.root, dir), { recursive: true });
+    writeFileSync3(full, seed.content);
+    const [program, ...args] = run.command;
+    if (program === undefined)
+      throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
+    const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
+    if (result.signalCode === "SIGINT" || result.signalCode === "SIGTERM" || result.exitCode === 130 || result.exitCode === 143)
+      throw new Unavailable("INTERRUPTED", `${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}; ${relative} is ${original === undefined ? "removed" : "restored"}`);
+    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
+    const qualified = `${run.pack}/${check} [`;
+    const named = output.split(`
+`).some((line) => {
+      const at = line.indexOf(qualified);
+      if (at === -1 || !line.includes(relative))
+        return false;
+      const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
+      return rules.every((rule) => cited.includes(rule));
+    });
+    const exitCode = result.exitCode ?? -1;
+    const caught = seedCaught(seed.expect, exitCode, named);
+    return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
+  } finally {
+    if (original === undefined)
+      rmSync2(full, { force: true });
+    else
+      writeFileSync3(full, original);
+    if (created !== undefined)
+      rmSync2(join6(run.root, created), { recursive: true, force: true });
+    process.off("SIGINT", hold);
+    process.off("SIGTERM", hold);
+  }
+}
+
+// tools/kit/src/program.ts
+var KIT_BUILTIN_CHECKS = {
+  "inline-negative-control": {
+    rules: ["checks/inline-negative-control"],
+    guide: "stack-standard reference/rules.gen.md checks/inline-negative-control"
+  },
+  "waiver-observed-match": {
+    rules: ["checks/waiver-observed-and-raw-total"],
+    guide: "stack-standard reference/rules.gen.md checks/waiver-observed-and-raw-total"
+  },
+  [EXEMPTION_CHECK]: {
+    rules: ["layers/baseline-only-shrinks"],
+    guide: "stack-standard reference/rules.gen.md layers/baseline-only-shrinks"
+  }
+};
+var KIT_NON_BASELINABLE_CHECKS = [
+  "inline-negative-control",
+  "waiver-observed-match",
+  EXEMPTION_CHECK
+];
+var PACKAGE_PREFIX = "pack-";
+function packName(packageName) {
+  if (!packageName.startsWith(PACKAGE_PREFIX))
+    throw new Error(`${packageName} is not named ${PACKAGE_PREFIX}<pack>`);
+  return packageName.slice(PACKAGE_PREFIX.length);
+}
+function skillDir(packageRoot, skill) {
+  const candidates = [join7(packageRoot, "skill", skill), join7(packageRoot, "..", "skills", skill)];
+  const found = candidates.find((dir) => existsSync6(join7(dir, "SKILL.md")));
+  if (found === undefined)
+    throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
+  return found;
+}
+var USAGE = `usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK EXEMPTION] [--readopt-baseline CHECK EXEMPTION] [--migrate-baseline EXEMPTION] [--catalog] [--path PATH]
+EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date).
+check refuses (${EXEMPTION_CHECK}): a row without a ruling that is new, counts more or expires later than on the base of the change, so a row adopted with --expires fails until its finding is fixed; a ruled row whose ruling is not listed for this repository, pack and check or is past its until day, or whose ruling's total is passed: the listed one, and the base's once it holds rows of the ruling. In Actions a base that cannot be read stops the run (fetch-depth: 2).`;
+function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  if (command !== "check" && command !== "seed" && command !== "guide")
+    throw new Unavailable("USAGE", command === undefined ? `a command is required. ${USAGE}` : `${command} is not a command. ${USAGE}`);
+  let root = process.cwd();
+  let json = false;
+  let updateBaseline = false;
+  let adoptCheck;
+  let readoptCheck;
+  let migrate = false;
+  let expires;
+  let issue;
+  let ruling;
+  let path = "SKILL.md";
+  let catalog = false;
+  for (let i = 0;i < rest.length; i++) {
+    const arg = rest[i];
+    const value = () => {
+      const next = rest[++i];
+      if (next === undefined)
+        throw new Unavailable("USAGE", `${arg} needs a value. ${USAGE}`);
+      return next;
+    };
+    if (arg === "--root")
+      root = resolve(value());
+    else if (arg === "--json")
+      json = true;
+    else if (arg === "--update-baseline" && command === "check")
+      updateBaseline = true;
+    else if (arg === "--adopt-baseline" && command === "check")
+      adoptCheck = value();
+    else if (arg === "--readopt-baseline" && command === "check")
+      readoptCheck = value();
+    else if (arg === "--migrate-baseline" && command === "check")
+      migrate = true;
+    else if (arg === "--expires" && command === "check")
+      expires = value();
+    else if (arg === "--issue" && command === "check")
+      issue = value();
+    else if (arg === "--ruling" && command === "check")
+      ruling = value();
+    else if (arg === "--path" && command === "guide")
+      path = value();
+    else if (arg === "--catalog" && command === "seed")
+      catalog = true;
+    else
+      throw new Unavailable("USAGE", `${arg} is not an option of ${command}. ${USAGE}`);
+  }
+  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
+  if (modeCount > 1)
+    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
+  const given = expires !== undefined || issue !== undefined || ruling !== undefined;
+  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && given)
+    throw new Unavailable("USAGE", "--expires, --issue and --ruling require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
+  const meta = (flag) => {
+    if (expires === undefined !== (issue === undefined) || ruling === undefined && expires === undefined)
+      throw new Unavailable("USAGE", `${flag} requires --ruling NUMBER, or --expires YYYY-MM-DD and --issue <ref>. ${USAGE}`);
+    return { ruling, expires, issue };
+  };
+  const adoptBaseline = adoptCheck === undefined ? undefined : { check: adoptCheck, ...meta("--adopt-baseline") };
+  const readoptBaseline = readoptCheck === undefined ? undefined : { check: readoptCheck, ...meta("--readopt-baseline") };
+  const migrateBaselineOption = migrate ? meta("--migrate-baseline") : undefined;
+  return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
+}
+function expandCommand(command) {
+  const self = [process.execPath, process.argv[1] ?? ""];
+  return command.flatMap((token) => token === "{pack}" ? self : [token]);
+}
+
+class Pack {
+  definition;
+  name;
+  meta;
+  rulesById;
+  warning = new Set;
+  constructor(definition) {
+    this.definition = definition;
+    this.name = packName(definition.packageJson.name);
+    this.meta = (command) => ({ tool: `pack-${this.name}`, toolVersion: definition.packageJson.version, command });
+  }
+  config(root) {
+    const entry = readPackEntry(root, this.name);
+    const version = this.definition.packageJson.version;
+    holdVersion(this.name, entry.version, version);
+    const parsed = this.definition.configSchema.safeParse(entry.config ?? {});
+    if (!parsed.success) {
+      const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
+      throw new Unavailable("CONFIG_INVALID", `packs.${this.name}.config: ${why}`);
+    }
+    this.warning = new Set(this.definition.warningChecks?.(parsed.data) ?? []);
+    return { config: parsed.data, decisions: entry.decisions };
+  }
+  rules() {
+    this.rulesById ??= new Map(parseRuleTables(skillDir(this.definition.packageRoot, this.definition.skill)).rules.map((rule) => [rule.id, rule]));
+    return this.rulesById;
+  }
+  severity(check) {
+    if (this.warning.has(check))
+      return "warning";
+    return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
+  }
+  line(violation, severity = this.severity(violation.check)) {
+    const builtin = KIT_BUILTIN_CHECKS[violation.check];
+    if (builtin !== undefined) {
+      return {
+        text: formatViolation(this.name, violation, builtin.rules, builtin.guide, severity),
+        rules: builtin.rules,
+        guide: builtin.guide,
+        severity
+      };
+    }
+    const rules = this.definition.checks.find((check) => check.id === violation.check)?.rules ?? [];
+    const first = rules[0] === undefined ? undefined : this.rules().get(rules[0]);
+    const guide = first === undefined ? undefined : `${this.definition.skill} ${first.file} ${first.id}`;
+    return { text: formatViolation(this.name, violation, rules, guide, severity), rules, guide, severity };
+  }
+}
+function emitCheckOutput(pack, options, config, params) {
+  const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
+  const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
+  const rawFailures = unsuppressedRuleViolations + known + waived;
+  const described = (violations, severity) => violations.map((violation) => ({ violation, ...pack.line(violation, severity) })).sort((a, b) => a.text.localeCompare(b.text));
+  const notices = params.notices ?? [];
+  const lines = [...described(warnings), ...described(notices, "warning"), ...described(failures)];
+  const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
+  if (options.json) {
+    const data = {
+      violations: lines.map(({ violation, rules, guide, severity }) => ({
+        ...violation,
+        severity,
+        pack: pack.name,
+        rules,
+        ...guide === undefined ? {} : { guide }
+      })),
+      stale,
+      expired,
+      known,
+      rawFailures,
+      waived,
+      waiverAudits,
+      ...probes !== undefined ? { probes } : {},
+      analysed,
+      ...params.marked !== undefined ? { marked: params.marked } : {},
+      ...params.read !== undefined ? { read: params.read } : {}
+    };
+    const body = ok ? { data } : {
+      data,
+      error: {
+        code: "CHECK_FAILED",
+        message: `${failures.length} violation(s), ${stale.length} stale, ${expired.length} expired baseline entr(ies)`
+      }
+    };
+    console.log(envelope(pack.meta("check"), ok, body));
+  } else {
+    for (const { text } of lines)
+      console.log(text);
+    for (const entry of expired)
+      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
+    for (const entry of stale)
+      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
+    const warned = warnings.length + notices.length;
+    const warningPart = warned > 0 ? `, ${warned} warning(s)` : "";
+    const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
+    const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
+    const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
+    console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
+    if (params.read !== undefined)
+      console.error(`pack-${pack.name} ${formatRead(params.read)}`);
+    for (const [check, count] of Object.entries(params.marked ?? {}))
+      console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
+  }
+  return ok ? 0 : 1;
+}
+var sizeOf = (entries = {}) => {
+  const rows = Object.values(entries);
+  return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
+};
+async function check(pack, options, { today, env, rulings }) {
+  const { config, decisions } = pack.config(options.root);
+  const ids = new Set(pack.definition.checks.map((c) => c.id));
+  const sized = new Set(pack.definition.checks.filter((c) => c.rowIsSize === true).map((c) => c.id));
+  const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
+  const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
+  const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
+  const assertBaselinableEntries = (path, baseline) => {
+    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.values(entries).some((entry) => entry.ruling === undefined || !until.has(check))).map(([check]) => check);
+    if (forbidden.length > 0) {
+      const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
+      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
+    }
+    for (const [check, entries] of Object.entries(baseline))
+      for (const [key, entry] of Object.entries(entries))
+        if (entry.expires !== undefined && tooLate(check, entry.expires))
+          throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
+  };
+  let adopting = options.adoptBaseline ?? options.readoptBaseline;
+  if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
+    console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
+    adopting = undefined;
+  }
+  if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
+    throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
+  }
+  const covers = (ruling) => {
+    const repo = ruling === undefined ? undefined : repositoryName(options.root, env);
+    const listed = repo === undefined ? undefined : rulingOf(rulings, ruling ?? "", repo);
+    return (id) => rulingTerms(listed, pack.name, id) !== undefined;
+  };
+  if (adopting !== undefined) {
+    const ruled = adopting.ruling !== undefined && (adopting.expires === undefined || covers(adopting.ruling)(adopting.check));
+    if (nonBaselinable.has(adopting.check) && !(ruled && until.has(adopting.check))) {
+      throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
+    }
+    if (!ruled && adopting.expires !== undefined && tooLate(adopting.check, adopting.expires)) {
+      throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
+    }
+    if (!ids.has(adopting.check)) {
+      throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
+    }
+  }
+  let preloadedBaseline;
+  if (config.baseline !== undefined && options.migrateBaseline === undefined) {
+    const baselinePath = join7(options.root, config.baseline);
+    preloadedBaseline = readBaseline(baselinePath);
+    assertBaselinableEntries(baselinePath, preloadedBaseline);
+  }
+  const runContext = {
+    decisions,
+    skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
+    today
+  };
+  let probes;
+  if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
+    const probeRun = await runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules);
+    probes = probeRun.summary;
+    if (probeRun.violations.length > 0) {
+      return emitCheckOutput(pack, options, config, {
+        failures: probeRun.violations,
+        warnings: [],
+        stale: [],
+        expired: [],
+        known: 0,
+        waived: 0,
+        waiverAudits: [],
+        probes,
+        analysed: 0
+      });
+    }
+  }
+  const result = await pack.definition.run(options.root, config, runContext);
+  if (result.analysed === 0)
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
+  const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
+  const errors = warnings.length === 0 ? result.violations : result.violations.filter((violation) => pack.severity(violation.check) === "error");
+  let failures = errors;
+  let stale = [];
+  let expired = [];
+  let known = 0;
+  let notices = [];
+  if (config.baseline !== undefined) {
+    const path = join7(options.root, config.baseline);
+    let baseline;
+    if (options.migrateBaseline !== undefined) {
+      const meta = { ...options.migrateBaseline, covers: covers(options.migrateBaseline.ruling) };
+      baseline = migrateBaseline(path, meta, today, errors, sized);
+      assertBaselinableEntries(path, baseline);
+      writeBaseline(path, baseline);
+    } else {
+      baseline = preloadedBaseline ?? readBaseline(path);
+      assertBaselinableEntries(path, baseline);
+      if (adopting !== undefined) {
+        const { check: _check, ...exemption } = adopting;
+        const meta = { ...exemption, covers: covers(adopting.ruling), edition: pack.definition.packageJson.version };
+        if (options.readoptBaseline === undefined)
+          baseline = adopt(errors, baseline, adopting.check, meta, today);
+        else {
+          const before = baseline[adopting.check];
+          baseline = readopt(errors, baseline, adopting.check, meta, today);
+          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires !== undefined && entry.expires < today).length;
+          const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
+          console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
+        }
+        writeBaseline(path, baseline);
+      } else if (options.updateBaseline) {
+        baseline = ratchet(errors, baseline, ids);
+        writeBaseline(path, baseline);
+      }
+    }
+    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
+    ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
+    const exemptions = judgeExemptions({
+      root: options.root,
+      env,
+      pack: pack.name,
+      file: config.baseline,
+      baseline,
+      checks: failing,
+      sized,
+      slack: result.slack ?? (() => 0),
+      members: (check, key) => errors.find((violation) => violation.check === check && (violation.key ?? violation.path) === key)?.members ?? [],
+      rulings,
+      today
+    });
+    failures = [...failures, ...exemptions.violations];
+    notices = exemptions.notices;
+  }
+  return emitCheckOutput(pack, options, config, {
+    failures,
+    warnings,
+    notices,
+    stale,
+    expired,
+    known,
+    waived: result.waived ?? 0,
+    waiverAudits: result.waiverAudits ?? [],
+    probes,
+    analysed: result.analysed,
+    marked: result.marked,
+    read: result.read
+  });
+}
+function seed(pack, options) {
+  const { config } = pack.config(options.root);
+  const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
+  const files = readSeedFiles(join7(pack.definition.packageRoot, "seeded"));
+  if (files.length === 0)
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
+  const outcomes = [];
+  let catalogOnly = 0;
+  let off = 0;
+  const offChecks = pack.definition.offChecks?.(config) ?? [];
+  for (const file of files)
+    for (const one of file.seeds) {
+      if (!options.catalog && one.catalogOnly === true)
+        catalogOnly++;
+      else if (offChecks.includes(file.check))
+        off++;
+      else {
+        const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
+        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, expected, file.rules));
+      }
+    }
+  if (!outcomes.some((outcome) => outcome.expect !== "pass"))
+    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
+  const missed = outcomes.filter((outcome) => !outcome.caught);
+  if (options.json) {
+    const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
+    console.log(envelope(pack.meta("seed"), missed.length === 0, body));
+  } else {
+    for (const o of outcomes)
+      console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    const skippedNote = [
+      catalogOnly === 0 ? "" : `${catalogOnly} catalog-only seed(s) not run here`,
+      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`
+    ].filter((note) => note !== "").map((note) => `; ${note}`).join("");
+    console.error(missed.length === 0 ? `pack-${pack.name} seed: every one of ${outcomes.length} seed(s) behaved as expected${skippedNote}` : `pack-${pack.name} seed: ${missed.length} of ${outcomes.length} seed(s) missed${skippedNote}`);
+  }
+  return missed.length === 0 ? 0 : 1;
+}
+function guide(pack, options) {
+  const relativePath = normalize(options.path);
+  if (isAbsolute(relativePath) || relativePath.startsWith(".."))
+    throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
+  const file = join7(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
+  if (!existsSync6(file))
+    throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
+  process.stdout.write(readFileSync7(file));
+  return 0;
+}
+async function runPack(definition, argv, runtime) {
+  const pack = new Pack(definition);
+  const json = argv.includes("--json");
+  try {
+    const options = parseArgs(argv);
+    const today = runtime.today ?? isoToday();
+    if (!isValidIsoDate(today))
+      throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
+    if (options.command === "check")
+      return await check(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings() });
+    if (options.command === "seed")
+      return seed(pack, options);
+    return guide(pack, options);
+  } catch (error) {
+    const code = error instanceof Unavailable ? error.code : "INTERNAL";
+    const message = error instanceof Error ? error.message : String(error);
+    if (!(error instanceof Unavailable) && error instanceof Error && error.stack !== undefined)
+      console.error(error.stack);
+    if (json)
+      console.log(envelope(pack.meta(argv[0] ?? ""), false, { error: { code, message } }));
+    else
+      console.error(`pack-${pack.name}: ${code}: ${message}`);
+    return 2;
+  }
+}
+// tools/kit/src/std.ts
+import { existsSync as existsSync7, readFileSync as readFileSync8 } from "fs";
+import { join as join8 } from "path";
+var lineMatching = (text, pattern) => {
+  const index = text.split(`
+`).findIndex((line) => pattern.test(line));
+  return index === -1 ? 0 : index + 1;
+};
+var escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var matchesAny = (path, globs) => globs.some((glob) => globOf(glob).match(path));
+function scanFiles(root, globs, exclude) {
+  const out = new Set;
+  for (const glob of globs)
+    for (const path of new Bun.Glob(glob).scanSync({ cwd: root, onlyFiles: true, dot: true })) {
+      const normal = path.split("\\").join("/");
+      if (!matchesAny(normal, exclude))
+        out.add(normal);
+    }
+  return [...out].sort();
+}
+var nonEmptyStrings = () => array(string2().min(1));
+var STD_CONFIG_PROPERTIES = {
+  ciWorkflow: strictObject({
+    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
+    commands: nonEmptyStrings().min(1).optional()
+  }).optional(),
+  renovatePreset: strictObject({
+    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
+  }).optional(),
+  testNames: strictObject({
+    globs: nonEmptyStrings().min(1).optional(),
+    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
+  }).optional()
+};
+var stdOffChecks = (config) => [
+  ...config.ciWorkflow === undefined ? ["ci-workflow"] : [],
+  ...config.renovatePreset === undefined ? ["renovate-preset"] : [],
+  ...config.testNames === undefined ? ["test-names"] : []
+];
+var SUMMARIES = {
+  "ci-workflow": "\uACF5\uC6A9 workflow\uB97C \uCEE4\uBC0B SHA\uB85C \uBD80\uB974\uC9C0 \uC54A\uB294 \uC2A4\uD0DD \uAC80\uC0AC job, secrets: inherit, \uACF5\uC6A9 workflow \uB2E8\uACC4\uC758 \uB85C\uCEEC \uBCF5\uC0AC (ci/shared-workflow-by-sha, ci/runner-label-and-named-secrets)",
+  "renovate-preset": "\uACF5\uC6A9 Renovate preset(monotide-haus/ci//renovate/default)\uC744 extends\uD558\uC9C0 \uC54A\uB294 renovate \uC124\uC815 (packs/renovate-shared-preset)",
+  "test-names": "\uB9AC\uBDF0 \uB77C\uC6B4\uB4DC\xB7\uB0A0\uC9DC\uB85C \uC9C0\uC740 \uD14C\uC2A4\uD2B8 \uD30C\uC77C \uC774\uB984 (testing/behavior-names)"
+};
+var stdCheckInfo = (id, rules) => ({ id, rules, summary: SUMMARIES[id] });
+var SHA = /^[0-9a-f]{40}$/;
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var codeLines = (script) => script.split(`
+`).filter((line) => !line.trim().startsWith("#"));
+var commandPattern = (command) => new RegExp(`(^|[^\\w-])${command.trim().split(/\s+/).map(escape).join("\\s+")}(?![\\w-])`);
+function ciWorkflow(root, input) {
+  const check = "ci-workflow";
+  const shared = `monotide-haus/ci/.github/workflows/${input.stack}.yml`;
+  const patterns = (input.config.commands ?? input.commands).map((command) => ({ command, pattern: commandPattern(command) }));
+  const files = scanFiles(root, input.config.workflows, []);
+  const out = [];
+  let called = false;
+  for (const path of files) {
+    const text = readFileSync8(join8(root, path), "utf8");
+    let parsed;
+    try {
+      parsed = Bun.YAML.parse(text);
+    } catch (error) {
+      throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
+    }
+    const jobs = isRecord2(parsed) && isRecord2(parsed["jobs"]) ? parsed["jobs"] : {};
+    for (const [name, job] of Object.entries(jobs)) {
+      if (!isRecord2(job))
+        continue;
+      const at = lineMatching(text, new RegExp(`^\\s+["']?${escape(name)}["']?\\s*:`));
+      const uses = job["uses"];
+      if (typeof uses === "string" && uses.startsWith(`${shared}@`)) {
+        called = true;
+        const ref = uses.slice(shared.length + 1).split(/\s/)[0] ?? "";
+        if (!SHA.test(ref))
+          out.push({ check, path, line: lineMatching(text, /^\s+uses\s*:\s*monotide-haus\/ci\//), message: `job ${name} calls ${shared}@${ref}: pin it to a 40-hex commit SHA, never a tag or branch (Renovate raises the SHA)` });
+        if (job["secrets"] === "inherit")
+          out.push({ check, path, line: lineMatching(text, /^\s+secrets\s*:\s*inherit/), message: `job ${name} passes \`secrets: inherit\`: pass only the secrets it needs by name` });
+        continue;
+      }
+      if (typeof uses === "string")
+        continue;
+      const steps = Array.isArray(job["steps"]) ? job["steps"] : [];
+      const copied = new Set;
+      for (const step of steps) {
+        const run = isRecord2(step) ? step["run"] : undefined;
+        if (typeof run !== "string")
+          continue;
+        for (const line of codeLines(run))
+          for (const { command, pattern } of patterns)
+            if (pattern.test(line))
+              copied.add(command);
+      }
+      if (copied.size > 0)
+        out.push({ check, path, line: at, message: `job ${name} runs ${[...copied].join(", ")} itself: call \`uses: ${shared}@<40-hex SHA>\` instead of copying the shared workflow's steps` });
+    }
+  }
+  if (!called)
+    out.push({
+      check,
+      path: files[0] ?? ".github/workflows",
+      line: 0,
+      message: `no job calls ${shared}@<40-hex SHA>${files.length === 0 ? " (no workflow file matches ciWorkflow.workflows)" : ""}: the stack check job runs the shared workflow`
+    });
+  return out;
+}
+var RENOVATE_PRESET = "github>monotide-haus/ci//renovate/default";
+function renovatePreset(root, config) {
+  const check = "renovate-preset";
+  const first = config.files[0] ?? "renovate.json";
+  const path = config.files.find((file) => existsSync7(join8(root, file)));
+  if (path === undefined)
+    return [{ check, path: first, line: 0, message: `no Renovate config (${config.files.join(", ")}): add ${first} extending ${RENOVATE_PRESET}` }];
+  const text = readFileSync8(join8(root, path), "utf8");
+  let parsed;
+  try {
+    parsed = Bun.JSON5.parse(text);
+  } catch (error) {
+    throw new Unavailable("JSON_INVALID", `${path} is not JSON: ${String(error)}`);
+  }
+  const extendsList = isRecord2(parsed) && Array.isArray(parsed["extends"]) ? parsed["extends"] : [];
+  const has = extendsList.some((entry) => typeof entry === "string" && (entry === RENOVATE_PRESET || entry.startsWith(`${RENOVATE_PRESET}#`)));
+  return has ? [] : [{ check, path, line: lineMatching(text, /"?extends"?\s*:/), message: `extends does not contain ${RENOVATE_PRESET}: add it to \`extends\`` }];
+}
+var ROUND = /(?:^|[^a-z0-9])(?:round[-_]?\d+|r\d+)(?![a-z0-9])/i;
+var DATE = /(?:^|[^0-9])(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?![0-9])/;
+function testNames(root, config, defaults) {
+  const check = "test-names";
+  return scanFiles(root, config.globs ?? defaults, config.exclude).flatMap((path) => {
+    const base = path.split("/").at(-1) ?? path;
+    const stem = base.includes(".") ? base.slice(0, base.indexOf(".")) : base;
+    const why = ROUND.test(stem) ? "a review round" : DATE.test(stem) ? "a date" : undefined;
+    return why === undefined ? [] : [{ check, path, line: 0, message: `the test file name ${base} names ${why}: rename it after the behavior it guards (testing/behavior-names)` }];
+  });
+}
+function versionFiles(check, pinned, files, label, readText) {
+  return files.flatMap(({ file, pattern }) => {
+    const text = readText(file);
+    const version = (text === undefined ? null : new RegExp(pattern, "m").exec(text))?.[1];
+    if (version === undefined)
+      return [{ check, path: file, line: 0, message: `no toolchain version matches ${pattern}` }];
+    if (version === pinned)
+      return [];
+    return [{ check, path: file, line: text === undefined ? 0 : lineMatching(text, new RegExp(pattern)), message: `names ${label} ${version}, the toolchain is ${pinned}` }];
+  });
+}
+var globs = () => array(string2().min(1)).default([]);
+var LAYERS_CONFIG_SCHEMA = array(strictObject({
+  name: string2().regex(/^[a-z][a-z0-9-]*$/),
+  paths: array(string2().min(1)).min(1),
+  packages: globs(),
+  mayImport: globs(),
+  externals: strictObject({
+    allow: array(string2().min(1)).optional(),
+    deny: globs()
+  }).prefault({}),
+  allowTypeImports: boolean2().default(false),
+  isolated: boolean2().default(false),
+  empty: boolean2().default(false)
+})).default([]);
+var layerConfigProblems = (layers) => {
+  const names = new Set(layers.map((layer) => layer.name));
+  const duplicates = layers.filter((layer, index) => layers.findIndex((other) => other.name === layer.name) !== index).map((layer) => `layers names ${layer.name} twice`);
+  return [
+    ...duplicates,
+    ...layers.flatMap((layer) => layer.mayImport.filter((name) => !names.has(name)).map((name) => `layers.${layer.name}.mayImport names ${name}, which is not a layer`))
+  ];
+};
 // packs/stack-standard/skills/stack-standard/reference/stack-policy.json
 var stack_policy_default = {
   schemaVersion: 1,
@@ -6595,56 +8101,49 @@ var stack_policy_default = {
       package: "prisma",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "@prisma/client",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "typeorm",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "sequelize",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg \uB610\uB294 \uD45C\uC900 SQL \uD074\uB77C\uC774\uC5B8\uD2B8\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "mongoose",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ODM\uC774\uB2E4",
-      replacement: "PostgreSQL + @effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "knex",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 \uCFFC\uB9AC \uBE4C\uB354\uB2E4",
-      replacement: "@effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
       package: "mikro-orm",
       category: "db-orm",
       reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
-      replacement: "@effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
-      severity: "error"
-    },
-    {
-      package: "drizzle-orm",
-      category: "db-orm",
-      reason: "\uC2E0\uADDC \uC11C\uBE44\uC2A4 \uD45C\uC900 DB \uACC4\uCE35\uC740 @effect/sql-pg\uB2E4(\uAE30\uC874 \uC800\uC7A5\uC18C\uB294 \uAE30\uD55C\uBD80 waiver\uB85C \uC804\uD658\uD55C\uB2E4)",
-      replacement: "@effect/sql-pg\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
       severity: "error"
     },
     {
@@ -6745,213 +8244,82 @@ var stack_policy_default = {
 };
 
 // tools/kit/src/stack-oxlint.ts
-var DEFAULT_STACK_POLICY = stack_policy_default;
-
-// tools/kit/src/std.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
-import { join as join2 } from "path";
-var lineMatching = (text, pattern) => {
-  const index = text.split(`
-`).findIndex((line) => pattern.test(line));
-  return index === -1 ? 0 : index + 1;
-};
-var escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var matchesAny = (path, globs) => globs.some((glob) => new Bun.Glob(glob).match(path));
-function scanFiles(root, globs, exclude) {
-  const out = new Set;
-  for (const glob of globs)
-    for (const path of new Bun.Glob(glob).scanSync({ cwd: root, onlyFiles: true, dot: true })) {
-      const normal = path.split("\\").join("/");
-      if (!matchesAny(normal, exclude))
-        out.add(normal);
-    }
-  return [...out].sort();
+function errorRules(rules) {
+  const isError = (rule) => rule.severity === "error";
+  if (!rules.every(isError))
+    throw new Error('stack-policy.json: the severity of a banned rule must be "error"');
+  return rules;
 }
-var nonEmptyStrings = () => array(string2().min(1));
-var STD_CONFIG_PROPERTIES = {
-  ciWorkflow: strictObject({
-    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
-    commands: nonEmptyStrings().min(1).optional()
-  }).optional(),
-  renovatePreset: strictObject({
-    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
-  }).optional(),
-  testNames: strictObject({
-    globs: nonEmptyStrings().min(1).optional(),
-    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
-  }).optional()
-};
-var stdOffChecks = (config) => [
-  ...config.ciWorkflow === undefined ? ["ci-workflow"] : [],
-  ...config.renovatePreset === undefined ? ["renovate-preset"] : [],
-  ...config.testNames === undefined ? ["test-names"] : []
-];
-var SUMMARIES = {
-  "ci-workflow": "\uACF5\uC6A9 workflow\uB97C \uCEE4\uBC0B SHA\uB85C \uBD80\uB974\uC9C0 \uC54A\uB294 \uC2A4\uD0DD \uAC80\uC0AC job, secrets: inherit, \uACF5\uC6A9 workflow \uB2E8\uACC4\uC758 \uB85C\uCEEC \uBCF5\uC0AC (ci/shared-workflow-by-sha, ci/runner-label-and-named-secrets)",
-  "renovate-preset": "\uACF5\uC6A9 Renovate preset(monotide-haus/ci//renovate/default)\uC744 extends\uD558\uC9C0 \uC54A\uB294 renovate \uC124\uC815 (packs/renovate-shared-preset)",
-  "test-names": "\uB9AC\uBDF0 \uB77C\uC6B4\uB4DC\xB7\uB0A0\uC9DC\uB85C \uC9C0\uC740 \uD14C\uC2A4\uD2B8 \uD30C\uC77C \uC774\uB984 (testing/behavior-names)"
-};
-var stdCheckInfo = (id, rules) => ({ id, rules, summary: SUMMARIES[id] });
-var SHA = /^[0-9a-f]{40}$/;
-var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var codeLines = (script) => script.split(`
-`).filter((line) => !line.trim().startsWith("#"));
-var commandPattern = (command) => new RegExp(`(^|[^\\w-])${command.trim().split(/\s+/).map(escape).join("\\s+")}(?![\\w-])`);
-function ciWorkflow(root, input) {
-  const check = "ci-workflow";
-  const shared = `monotide-haus/ci/.github/workflows/${input.stack}.yml`;
-  const patterns = (input.config.commands ?? input.commands).map((command) => ({ command, pattern: commandPattern(command) }));
-  const files = scanFiles(root, input.config.workflows, []);
-  const out = [];
-  let called = false;
-  for (const path of files) {
-    const text = readFileSync3(join2(root, path), "utf8");
-    let parsed;
-    try {
-      parsed = Bun.YAML.parse(text);
-    } catch (error) {
-      throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
-    }
-    const jobs = isRecord2(parsed) && isRecord2(parsed["jobs"]) ? parsed["jobs"] : {};
-    for (const [name, job] of Object.entries(jobs)) {
-      if (!isRecord2(job))
-        continue;
-      const at = lineMatching(text, new RegExp(`^\\s+["']?${escape(name)}["']?\\s*:`));
-      const uses = job["uses"];
-      if (typeof uses === "string" && uses.startsWith(`${shared}@`)) {
-        called = true;
-        const ref = uses.slice(shared.length + 1).split(/\s/)[0] ?? "";
-        if (!SHA.test(ref))
-          out.push({ check, path, line: lineMatching(text, /^\s+uses\s*:\s*monotide-haus\/ci\//), message: `job ${name} calls ${shared}@${ref}: pin it to a 40-hex commit SHA, never a tag or branch (Renovate raises the SHA)` });
-        if (job["secrets"] === "inherit")
-          out.push({ check, path, line: lineMatching(text, /^\s+secrets\s*:\s*inherit/), message: `job ${name} passes \`secrets: inherit\`: pass only the secrets it needs by name` });
-        continue;
-      }
-      if (typeof uses === "string")
-        continue;
-      const steps = Array.isArray(job["steps"]) ? job["steps"] : [];
-      const copied = new Set;
-      for (const step of steps) {
-        const run = isRecord2(step) ? step["run"] : undefined;
-        if (typeof run !== "string")
-          continue;
-        for (const line of codeLines(run))
-          for (const { command, pattern } of patterns)
-            if (pattern.test(line))
-              copied.add(command);
-      }
-      if (copied.size > 0)
-        out.push({ check, path, line: at, message: `job ${name} runs ${[...copied].join(", ")} itself: call \`uses: ${shared}@<40-hex SHA>\` instead of copying the shared workflow's steps` });
-    }
+var DEFAULT_STACK_POLICY = {
+  ...stack_policy_default,
+  schema: { ...stack_policy_default.schema, banned: errorRules(stack_policy_default.schema.banned) },
+  lintFormat: {
+    ...stack_policy_default.lintFormat,
+    banned: errorRules(stack_policy_default.lintFormat.banned)
+  },
+  banned: errorRules(stack_policy_default.banned),
+  rustCrates: {
+    ...stack_policy_default.rustCrates,
+    banned: errorRules(stack_policy_default.rustCrates.banned)
   }
-  if (!called)
-    out.push({
-      check,
-      path: files[0] ?? ".github/workflows",
-      line: 0,
-      message: `no job calls ${shared}@<40-hex SHA>${files.length === 0 ? " (no workflow file matches ciWorkflow.workflows)" : ""}: the stack check job runs the shared workflow`
-    });
-  return out;
-}
-var RENOVATE_PRESET = "github>monotide-haus/ci//renovate/default";
-function renovatePreset(root, config) {
-  const check = "renovate-preset";
-  const first = config.files[0] ?? "renovate.json";
-  const path = config.files.find((file) => existsSync3(join2(root, file)));
-  if (path === undefined)
-    return [{ check, path: first, line: 0, message: `no Renovate config (${config.files.join(", ")}): add ${first} extending ${RENOVATE_PRESET}` }];
-  const text = readFileSync3(join2(root, path), "utf8");
-  let parsed;
+};
+// tools/kit/src/stack-scans.ts
+import { existsSync as existsSync9, readFileSync as readFileSync11 } from "fs";
+import { join as join11 } from "path";
+
+// tools/kit/src/manifests.ts
+import { readdirSync as readdirSync4, readFileSync as readFileSync9 } from "fs";
+import { basename as basename2, join as join9, relative as relative3, sep as sep3 } from "path";
+var unreadable = (path, what, error) => new Unavailable("MANIFEST_UNREADABLE", `${path} cannot be ${what}: ${error instanceof Error ? error.message : String(error)}`);
+function readManifest(root, file) {
+  let text;
   try {
-    parsed = Bun.JSON5.parse(text);
+    text = readFileSync9(join9(root, file), "utf8");
   } catch (error) {
-    throw new Unavailable("JSON_INVALID", `${path} is not JSON: ${String(error)}`);
+    throw unreadable(file, "read", error);
   }
-  const extendsList = isRecord2(parsed) && Array.isArray(parsed["extends"]) ? parsed["extends"] : [];
-  const has = extendsList.some((entry) => typeof entry === "string" && (entry === RENOVATE_PRESET || entry.startsWith(`${RENOVATE_PRESET}#`)));
-  return has ? [] : [{ check, path, line: lineMatching(text, /"?extends"?\s*:/), message: `extends does not contain ${RENOVATE_PRESET}: add it to \`extends\`` }];
+  try {
+    if (basename2(file) === "Cargo.toml")
+      Bun.TOML.parse(text);
+    else {
+      const parsed = Bun.JSONC.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+        throw new Error("not a JSON object");
+      if (!Bun.deepEquals(parsed, Bun.YAML.parse(text)))
+        throw new Error('the checks read it as YAML and get other data than Bun does: remove its comments and its "<<" keys (a YAML merge key)');
+    }
+  } catch (error) {
+    throw unreadable(file, "parsed", error);
+  }
+  return text;
 }
-var ROUND = /(?:^|[^a-z0-9])(?:round[-_]?\d+|r\d+)(?![a-z0-9])/i;
-var DATE = /(?:^|[^0-9])(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?![0-9])/;
-function testNames(root, config, defaults) {
-  const check = "test-names";
-  return scanFiles(root, config.globs ?? defaults, config.exclude).flatMap((path) => {
-    const base = path.split("/").at(-1) ?? path;
-    const stem = base.includes(".") ? base.slice(0, base.indexOf(".")) : base;
-    const why = ROUND.test(stem) ? "a review round" : DATE.test(stem) ? "a date" : undefined;
-    return why === undefined ? [] : [{ check, path, line: 0, message: `the test file name ${base} names ${why}: rename it after the behavior it guards (testing/behavior-names)` }];
-  });
+function requireReadableManifests(root, exclude) {
+  const visit = (dir) => {
+    const under = relative3(root, dir).split(sep3).join("/");
+    let entries;
+    try {
+      entries = readdirSync4(dir, { withFileTypes: true });
+    } catch (error) {
+      throw unreadable(under === "" ? "." : under, "read", error);
+    }
+    for (const entry of entries) {
+      const path = under === "" ? entry.name : `${under}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name in DEFAULT_IGNORED_DIRS)
+          continue;
+        if (matchesExclude(path, exclude) || matchesExclude(`${path}/`, exclude))
+          continue;
+        visit(join9(dir, entry.name));
+      } else if (isWalkedFile(entry) && (entry.name === "package.json" || entry.name === "Cargo.toml") && !matchesExclude(path, exclude))
+        readManifest(root, path);
+    }
+  };
+  visit(root);
 }
-function versionFiles(check, pinned, files, label, readText) {
-  return files.flatMap(({ file, pattern }) => {
-    const text = readText(file);
-    const version = (text === undefined ? null : new RegExp(pattern, "m").exec(text))?.[1];
-    if (version === undefined)
-      return [{ check, path: file, line: 0, message: `no toolchain version matches ${pattern}` }];
-    if (version === pinned)
-      return [];
-    return [{ check, path: file, line: text === undefined ? 0 : lineMatching(text, new RegExp(pattern)), message: `names ${label} ${version}, the toolchain is ${pinned}` }];
-  });
-}
-var globs = () => array(string2().min(1)).default([]);
-var LAYERS_CONFIG_SCHEMA = array(strictObject({
-  name: string2().regex(/^[a-z][a-z0-9-]*$/),
-  paths: array(string2().min(1)).min(1),
-  packages: globs(),
-  mayImport: globs(),
-  externals: strictObject({
-    allow: array(string2().min(1)).optional(),
-    deny: globs()
-  }).prefault({}),
-  allowTypeImports: boolean2().default(false),
-  isolated: boolean2().default(false),
-  empty: boolean2().default(false)
-})).default([]);
-var layerConfigProblems = (layers) => {
-  const names = new Set(layers.map((layer) => layer.name));
-  const duplicates = layers.filter((layer, index) => layers.findIndex((other) => other.name === layer.name) !== index).map((layer) => `layers names ${layer.name} twice`);
-  return [
-    ...duplicates,
-    ...layers.flatMap((layer) => layer.mayImport.filter((name) => !names.has(name)).map((name) => `layers.${layer.name}.mayImport names ${name}, which is not a layer`))
-  ];
-};
 
-// tools/kit/src/stack-policy.ts
-var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
-var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
-var STACK_POLICY_CONFIG_SCHEMA = strictObject({
-  waivers: array(strictObject({
-    package: singleLineNonEmpty,
-    scope: singleLineOptional,
-    reason: singleLineNonEmpty,
-    issue: singleLineNonEmpty,
-    expires: singleLineNonEmpty,
-    observed: singleLineNonEmpty,
-    rawFailures: int().min(1)
-  })).optional(),
-  exclude: array(string2().min(1)).optional()
-}).optional();
-var DEFAULT_IGNORED_DIRS = {
-  node_modules: true,
-  ".git": true,
-  target: true,
-  dist: true,
-  ".next": true,
-  build: true,
-  ".canon": true,
-  vendor: true,
-  vendors: true,
-  scratch: true,
-  ".turbo": true,
-  fixtures: true,
-  "test-fixtures": true,
-  examples: true
-};
-var matchesExclude = (relPath, exclude) => exclude.some((glob) => new Bun.Glob(glob).match(relPath));
-var isWalkedFile = (entry) => entry.isFile() || entry.isSymbolicLink() && (entry.name === "package.json" || entry.name === "Cargo.toml");
-function compareCodePoints(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
+// tools/kit/src/stack-waiver-audit.ts
+import { existsSync as existsSync8, readFileSync as readFileSync10 } from "fs";
+import { join as join10 } from "path";
 function formatObservedEntry(check, path, section, pkg, codeKind) {
   return `${check}|${path}|${section}|${pkg}|${codeKind}`;
 }
@@ -6959,15 +8327,10 @@ function formatObservedFingerprint(entries) {
   return [...entries].sort(compareCodePoints).join("; ");
 }
 function findWaiverLines(root, packName) {
-  const filePath = join3(root, DECLARATION_FILE);
-  if (!existsSync4(filePath))
+  const filePath = join10(root, DECLARATION_FILE);
+  if (!existsSync8(filePath))
     return [];
-  let text;
-  try {
-    text = readFileSync4(filePath, "utf8");
-  } catch {
-    return [];
-  }
+  const text = readFileSync10(filePath, "utf8");
   const lines = text.split(`
 `);
   const indentOf = (line) => {
@@ -7182,39 +8545,15 @@ function createWaiverAuditSession(root, packName, config, today) {
     }
   };
 }
-function walkFirstPartyFiles(root, predicate, exclude = []) {
-  const out = [];
-  const visit = (dir) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (ent.isDirectory()) {
-        if (ent.name in DEFAULT_IGNORED_DIRS)
-          continue;
-        const relDir = relative(root, join3(dir, ent.name)).split(sep).join("/");
-        if (matchesExclude(relDir, exclude) || matchesExclude(`${relDir}/`, exclude))
-          continue;
-        visit(join3(dir, ent.name));
-      } else if (isWalkedFile(ent) && predicate(ent.name)) {
-        const rel = relative(root, join3(dir, ent.name)).split(sep).join("/");
-        if (!matchesExclude(rel, exclude))
-          out.push(rel);
-      }
-    }
-  };
-  visit(root);
-  return out.sort(compareCodePoints);
-}
+
+// tools/kit/src/stack-scans.ts
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function collectManifestDeps(root, exclude = []) {
   const files = walkFirstPartyFiles(root, (name) => name === "package.json", exclude);
   const out = [];
+  const publicExports = new Map;
   const sections = [
     "dependencies",
     "devDependencies",
@@ -7222,16 +8561,13 @@ function collectManifestDeps(root, exclude = []) {
     "optionalDependencies"
   ];
   for (const file of files) {
-    const full = join3(root, file);
-    const text = readFileSync4(full, "utf8");
-    let parsed;
-    try {
-      parsed = Bun.YAML.parse(text);
-    } catch {
-      continue;
-    }
+    const text = readManifest(root, file);
+    const parsed = Bun.YAML.parse(text);
     if (!isRecord3(parsed))
       continue;
+    if (parsed["private"] !== true && isRecord3(parsed["exports"])) {
+      publicExports.set(file, parsed["exports"]);
+    }
     for (const section of sections) {
       const table = parsed[section];
       if (!isRecord3(table))
@@ -7262,7 +8598,7 @@ function collectManifestDeps(root, exclude = []) {
       }
     }
   }
-  return { files, deps: out };
+  return { files, deps: out, publicExports };
 }
 function depLine(text, pkg) {
   return lineMatching(text, new RegExp(`"${escape(pkg)}"\\s*:`));
@@ -7300,6 +8636,14 @@ function scanSingleSchemaTool(collected, policy, session) {
   const usesEffect = collected.deps.some((d) => d.name === policy.schema.effectStandard.package);
   const bannedSchema = new Map(policy.schema.banned.map((r) => [r.package, r]));
   const seen = new Set;
+  const secondTool = policy.schema.nonEffectStandard.package;
+  const libraries = new Set;
+  for (const [file, exports] of collected.publicExports) {
+    if ((exports[`./${secondTool}`] ?? null) !== null)
+      libraries.add(file);
+  }
+  const rootSections = /^(devDependencies$|(workspaces\.)?catalog)/;
+  const servesEntry = ({ file, section }) => libraries.has(file) || libraries.size > 0 && file === "package.json" && rootSections.test(section);
   for (const dep of collected.deps) {
     const line = depLine(dep.text, dep.name);
     const banned = bannedSchema.get(dep.name);
@@ -7317,7 +8661,7 @@ function scanSingleSchemaTool(collected, policy, session) {
       });
       continue;
     }
-    if (usesEffect && dep.name === policy.schema.nonEffectStandard.package) {
+    if (usesEffect && dep.name === secondTool && !servesEntry(dep)) {
       const key = formatObservedEntry("stack-single-schema", dep.file, dep.section, dep.name, "second-schema-tool");
       if (seen.has(key))
         continue;
@@ -7420,10 +8764,10 @@ function scanNoDeprecatedScope(root, collected, exclude, policy, session) {
     });
   }
   let miseCount = 0;
-  const misePath = join3(root, "mise.toml");
-  if (existsSync4(misePath) && !matchesExclude("mise.toml", exclude)) {
+  const misePath = join11(root, "mise.toml");
+  if (existsSync9(misePath) && !matchesExclude("mise.toml", exclude)) {
     miseCount = 1;
-    const text = readFileSync4(misePath, "utf8");
+    const text = readFileSync11(misePath, "utf8");
     const lines = text.split(`
 `);
     for (let i = 0;i < lines.length; i += 1) {
@@ -7456,13 +8800,8 @@ function scanRustBannedCrates(root, exclude, policy, session) {
   const cargoFiles = walkFirstPartyFiles(root, (name) => name === "Cargo.toml", exclude);
   const seen = new Set;
   for (const file of cargoFiles) {
-    const text = readFileSync4(join3(root, file), "utf8");
-    let data;
-    try {
-      data = Bun.TOML.parse(text);
-    } catch {
-      continue;
-    }
+    const text = readManifest(root, file);
+    const data = Bun.TOML.parse(text);
     if (!isRecord3(data))
       continue;
     const depTables = [
@@ -7504,6 +8843,8 @@ var STACK_POLICY_SCANS = {
   "stack-banned-crates": ({ root, exclude, policy, session }) => scanRustBannedCrates(root, exclude, policy, session)
 };
 var isStackPolicyCheck = (check) => Object.hasOwn(STACK_POLICY_SCANS, check);
+
+// tools/kit/src/stack-policy.ts
 function runStackPolicyChecks(root, packName, config, options) {
   const exclude = config?.exclude ?? [];
   const session = createWaiverAuditSession(root, packName, config, options.today);
@@ -7516,963 +8857,39 @@ function runStackPolicyChecks(root, packName, config, options) {
     manifests: () => collected ??= collectManifestDeps(root, exclude)
   };
   let analysed = 0;
+  const analysedBy = {};
   for (const check of options.checks) {
     const scan = STACK_POLICY_SCANS[check];
     if (scan === undefined)
       throw new Unavailable("INTERNAL", `${check} is not a stack-policy check`);
-    analysed = Math.max(analysed, scan(input));
+    const examined = scan(input);
+    analysedBy[check] = examined;
+    analysed = Math.max(analysed, examined);
   }
   const finalized = session.finalize();
   return {
     violations: finalized.violations,
     analysed,
+    analysedBy,
     waived: finalized.waived,
     waiverAudits: finalized.waiverAudits
   };
 }
-
-// tools/kit/src/negative-control.ts
-var CATCH_ALL_EXCLUDES = {
-  "*": true,
-  "**": true,
-  "**/*": true,
-  "**/*.*": true,
-  "*/*": true
-};
-function isCatchAllExcludeGlob(pattern) {
-  const normalized = pattern.trim().replace(/^\.\//, "").replace(/\/+$/, "");
-  return normalized in CATCH_ALL_EXCLUDES;
-}
-function asPlainObject(value) {
-  return isRecord(value) ? value : undefined;
-}
-function deepEqual(a, b) {
-  if (Object.is(a, b))
-    return true;
-  if (typeof a !== typeof b || a === null || b === null)
-    return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
-      return false;
-    return a.every((item, idx) => deepEqual(item, b[idx]));
-  }
-  const objA = asPlainObject(a);
-  const objB = asPlainObject(b);
-  if (objA === undefined || objB === undefined)
-    return false;
-  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
-  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
-  if (keysA.length !== keysB.length)
-    return false;
-  return keysA.every((k) => deepEqual(objA[k], objB[k]));
-}
-function frozenFieldsOf(config) {
-  const rec = asPlainObject(config);
-  const sp = asPlainObject(rec?.["stackPolicy"]);
-  return {
-    exclude: rec?.["exclude"],
-    layerExclude: rec?.["layerExclude"],
-    "stackPolicy.exclude": sp?.["exclude"],
-    "stackPolicy.waivers": sp?.["waivers"],
-    tsconfigs: rec?.["tsconfigs"]
-  };
-}
-function normalizeProbeConfig(config, probe) {
-  const normalized = Object.fromEntries(Object.entries(config));
-  delete normalized["baseline"];
-  delete normalized["seed"];
-  delete normalized["minFiles"];
-  delete normalized["clippy"];
-  const sp = asPlainObject(normalized["stackPolicy"]);
-  if (sp !== undefined) {
-    const nextSp = { ...sp };
-    delete nextSp["waivers"];
-    normalized["stackPolicy"] = nextSp;
-  }
-  if (Array.isArray(normalized["roots"])) {
-    normalized["roots"] = ["."];
-  }
-  if (Array.isArray(normalized["sources"])) {
-    normalized["sources"] = ["**/*.rs"];
-  }
-  if (Array.isArray(normalized["tsconfigs"])) {
-    const probeTsconfigs = Object.keys(probe.files).filter((rel) => /^tsconfig(?:\.[^/]+)?\.json$/.test(basename(rel))).sort(compareCodePoints);
-    normalized["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
-  }
-  return normalized;
-}
-function matchesExpectedMessage(actual, expected) {
-  return expected instanceof RegExp ? expected.test(actual) : actual.includes(expected);
-}
-function runPreGuards(definition, config, off) {
-  const results = [];
-  const violations = [];
-  const rec = asPlainObject(config);
-  const checkExcludeList = (fieldName, list) => {
-    if (!Array.isArray(list))
-      return;
-    for (const pattern of list) {
-      if (typeof pattern === "string" && isCatchAllExcludeGlob(pattern)) {
-        const message = `pre-guard failed: ${fieldName} contains catch-all pattern ${JSON.stringify(pattern)}, which disables scanning`;
-        results.push({
-          id: "pre-guard",
-          check: "pre-guard",
-          kind: "must-fail",
-          status: "fail",
-          reason: message
-        });
-        violations.push({
-          check: "inline-negative-control",
-          path: DECLARATION_FILE,
-          line: 0,
-          message
-        });
-      }
-    }
-  };
-  checkExcludeList("exclude", rec?.["exclude"]);
-  const sp = asPlainObject(rec?.["stackPolicy"]);
-  checkExcludeList("stackPolicy.exclude", sp?.["exclude"]);
-  if (Array.isArray(rec?.["roots"]) && rec["roots"].length === 0) {
-    const message = "pre-guard failed: config.roots is empty ([]), which disables source scanning";
-    results.push({
-      id: "pre-guard",
-      check: "pre-guard",
-      kind: "must-fail",
-      status: "fail",
-      reason: message
-    });
-    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
-  }
-  if (Array.isArray(rec?.["sources"]) && rec["sources"].length === 0) {
-    const message = "pre-guard failed: config.sources is empty ([]), which disables source scanning";
-    results.push({
-      id: "pre-guard",
-      check: "pre-guard",
-      kind: "must-fail",
-      status: "fail",
-      reason: message
-    });
-    violations.push({ check: "inline-negative-control", path: DECLARATION_FILE, line: 0, message });
-  }
-  for (const checkId of definition.nonBaselinableChecks ?? []) {
-    if (off.has(checkId) && !definition.optInChecks?.includes(checkId)) {
-      const message = `pre-guard failed: non-baselinable gate "${checkId}" is disabled by consumer config (in offChecks)`;
-      results.push({
-        id: `pre-guard:${checkId}`,
-        check: checkId,
-        kind: "must-fail",
-        status: "fail",
-        reason: message
-      });
-      violations.push({
-        check: "inline-negative-control",
-        path: DECLARATION_FILE,
-        line: 0,
-        message
-      });
-    }
-  }
-  return { results, violations };
-}
-async function runNegativeControls(packName, definition, config, context, resolveRules) {
-  const probes = definition.negativeControls ?? [];
-  const off = new Set(definition.offChecks?.(config) ?? []);
-  for (const probe of probes) {
-    if (probe.kind === "must-fail" && probe.expectedMessage === undefined) {
-      throw new Unavailable("PROBE_CONFIG_INVALID", `must-fail probe "${probe.id}" must declare expectedMessage`);
-    }
-    if (Object.keys(probe.files).length === 0) {
-      throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" must declare at least one file`);
-    }
-  }
-  const pre = runPreGuards(definition, config, off);
-  if (pre.violations.length > 0) {
-    return {
-      summary: {
-        total: pre.results.length,
-        passed: 0,
-        failed: pre.results.length,
-        skipped: 0,
-        results: pre.results
-      },
-      violations: pre.violations
-    };
-  }
-  const results = [];
-  const violations = [];
-  const probeContext = {
-    decisions: undefined,
-    skillDir: context.skillDir,
-    ...context.today !== undefined ? { today: context.today } : {}
-  };
-  for (const probe of probes) {
-    if (off.has(probe.check)) {
-      results.push({
-        id: probe.id,
-        check: probe.check,
-        kind: probe.kind,
-        status: "skipped",
-        reason: `check "${probe.check}" is off in consumer config`
-      });
-      continue;
-    }
-    const normalized = normalizeProbeConfig(config, probe);
-    let effectiveConfig = normalized;
-    if (probe.configPatch !== undefined) {
-      const before = frozenFieldsOf(normalized);
-      const patched = probe.configPatch(structuredClone(normalized));
-      const after = frozenFieldsOf(patched);
-      const changed = Object.keys(before).filter((key) => !deepEqual(before[key], after[key]));
-      if (changed.length > 0) {
-        throw new Unavailable("PROBE_CONFIG_INVALID", `probe "${probe.id}" configPatch modified forbidden field(s): ${changed.join(", ")}`);
-      }
-      effectiveConfig = patched;
-    }
-    const probeRoot = mkdtempSync(join4(tmpdir(), "pack-kit-probe-"));
-    try {
-      for (const [rel, content] of Object.entries(probe.files)) {
-        const full = join4(probeRoot, rel);
-        mkdirSync(dirname(full), { recursive: true });
-        writeFileSync2(full, content, "utf8");
-      }
-      let runResult;
-      try {
-        runResult = definition.runCheck ? await definition.runCheck(probe.check, probeRoot, effectiveConfig, probeContext) : await definition.run(probeRoot, effectiveConfig, probeContext);
-      } catch (error) {
-        const reason = `execution threw: ${error instanceof Error ? error.message : String(error)}`;
-        results.push({
-          id: probe.id,
-          check: probe.check,
-          kind: probe.kind,
-          status: "fail",
-          reason
-        });
-        violations.push({
-          check: "inline-negative-control",
-          path: `probe:${probe.id}`,
-          line: 0,
-          message: reason
-        });
-        continue;
-      }
-      if (runResult.analysed <= 0) {
-        const reason = `expected ${probe.check} to analyse at least 1 input, got analysed=${runResult.analysed}`;
-        results.push({
-          id: probe.id,
-          check: probe.check,
-          kind: probe.kind,
-          status: "fail",
-          reason
-        });
-        violations.push({
-          check: "inline-negative-control",
-          path: `probe:${probe.id}`,
-          line: 0,
-          message: reason
-        });
-        continue;
-      }
-      if (probe.kind === "must-fail") {
-        const expected = probe.expectedMessage;
-        const matching = runResult.violations.filter((v) => expected !== undefined && v.check === probe.check && resolveRules(v).includes(probe.expectedRule) && matchesExpectedMessage(v.message, expected));
-        if (matching.length >= 1) {
-          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
-        } else {
-          const expectedDesc = expected instanceof RegExp ? expected.toString() : JSON.stringify(expected);
-          const message = `expected ${probe.check} [${probe.expectedRule}] matching ${expectedDesc}, got 0 matching violation(s)`;
-          results.push({
-            id: probe.id,
-            check: probe.check,
-            kind: probe.kind,
-            status: "fail",
-            reason: message
-          });
-          violations.push({
-            check: "inline-negative-control",
-            path: `probe:${probe.id}`,
-            line: 0,
-            message
-          });
-        }
-      } else {
-        const hits = runResult.violations.filter((v) => v.check === probe.check);
-        if (hits.length === 0) {
-          results.push({ id: probe.id, check: probe.check, kind: probe.kind, status: "pass" });
-        } else {
-          const message = `expected ${probe.check} [${probe.expectedRule}] to pass with 0 violations, got ${hits.length} violation(s): ${hits.map((v) => v.message).join("; ")}`;
-          results.push({
-            id: probe.id,
-            check: probe.check,
-            kind: probe.kind,
-            status: "fail",
-            reason: message
-          });
-          violations.push({
-            check: "inline-negative-control",
-            path: `probe:${probe.id}`,
-            line: 0,
-            message
-          });
-        }
-      }
-    } finally {
-      rmSync(probeRoot, { recursive: true, force: true });
-    }
-  }
-  if (probes.length > 0 && !results.some((r) => r.kind === "must-fail" && r.status !== "skipped")) {
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${packName} ran 0 active must-fail negative-control probe(s): nothing proves the gate can fail`);
-  }
-  const passed = results.filter((r) => r.status === "pass").length;
-  const failed = results.filter((r) => r.status === "fail").length;
-  const skipped = results.filter((r) => r.status === "skipped").length;
-  return {
-    summary: {
-      total: results.length,
-      passed,
-      failed,
-      skipped,
-      results
-    },
-    violations
-  };
-}
-// tools/kit/src/output.ts
-function formatViolation(pack, violation, rules, guide, severity = "error") {
-  const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
-  const cite = guide === undefined ? "" : ` (${guide})`;
-  const mark = severity === "warning" ? "warning: " : "";
-  return `${mark}${pack}/${violation.check} [${rules.join(",")}] ${at} ${violation.message}${cite}`;
-}
-function envelope(meta, ok, body) {
-  return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
-}
-// tools/kit/src/program.ts
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "fs";
-import { isAbsolute, join as join7, normalize, resolve } from "path";
-
-// tools/kit/src/rules.ts
-import { existsSync as existsSync5, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
-import { join as join5, relative as relative2, sep as sep2 } from "path";
-var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
-function cells(line) {
-  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  const out = [];
-  let current = "";
-  for (let i = 0;i < inner.length; i++) {
-    const char = inner[i];
-    if (char === "\\" && inner[i + 1] === "|") {
-      current += "|";
-      i++;
-    } else if (char === "|") {
-      out.push(current.trim());
-      current = "";
-    } else
-      current += char;
-  }
-  out.push(current.trim());
-  return out;
-}
-var TITLE_LIMIT = 160;
-function titleOf(cell) {
-  const bold = /\*\*(.+?)\*\*/.exec(cell);
-  const text = (bold?.[1] ?? cell).replace(/\s+/g, " ").trim();
-  return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
-}
-function ruleFiles(skillDir) {
-  const reference = join5(skillDir, "reference");
-  const nested = existsSync5(reference) ? readdirSync2(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join5(reference, entry)) : [];
-  return [join5(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync5(file));
-}
-function parseRuleTables(skillDir) {
-  const rules = [];
-  const problems = [];
-  const seen = new Map;
-  for (const full of ruleFiles(skillDir)) {
-    const file = relative2(skillDir, full).split(sep2).join("/");
-    const lines = readFileSync5(full, "utf8").split(`
-`);
-    let fenced = false;
-    let inTable = false;
-    for (let index = 0;index < lines.length; index++) {
-      const line = lines[index] ?? "";
-      if (/^\s*(```|~~~)/.test(line)) {
-        fenced = !fenced;
-        inTable = false;
-        continue;
-      }
-      if (fenced)
-        continue;
-      if (!line.trim().startsWith("|")) {
-        inTable = false;
-        continue;
-      }
-      const row = cells(line);
-      if (!inTable) {
-        const separator = lines[index + 1] ?? "";
-        if (row[0] === "ID" && /^\s*\|?\s*:?-{3,}/.test(separator)) {
-          inTable = true;
-          index++;
-        }
-        continue;
-      }
-      const id = row[0] ?? "";
-      const at = `${file}:${index + 1}`;
-      if (!RULE_ID.test(id)) {
-        problems.push(`${at}: the first cell of a rule row must be a bare id like ERR-10 (got ${JSON.stringify(id)})`);
-        continue;
-      }
-      const earlier = seen.get(id);
-      if (earlier !== undefined) {
-        problems.push(`${at}: rule ${id} is already defined at ${earlier}`);
-        continue;
-      }
-      seen.set(id, at);
-      rules.push({ id, file, title: titleOf(row[1] ?? ""), retired: row.slice(1).join(" | ").includes("\uD3D0\uAE30(") });
-    }
-  }
-  return { rules, problems };
-}
-
-// tools/kit/src/seed.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join6, posix } from "path";
-var SEED_CONFIG_SCHEMA = strictObject({
-  command: array(string2()).min(1).optional(),
-  dirs: record(string2(), string2()).optional()
-});
-var SeedSchema = strictObject({
-  scope: string2(),
-  file: string2().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/),
-  content: string2(),
-  expect: _enum(["fail", "warn", "pass"]),
-  catalogOnly: boolean2().optional(),
-  replaces: boolean2().optional()
-}).superRefine((seed, ctx) => {
-  if (seed.replaces === true && seed.catalogOnly !== true) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["catalogOnly"],
-      message: "replaces: true requires catalogOnly: true"
-    });
-  }
-});
-var SeedFileSchema = strictObject({
-  check: string2(),
-  rules: array(string2().regex(RULE_ID)).optional(),
-  seeds: array(SeedSchema).min(1)
-});
-function readSeedFiles(dir) {
-  if (!existsSync6(dir))
-    return [];
-  return readdirSync3(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
-    const parsed = Bun.YAML.parse(readFileSync6(join6(dir, name), "utf8"));
-    const result = SeedFileSchema.safeParse(parsed);
-    if (!result.success) {
-      const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: ${why}`);
-    }
-    if (`${result.data.check}.yaml` !== name)
-      throw new Unavailable("SEED_INVALID", `${join6(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
-    return result.data;
-  });
-}
-var seedCaught = (expect, exitCode, named) => expect === "pass" ? !named : named && expect === "warn" === (exitCode === 0);
-function runSeed(run, check, seed, rules = []) {
-  const dir = run.dirs[seed.scope];
-  if (dir === undefined)
-    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
-  const relative = posix.join(dir, seed.file);
-  const full = join6(run.root, relative);
-  if (posix.isAbsolute(dir) || posix.normalize(dir).startsWith(".."))
-    throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
-  let created;
-  for (let current = posix.normalize(dir);current !== "." && current !== ""; current = posix.dirname(current))
-    if (!existsSync6(join6(run.root, current)))
-      created = current;
-  const original = existsSync6(full) ? readFileSync6(full) : undefined;
-  if (seed.replaces === true && original === undefined)
-    throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
-  if (seed.replaces !== true && original !== undefined)
-    throw new Unavailable("SEED_EXISTS", `${relative} already exists: remove the leftover seed first`);
-  const hold = () => {};
-  process.on("SIGINT", hold);
-  process.on("SIGTERM", hold);
-  try {
-    if (created !== undefined)
-      mkdirSync2(join6(run.root, dir), { recursive: true });
-    writeFileSync3(full, seed.content);
-    const [program, ...args] = run.command;
-    if (program === undefined)
-      throw new Unavailable("SEED_COMMAND_INVALID", "config.seed.command is empty");
-    const result = Bun.spawnSync([program, ...args], { cwd: run.root, stdout: "pipe", stderr: "pipe" });
-    if (result.signalCode === "SIGINT" || result.signalCode === "SIGTERM" || result.exitCode === 130 || result.exitCode === 143)
-      throw new Unavailable("INTERRUPTED", `${run.command.join(" ")} was stopped by ${result.signalCode ?? `exit ${result.exitCode}`}; ${relative} is ${original === undefined ? "removed" : "restored"}`);
-    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
-    const qualified = `${run.pack}/${check} [`;
-    const named = output.split(`
-`).some((line) => {
-      const at = line.indexOf(qualified);
-      if (at === -1 || !line.includes(relative))
-        return false;
-      const cited = line.slice(at + qualified.length, line.indexOf("]", at)).split(",");
-      return rules.every((rule) => cited.includes(rule));
-    });
-    const exitCode = result.exitCode ?? -1;
-    const caught = seedCaught(seed.expect, exitCode, named);
-    return { check, scope: seed.scope, path: relative, expect: seed.expect, caught, exitCode };
-  } finally {
-    if (original === undefined)
-      rmSync2(full, { force: true });
-    else
-      writeFileSync3(full, original);
-    if (created !== undefined)
-      rmSync2(join6(run.root, created), { recursive: true, force: true });
-    process.off("SIGINT", hold);
-    process.off("SIGTERM", hold);
-  }
-}
-
-// tools/kit/src/program.ts
-var KIT_BUILTIN_CHECKS = {
-  "inline-negative-control": {
-    rules: ["checks/inline-negative-control"],
-    guide: "stack-standard reference/rules.gen.md checks/inline-negative-control"
-  },
-  "waiver-observed-match": {
-    rules: ["checks/waiver-observed-and-raw-total"],
-    guide: "stack-standard reference/rules.gen.md checks/waiver-observed-and-raw-total"
-  }
-};
-var KIT_NON_BASELINABLE_CHECKS = [
-  "inline-negative-control",
-  "waiver-observed-match"
-];
-var PACKAGE_PREFIX = "pack-";
-function packName(packageName) {
-  if (!packageName.startsWith(PACKAGE_PREFIX))
-    throw new Error(`${packageName} is not named ${PACKAGE_PREFIX}<pack>`);
-  return packageName.slice(PACKAGE_PREFIX.length);
-}
-function skillDir(packageRoot, skill) {
-  const candidates = [join7(packageRoot, "skill", skill), join7(packageRoot, "..", "skills", skill)];
-  const found = candidates.find((dir) => existsSync7(join7(dir, "SKILL.md")));
-  if (found === undefined)
-    throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
-  return found;
-}
-var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--readopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
-function parseArgs(argv) {
-  const [command, ...rest] = argv;
-  if (command !== "check" && command !== "seed" && command !== "guide")
-    throw new Unavailable("USAGE", command === undefined ? `a command is required. ${USAGE}` : `${command} is not a command. ${USAGE}`);
-  let root = process.cwd();
-  let json = false;
-  let updateBaseline = false;
-  let adoptCheck;
-  let readoptCheck;
-  let migrate = false;
-  let expires;
-  let issue;
-  let path = "SKILL.md";
-  let catalog = false;
-  for (let i = 0;i < rest.length; i++) {
-    const arg = rest[i];
-    const value = () => {
-      const next = rest[++i];
-      if (next === undefined)
-        throw new Unavailable("USAGE", `${arg} needs a value. ${USAGE}`);
-      return next;
-    };
-    if (arg === "--root")
-      root = resolve(value());
-    else if (arg === "--json")
-      json = true;
-    else if (arg === "--update-baseline" && command === "check")
-      updateBaseline = true;
-    else if (arg === "--adopt-baseline" && command === "check")
-      adoptCheck = value();
-    else if (arg === "--readopt-baseline" && command === "check")
-      readoptCheck = value();
-    else if (arg === "--migrate-baseline" && command === "check")
-      migrate = true;
-    else if (arg === "--expires" && command === "check")
-      expires = value();
-    else if (arg === "--issue" && command === "check")
-      issue = value();
-    else if (arg === "--path" && command === "guide")
-      path = value();
-    else if (arg === "--catalog" && command === "seed")
-      catalog = true;
-    else
-      throw new Unavailable("USAGE", `${arg} is not an option of ${command}. ${USAGE}`);
-  }
-  const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
-  if (modeCount > 1)
-    throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
-  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
-    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
-  const adoption = (flag, check) => {
-    if (check === undefined)
-      return;
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", `${flag} requires --expires YYYY-MM-DD and --issue <ref>`);
-    return { check, expires, issue };
-  };
-  const adoptBaseline = adoption("--adopt-baseline", adoptCheck);
-  const readoptBaseline = adoption("--readopt-baseline", readoptCheck);
-  let migrateBaselineOption;
-  if (migrate) {
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", "--migrate-baseline requires --expires YYYY-MM-DD and --issue <ref>");
-    migrateBaselineOption = { expires, issue };
-  }
-  return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
-}
-function expandCommand(command) {
-  const self = [process.execPath, process.argv[1] ?? ""];
-  return command.flatMap((token) => token === "{pack}" ? self : [token]);
-}
-
-class Pack {
-  definition;
-  name;
-  meta;
-  rulesById;
-  constructor(definition) {
-    this.definition = definition;
-    this.name = packName(definition.packageJson.name);
-    this.meta = (command) => ({ tool: `pack-${this.name}`, toolVersion: definition.packageJson.version, command });
-  }
-  config(root) {
-    const entry = readPackEntry(root, this.name);
-    const version = this.definition.packageJson.version;
-    if (entry.version !== version)
-      throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${this.name} ${entry.version}, this is pack-${this.name} ${version}: pin the declared version`);
-    const parsed = this.definition.configSchema.safeParse(entry.config ?? {});
-    if (!parsed.success) {
-      const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("CONFIG_INVALID", `packs.${this.name}.config: ${why}`);
-    }
-    return { config: parsed.data, decisions: entry.decisions };
-  }
-  rules() {
-    this.rulesById ??= new Map(parseRuleTables(skillDir(this.definition.packageRoot, this.definition.skill)).rules.map((rule) => [rule.id, rule]));
-    return this.rulesById;
-  }
-  severity(check) {
-    return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
-  }
-  line(violation) {
-    const severity = this.severity(violation.check);
-    const builtin = KIT_BUILTIN_CHECKS[violation.check];
-    if (builtin !== undefined) {
-      return {
-        text: formatViolation(this.name, violation, builtin.rules, builtin.guide),
-        rules: builtin.rules,
-        guide: builtin.guide,
-        severity
-      };
-    }
-    const rules = this.definition.checks.find((check) => check.id === violation.check)?.rules ?? [];
-    const first = rules[0] === undefined ? undefined : this.rules().get(rules[0]);
-    const guide = first === undefined ? undefined : `${this.definition.skill} ${first.file} ${first.id}`;
-    return { text: formatViolation(this.name, violation, rules, guide, severity), rules, guide, severity };
-  }
-}
-function emitCheckOutput(pack, options, config, params) {
-  const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
-  const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
-  const rawFailures = unsuppressedRuleViolations + known + waived;
-  const described = (violations) => violations.map((violation) => ({ violation, ...pack.line(violation) })).sort((a, b) => a.text.localeCompare(b.text));
-  const lines = [...described(warnings), ...described(failures)];
-  const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
-  if (options.json) {
-    const data = {
-      violations: lines.map(({ violation, rules, guide, severity }) => ({
-        ...violation,
-        severity,
-        pack: pack.name,
-        rules,
-        ...guide === undefined ? {} : { guide }
-      })),
-      stale,
-      expired,
-      known,
-      rawFailures,
-      waived,
-      waiverAudits,
-      ...probes !== undefined ? { probes } : {},
-      analysed,
-      ...params.marked !== undefined ? { marked: params.marked } : {}
-    };
-    const body = ok ? { data } : {
-      data,
-      error: {
-        code: "CHECK_FAILED",
-        message: `${failures.length} violation(s), ${stale.length} stale, ${expired.length} expired baseline entr(ies)`
-      }
-    };
-    console.log(envelope(pack.meta("check"), ok, body));
-  } else {
-    for (const { text } of lines)
-      console.log(text);
-    for (const entry of expired)
-      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
-    for (const entry of stale)
-      console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
-    const warningPart = warnings.length > 0 ? `, ${warnings.length} warning(s)` : "";
-    const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
-    const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
-    const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
-    console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
-    for (const [check, count] of Object.entries(params.marked ?? {}))
-      console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
-  }
-  return ok ? 0 : 1;
-}
-var sizeOf = (entries = {}) => {
-  const rows = Object.values(entries);
-  return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
-};
-async function check(pack, options, today) {
-  const { config, decisions } = pack.config(options.root);
-  const ids = new Set(pack.definition.checks.map((c) => c.id));
-  const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
-  const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
-  const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
-  const assertBaselinableEntries = (path, baseline) => {
-    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
-    if (forbidden.length > 0) {
-      const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
-      throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
-    }
-    for (const [check, entries] of Object.entries(baseline))
-      for (const [key, entry] of Object.entries(entries))
-        if (tooLate(check, entry.expires))
-          throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
-  };
-  let adopting = options.adoptBaseline ?? options.readoptBaseline;
-  if (adopting !== undefined && pack.severity(adopting.check) === "warning") {
-    console.error(`pack-${pack.name}: ${adopting.check} only warns and needs no baseline: nothing adopted`);
-    adopting = undefined;
-  }
-  if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
-    throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
-  }
-  if (adopting !== undefined) {
-    if (nonBaselinable.has(adopting.check)) {
-      throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
-    }
-    if (tooLate(adopting.check, adopting.expires)) {
-      throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
-    }
-    if (!ids.has(adopting.check)) {
-      throw new Unavailable("USAGE", `${adopting.check} is not a check of pack-${pack.name}`);
-    }
-  }
-  let preloadedBaseline;
-  if (config.baseline !== undefined && options.migrateBaseline === undefined) {
-    const baselinePath = join7(options.root, config.baseline);
-    preloadedBaseline = readBaseline(baselinePath);
-    assertBaselinableEntries(baselinePath, preloadedBaseline);
-  }
-  const runContext = {
-    decisions,
-    skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
-    today
-  };
-  let probes;
-  if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
-    const probeRun = await runNegativeControls(pack.name, pack.definition, config, runContext, (violation) => pack.line(violation).rules);
-    probes = probeRun.summary;
-    if (probeRun.violations.length > 0) {
-      return emitCheckOutput(pack, options, config, {
-        failures: probeRun.violations,
-        warnings: [],
-        stale: [],
-        expired: [],
-        known: 0,
-        waived: 0,
-        waiverAudits: [],
-        probes,
-        analysed: 0
-      });
-    }
-  }
-  const result = await pack.definition.run(options.root, config, runContext);
-  if (result.analysed === 0)
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} examined nothing under ${options.root}: check the config's roots`);
-  const warnings = result.violations.filter((violation) => pack.severity(violation.check) === "warning");
-  const errors = warnings.length === 0 ? result.violations : result.violations.filter((violation) => pack.severity(violation.check) === "error");
-  let failures = errors;
-  let stale = [];
-  let expired = [];
-  let known = 0;
-  if (config.baseline !== undefined) {
-    const path = join7(options.root, config.baseline);
-    let baseline;
-    if (options.migrateBaseline !== undefined) {
-      const countedFiles = new Set(pack.definition.checks.filter((c) => c.legacyRowCountsFile === true).map((c) => c.id));
-      baseline = migrateBaseline(path, options.migrateBaseline, today, errors, countedFiles);
-      assertBaselinableEntries(path, baseline);
-      writeBaseline(path, baseline);
-    } else {
-      baseline = preloadedBaseline ?? readBaseline(path);
-      assertBaselinableEntries(path, baseline);
-      if (adopting !== undefined) {
-        const meta = { expires: adopting.expires, issue: adopting.issue, edition: pack.definition.packageJson.version };
-        if (options.readoptBaseline === undefined)
-          baseline = adopt(errors, baseline, adopting.check, meta, today);
-        else {
-          const before = baseline[adopting.check];
-          baseline = readopt(errors, baseline, adopting.check, meta, today);
-          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires < today).length;
-          const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
-          console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
-        }
-        writeBaseline(path, baseline);
-      } else if (options.updateBaseline) {
-        baseline = ratchet(errors, baseline, ids);
-        writeBaseline(path, baseline);
-      }
-    }
-    const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
-    ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
-  }
-  return emitCheckOutput(pack, options, config, {
-    failures,
-    warnings,
-    stale,
-    expired,
-    known,
-    waived: result.waived ?? 0,
-    waiverAudits: result.waiverAudits ?? [],
-    probes,
-    analysed: result.analysed,
-    marked: result.marked
-  });
-}
-function seed(pack, options) {
-  const { config } = pack.config(options.root);
-  const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
-  const files = readSeedFiles(join7(pack.definition.packageRoot, "seeded"));
-  if (files.length === 0)
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
-  const outcomes = [];
-  let catalogOnly = 0;
-  let off = 0;
-  const offChecks = pack.definition.offChecks?.(config) ?? [];
-  for (const file of files)
-    for (const one of file.seeds) {
-      if (!options.catalog && one.catalogOnly === true)
-        catalogOnly++;
-      else if (offChecks.includes(file.check))
-        off++;
-      else
-        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, one, file.rules));
-    }
-  if (!outcomes.some((outcome) => outcome.expect !== "pass"))
-    throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
-  const missed = outcomes.filter((outcome) => !outcome.caught);
-  if (options.json) {
-    const body = missed.length === 0 ? { data: { seeds: outcomes } } : { data: { seeds: outcomes }, error: { code: "SEED_MISSED", message: `${missed.length} seed(s) missed` } };
-    console.log(envelope(pack.meta("seed"), missed.length === 0, body));
-  } else {
-    for (const o of outcomes)
-      console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
-    const skippedNote = [
-      catalogOnly === 0 ? "" : `${catalogOnly} catalog-only seed(s) not run here`,
-      off === 0 ? "" : `${off} seed(s) of checks this repo turns off (${offChecks.join(", ")})`
-    ].filter((note) => note !== "").map((note) => `; ${note}`).join("");
-    console.error(missed.length === 0 ? `pack-${pack.name} seed: every one of ${outcomes.length} seed(s) behaved as expected${skippedNote}` : `pack-${pack.name} seed: ${missed.length} of ${outcomes.length} seed(s) missed${skippedNote}`);
-  }
-  return missed.length === 0 ? 0 : 1;
-}
-function guide(pack, options) {
-  const relativePath = normalize(options.path);
-  if (isAbsolute(relativePath) || relativePath.startsWith(".."))
-    throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
-  const file = join7(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
-  if (!existsSync7(file))
-    throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
-  process.stdout.write(readFileSync7(file));
-  return 0;
-}
-async function runPack(definition, argv, runtime) {
-  const pack = new Pack(definition);
-  const json = argv.includes("--json");
-  try {
-    const options = parseArgs(argv);
-    const today = runtime?.today ?? isoToday();
-    if (!isValidIsoDate(today))
-      throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
-    if (options.command === "check")
-      return await check(pack, options, today);
-    if (options.command === "seed")
-      return seed(pack, options);
-    return guide(pack, options);
-  } catch (error) {
-    const code = error instanceof Unavailable ? error.code : "INTERNAL";
-    const message = error instanceof Error ? error.message : String(error);
-    if (!(error instanceof Unavailable) && error instanceof Error && error.stack !== undefined)
-      console.error(error.stack);
-    if (json)
-      console.log(envelope(pack.meta(argv[0] ?? ""), false, { error: { code, message } }));
-    else
-      console.error(`pack-${pack.name}: ${code}: ${message}`);
-    return 2;
-  }
-}
-// tools/kit/src/manifests.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync8 } from "fs";
-import { basename as basename2, join as join8, relative as relative3, sep as sep3 } from "path";
-var unreadable = (path, what, error) => new Unavailable("MANIFEST_UNREADABLE", `${path} cannot be ${what}: ${error instanceof Error ? error.message : String(error)}`);
-function readManifest(root, file) {
-  let text;
-  try {
-    text = readFileSync8(join8(root, file), "utf8");
-  } catch (error) {
-    throw unreadable(file, "read", error);
-  }
-  try {
-    if (basename2(file) === "Cargo.toml")
-      Bun.TOML.parse(text);
-    else {
-      const parsed = Bun.JSONC.parse(text);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-        throw new Error("not a JSON object");
-      if (!Bun.deepEquals(parsed, Bun.YAML.parse(text)))
-        throw new Error('the checks read it as YAML and get other data than Bun does: remove its comments and its "<<" keys (a YAML merge key)');
-    }
-  } catch (error) {
-    throw unreadable(file, "parsed", error);
-  }
-  return text;
-}
-function requireReadableManifests(root, exclude) {
-  const visit = (dir) => {
-    const under = relative3(root, dir).split(sep3).join("/");
-    let entries;
-    try {
-      entries = readdirSync4(dir, { withFileTypes: true });
-    } catch (error) {
-      throw unreadable(under === "" ? "." : under, "read", error);
-    }
-    for (const entry of entries) {
-      const path = under === "" ? entry.name : `${under}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (entry.name in DEFAULT_IGNORED_DIRS)
-          continue;
-        if (matchesExclude(path, exclude) || matchesExclude(`${path}/`, exclude))
-          continue;
-        visit(join8(dir, entry.name));
-      } else if (isWalkedFile(entry) && (entry.name === "package.json" || entry.name === "Cargo.toml") && !matchesExclude(path, exclude))
-        readManifest(root, path);
-    }
-  };
-  visit(root);
-}
+// tools/kit/src/stack-config.ts
+var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
+var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
+var STACK_POLICY_CONFIG_SCHEMA = strictObject({
+  waivers: array(strictObject({
+    package: singleLineNonEmpty,
+    scope: singleLineOptional,
+    reason: singleLineNonEmpty,
+    issue: singleLineNonEmpty,
+    expires: singleLineNonEmpty,
+    observed: singleLineNonEmpty,
+    rawFailures: int().min(1)
+  })).optional(),
+  exclude: array(string2().min(1)).optional()
+}).optional();
 // tools/kit/src/index.ts
 var KIT_CONFIG_PROPERTIES = {
   baseline: string2().optional(),
@@ -8480,12 +8897,12 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/rust/checks/src/pack.ts
-import { existsSync as existsSync10, readFileSync as readFileSync11 } from "fs";
-import { dirname as dirname3, join as join11 } from "path";
+import { existsSync as existsSync12, readFileSync as readFileSync14 } from "fs";
+import { dirname as dirname3, join as join14 } from "path";
 
 // packs/rust/checks/package.json
 var name = "pack-rust";
-var version2 = "8.2.0";
+var version2 = "9.0.2";
 
 // packs/rust/checks/src/config.ts
 var DEFAULT_MAX_FILE_LINES = 1500;
@@ -8541,7 +8958,9 @@ function scan(context, rule, paths) {
   let parsed;
   try {
     parsed = Matches.parse(JSON.parse(result.stdout.toString()));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof ZodError))
+      throw error;
     throw new Unavailable("TOOL_UNAVAILABLE", `ast-grep printed no JSON: ${result.stderr.toString().trim().split(`
 `)[0] ?? ""}`);
   }
@@ -8611,7 +9030,7 @@ function markPrecedingAttributes(lines, startLine, covered) {
   }
 }
 var maxFileLines = {
-  info: { id: "max-file-lines", legacyRowCountsFile: true, rules: ["ARCH-2"], summary: "\uBE44\uD14C\uC2A4\uD2B8\xB7\uBE44\uC0DD\uC131 Rust \uC18C\uC2A4 \uD30C\uC77C\uC774 \uC124\uC815\uB41C \uC904 \uC218 \uC0C1\uD55C(\uAE30\uBCF8 1500\uC904)\uC744 \uB118\uAE40" },
+  info: { id: "max-file-lines", rowIsSize: true, rules: ["ARCH-2"], summary: "\uBE44\uD14C\uC2A4\uD2B8\xB7\uBE44\uC0DD\uC131 Rust \uC18C\uC2A4 \uD30C\uC77C\uC774 \uC124\uC815\uB41C \uC904 \uC218 \uC0C1\uD55C(\uAE30\uBCF8 1500\uC904)\uC744 \uB118\uAE40" },
   run: (context) => {
     const candidates = [];
     for (const path of context.sources) {
@@ -8720,7 +9139,9 @@ var diagnosticOf = (line) => {
   try {
     const read = CompilerMessage.safeParse(JSON.parse(line));
     return read.success && isDiagnostic(read.data.message) ? read.data.message : undefined;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError))
+      throw error;
     return;
   }
 };
@@ -8773,18 +9194,18 @@ var clippyClean = {
 };
 
 // packs/rust/checks/src/workspace.ts
-import { existsSync as existsSync8, readFileSync as readFileSync9 } from "fs";
-import { dirname as dirname2, join as join9 } from "path";
+import { existsSync as existsSync10, readFileSync as readFileSync12 } from "fs";
+import { dirname as dirname2, join as join12 } from "path";
 var isTable = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var table = (value, key) => {
   const inner = isTable(value) ? value[key] : undefined;
   return isTable(inner) ? inner : {};
 };
 function readToml(root, path) {
-  const full = join9(root, path);
-  if (!existsSync8(full))
+  const full = join12(root, path);
+  if (!existsSync10(full))
     return;
-  const text = readFileSync9(full, "utf8");
+  const text = readFileSync12(full, "utf8");
   try {
     const data = Bun.TOML.parse(text);
     if (!isTable(data))
@@ -8821,10 +9242,10 @@ function dataDecisions(text, path) {
 function readDecisions(root, path) {
   if (path === undefined)
     return new Set;
-  const full = join9(root, path);
-  if (!existsSync8(full))
+  const full = join12(root, path);
+  if (!existsSync10(full))
     throw new Unavailable("DECISIONS_MISSING", `packs.rust.decisions names ${path}, which does not exist`);
-  const text = readFileSync9(full, "utf8");
+  const text = readFileSync12(full, "utf8");
   return new Set(path.endsWith(".json") ? dataDecisions(text, path) : tableDecisions(text));
 }
 function readWorkspace(root, decisionsPath) {
@@ -8990,7 +9411,7 @@ var toolchainPinned = {
 };
 
 // packs/rust/checks/src/rules/graph.ts
-import { posix as posix2 } from "path";
+import { posix as posix3 } from "path";
 var isDependency = (value) => typeof value === "object" && value !== null && typeof Reflect.get(value, "name") === "string" && (Reflect.get(value, "kind") === null || typeof Reflect.get(value, "kind") === "string");
 var isPackage = (value) => typeof value === "object" && value !== null && typeof Reflect.get(value, "name") === "string" && typeof Reflect.get(value, "manifest_path") === "string" && Array.isArray(Reflect.get(value, "dependencies")) && Reflect.get(value, "dependencies").every(isDependency);
 var CargoMetadata = looseObject({ workspace_root: string2(), packages: array(unknown()) });
@@ -8998,7 +9419,9 @@ function parseMetadata(text) {
   let read;
   try {
     read = CargoMetadata.safeParse(JSON.parse(text));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError))
+      throw error;
     throw new Unavailable("TOOL_UNAVAILABLE", "cargo metadata printed no JSON");
   }
   const packages = read.data?.packages;
@@ -9022,13 +9445,13 @@ var layerOf = (layers, dir) => layers.find((layer) => layer.paths.some((glob) =>
 function layerViolations(metadata, layers, readText) {
   const check = "layer-imports";
   const root = metadata.workspace_root;
-  const dirOf = (absolute) => posix2.relative(root, absolute) || ".";
-  const members = new Map(metadata.packages.map((pkg) => [dirOf(posix2.dirname(pkg.manifest_path)), pkg]));
+  const dirOf = (absolute) => posix3.relative(root, absolute) || ".";
+  const members = new Map(metadata.packages.map((pkg) => [dirOf(posix3.dirname(pkg.manifest_path)), pkg]));
   const violations = [];
   let analysed = 0;
   for (const [dir, pkg] of members) {
     const own = layerOf(layers, dir);
-    const path = posix2.join(dir, "Cargo.toml");
+    const path = posix3.join(dir, "Cargo.toml");
     const text = readText(path) ?? "";
     if (own === undefined) {
       violations.push({ check, path, line: lineMatching(text, /^\[package\]/), message: `crate ${pkg.name} (${dir}) belongs to no layer: add it to a layer's paths in .agent-packs.yaml (layers/declared-in-config)` });
@@ -9082,14 +9505,14 @@ var layerImports = {
 };
 
 // packs/rust/checks/src/rules/manifests.ts
-import { existsSync as existsSync9, readFileSync as readFileSync10 } from "fs";
-import { join as join10, posix as posix3 } from "path";
+import { existsSync as existsSync11, readFileSync as readFileSync13 } from "fs";
+import { join as join13, posix as posix4 } from "path";
 var SECTIONS = ["dependencies", "dev-dependencies", "build-dependencies"];
 var dependencyTables = (data) => [
   ...SECTIONS.map((section) => ({ section, entries: table(data, section) })),
   ...Object.entries(table(data, "target")).flatMap(([cfg, value]) => SECTIONS.map((section) => ({ section: `target.${cfg}.${section}`, entries: table(value, section) })))
 ];
-var dirOf = (file) => posix3.dirname(file.path);
+var dirOf = (file) => posix4.dirname(file.path);
 var singleVersion = {
   info: { id: "single-version", rules: ["DEP-4"], summary: "workspace.dependencies \uBC16\uC5D0 \uBC84\uC804\uC744 \uC801\uC740 \uBA64\uBC84 \uC758\uC874 (dependencies/single-version-source)" },
   run: ({ config, workspace }) => {
@@ -9112,11 +9535,11 @@ var singleVersion = {
             continue;
           const where = `[${section}]`;
           if (isTable(entry) && typeof entry["path"] === "string") {
-            const target = posix3.normalize(posix3.join(dirOf(member), entry["path"]));
+            const target = posix4.normalize(posix4.join(dirOf(member), entry["path"]));
             if (!memberDirs.has(target)) {
               out.push({ ...at, message: `${key} in ${where} is a path dependency outside the workspace members: use \`${key}.workspace = true\` with the entry in [workspace.dependencies]` });
             } else if (shared[key] === undefined) {
-              out.push({ ...at, message: `${key} in ${where} is a member crate missing from ${workspace.root.path} [workspace.dependencies]: add \`${key} = { path = "${posix3.relative(dirOf(workspace.root), target) || "."}" }\` there` });
+              out.push({ ...at, message: `${key} in ${where} is a member crate missing from ${workspace.root.path} [workspace.dependencies]: add \`${key} = { path = "${posix4.relative(dirOf(workspace.root), target) || "."}" }\` there` });
             } else if (entry["version"] !== undefined) {
               out.push({ ...at, message: `${key} in ${where} carries its own version: the version lives in ${workspace.root.path} [workspace.dependencies]; remove \`version\` here` });
             }
@@ -9143,10 +9566,10 @@ var lockfile = {
     if (file === undefined)
       return [{ check, path, line: 0, message: `no ${path}: run \`cargo generate-lockfile\` and commit it` }];
     const out = [];
-    const gitignore = join10(root, ".gitignore");
-    if (existsSync9(gitignore) && readFileSync10(gitignore, "utf8").split(`
-`).some((line) => ignoresLock(line, posix3.basename(path))))
-      out.push({ check, path: ".gitignore", line: lineMatching(readFileSync10(gitignore, "utf8"), /lock/), message: `.gitignore ignores ${path}: remove the line, the lockfile is committed` });
+    const gitignore = join13(root, ".gitignore");
+    if (existsSync11(gitignore) && readFileSync13(gitignore, "utf8").split(`
+`).some((line) => ignoresLock(line, posix4.basename(path))))
+      out.push({ check, path: ".gitignore", line: lineMatching(readFileSync13(gitignore, "utf8"), /lock/), message: `.gitignore ignores ${path}: remove the line, the lockfile is committed` });
     const locked = new Set(Array.isArray(file.data["package"]) ? file.data["package"].flatMap((entry) => isTable(entry) && typeof entry["name"] === "string" ? [entry["name"]] : []) : []);
     for (const member of workspace.members) {
       const name = table(member.data, "package")["name"];
@@ -9210,8 +9633,8 @@ function astGrepBinary() {
     throw new Unavailable("TOOL_UNAVAILABLE", `ast-grep has no build for ${process.platform}-${process.arch}`);
   try {
     const cli = dirname3(Bun.resolveSync("@ast-grep/cli/package.json", import.meta.dir));
-    const binary = join11(dirname3(Bun.resolveSync(`@ast-grep/cli-${platform}/package.json`, cli)), process.platform === "win32" ? "ast-grep.exe" : "ast-grep");
-    if (!existsSync10(binary))
+    const binary = join14(dirname3(Bun.resolveSync(`@ast-grep/cli-${platform}/package.json`, cli)), process.platform === "win32" ? "ast-grep.exe" : "ast-grep");
+    if (!existsSync12(binary))
       throw new Error(`${binary} is missing`);
     return binary;
   } catch (error) {
@@ -9265,7 +9688,7 @@ function runChecks(ids, root, config, { decisions, skillDir, today }) {
   if (rules.length > 0) {
     const workspace = readWorkspace(root, decisions);
     const sources = rustSources(root, config);
-    const readText = (path) => existsSync10(join11(root, path)) ? readFileSync11(join11(root, path), "utf8") : undefined;
+    const readText = (path) => existsSync12(join14(root, path)) ? readFileSync14(join14(root, path), "utf8") : undefined;
     const context = { root, config, workspace, skillDir, sources, readText, astGrep: astGrepBinary() };
     for (const rule of rules)
       violations.push(...rule.run(context));
@@ -9279,7 +9702,7 @@ function runChecks(ids, root, config, { decisions, skillDir, today }) {
 }
 var definition = {
   packageJson: { name, version: version2 },
-  packageRoot: join11(import.meta.dir, ".."),
+  packageRoot: join14(import.meta.dir, ".."),
   skill: "rust-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
@@ -9297,4 +9720,4 @@ var definition = {
 };
 
 // packs/rust/checks/src/cli.ts
-process.exit(await runPack(definition, process.argv.slice(2)));
+process.exit(await runPack(definition, process.argv.slice(2), { env: process.env }));

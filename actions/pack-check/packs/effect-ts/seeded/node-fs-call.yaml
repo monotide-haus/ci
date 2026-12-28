@@ -1,0 +1,20 @@
+{
+  "check": "node-fs-call",
+  "rules": [
+    "enforcement/node-fs-call"
+  ],
+  "seeds": [
+    {
+      "scope": "ports",
+      "file": "__seeded_node_fs.ts",
+      "content": "import { Effect } from \"effect\";\nimport { readFile } from \"node:fs/promises\";\nexport const read = (path: string) => Effect.tryPromise(() => readFile(path, \"utf8\"));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "ports",
+      "file": "__seeded_node_fs_plain.ts",
+      "content": "import { Effect } from \"effect\";\nimport { readFile } from \"node:fs/promises\";\nexport const read = (path: string) => readFile(path, \"utf8\");\nexport const done = Effect.void;\n",
+      "expect": "pass"
+    }
+  ]
+}

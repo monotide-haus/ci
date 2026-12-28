@@ -1,0 +1,20 @@
+{
+  "check": "node-crypto-call",
+  "rules": [
+    "enforcement/node-crypto-call"
+  ],
+  "seeds": [
+    {
+      "scope": "ports",
+      "file": "__seeded_node_crypto.ts",
+      "content": "import { Effect } from \"effect\";\nimport { createHash } from \"node:crypto\";\nexport const digest = (text: string) => Effect.sync(() => createHash(\"sha256\").update(text).digest(\"hex\"));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "ports",
+      "file": "__seeded_node_crypto_pieces.ts",
+      "content": "import { Effect } from \"effect\";\nimport { createHash } from \"node:crypto\";\nexport const digest = (pieces: ReadonlyArray<string>) =>\n  Effect.sync(() => {\n    const hash = createHash(\"sha256\");\n    for (const piece of pieces) hash.update(piece);\n    return hash.digest(\"hex\");\n  });\n",
+      "expect": "pass"
+    }
+  ]
+}

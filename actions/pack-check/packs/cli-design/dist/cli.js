@@ -5981,6 +5981,28 @@ class Unavailable extends Error {
   }
 }
 
+// tools/kit/src/ruling-schema.ts
+var RULING_ID = /^(?:dir_[0-9a-f]{12}|GT-[1-9]\d*)$/;
+var RULING_ID_MESSAGE = "must be dir_ and 12 hex digits, or GT-<number>";
+var checkId = string2().regex(/^[a-z][a-z0-9-]*$/);
+var allowance = {
+  count: int().min(1),
+  until: date2("must be a valid YYYY-MM-DD calendar date").optional()
+};
+var ExemptionRulingsSchema = array(strictObject({
+  id: string2().regex(RULING_ID, RULING_ID_MESSAGE),
+  words: string2().min(1),
+  saidOn: date2("must be a valid YYYY-MM-DD calendar date"),
+  repo: string2().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/name"),
+  packs: record(string2().regex(/^[a-z][a-z0-9-]*$/), union([
+    strictObject({
+      checks: union([literal("all"), array(checkId).min(1)]),
+      ...allowance
+    }),
+    strictObject({ checks: record(checkId, strictObject(allowance)) })
+  ]))
+}));
+
 // tools/kit/src/is-record.ts
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -6006,12 +6028,17 @@ function isoToday(override) {
 }
 
 // tools/kit/src/baseline.ts
-var BaselineEntrySchema = strictObject({
-  count: int().min(1),
-  expires: date2("must be a valid YYYY-MM-DD calendar date"),
-  issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
-  edition: string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional()
-});
+var count = int().min(1);
+var edition = string2().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "must be a pack version such as 27.0.0").optional();
+var BaselineEntrySchema = union([
+  strictObject({
+    count,
+    expires: date2("must be a valid YYYY-MM-DD calendar date"),
+    issue: string2().regex(WAIVER_ISSUE_REF, "must be owner/repo#N, #N, or a GitHub issue/PR URL"),
+    edition
+  }),
+  strictObject({ count, ruling: string2().regex(RULING_ID, RULING_ID_MESSAGE), edition })
+]);
 var BaselineSchema = record(string2(), record(string2(), BaselineEntrySchema));
 function parseBaselineJson(path, code, schema) {
   try {
@@ -6020,13 +6047,13 @@ function parseBaselineJson(path, code, schema) {
     throw new Unavailable(code, `${path} is not JSON: ${String(error)}`);
   }
 }
+var issuesOf = (error) => error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
 function readBaseline(path) {
   if (!existsSync(path))
     return {};
   const result = parseBaselineJson(path, "BASELINE_INVALID", BaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_INVALID", `${path}: ${why}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline --expires YYYY-MM-DD --issue <ref>)`);
+    throw new Unavailable("BASELINE_INVALID", `${path}: ${issuesOf(result.error)}; expected { "<check>": { "<key>": { "count": <int>=1, "expires": "YYYY-MM-DD", "issue": "<ref>" } } } or, for an exemption the operator allowed, { "count": <int>=1, "ruling": "<dir_... or GT-N>" }, never both (to migrate a legacy count-only baseline without absorbing new violations, run --migrate-baseline)`);
   }
   return result.data;
 }
@@ -6058,7 +6085,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
     const count = current.get(violation.check)?.get(keyOf(violation)) ?? 0;
     if (entry === undefined)
       failures.push(violation);
-    else if (entry.expires < today)
+    else if (entry.expires !== undefined && entry.expires < today)
       failures.push({
         ...violation,
         message: `${violation.message} [baseline expired on ${entry.expires} (${entry.issue}): fix the violation and remove it from the baseline]`
@@ -6080,7 +6107,7 @@ function compare(violations, baseline, checks, today = isoToday(), slack = () =>
       const count = current.get(check)?.get(key) ?? 0;
       if (entry.count <= slack(check, key))
         continue;
-      if (entry.expires < today)
+      if (entry.expires !== undefined && entry.expires < today)
         expired.push({ check, key, count: entry.count, current: count, expires: entry.expires, issue: entry.issue });
       else if (count < entry.count)
         stale.push({ check, key, baseline: entry.count, current: count });
@@ -6099,7 +6126,31 @@ function ratchet(violations, baseline, checks) {
   ]));
 }
 var LegacyBaselineSchema = record(string2(), record(string2(), int().min(1)));
+var BaseBaselineSchema = union([
+  BaselineSchema,
+  LegacyBaselineSchema.transform((document) => Object.fromEntries(Object.entries(document).map(([check, entries]) => [
+    check,
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count, counted: true }]))
+  ])))
+]);
+function parseBaseBaseline(text) {
+  try {
+    const result = BaseBaselineSchema.safeParse(JSON.parse(text));
+    return result.success ? { rows: result.data } : { unread: issuesOf(result.error) };
+  } catch (error) {
+    return { unread: String(error) };
+  }
+}
 function validateAdoptMeta(meta, today) {
+  if (meta.ruling !== undefined && !RULING_ID.test(meta.ruling))
+    throw new Unavailable("USAGE", `--ruling ${RULING_ID_MESSAGE} (got ${JSON.stringify(meta.ruling)})`);
+  if (meta.expires === undefined !== (meta.issue === undefined))
+    throw new Unavailable("USAGE", "--expires and --issue go together");
+  if (meta.expires === undefined || meta.issue === undefined) {
+    if (meta.ruling === undefined)
+      throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+    return;
+  }
   if (!isValidIsoDate(meta.expires))
     throw new Unavailable("USAGE", `--expires must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(meta.expires)})`);
   if (meta.expires < today)
@@ -6107,14 +6158,22 @@ function validateAdoptMeta(meta, today) {
   if (!WAIVER_ISSUE_REF.test(meta.issue))
     throw new Unavailable("USAGE", `--issue must be owner/repo#N, #N, or a GitHub issue/PR URL with N >= 1 (got ${JSON.stringify(meta.issue)})`);
 }
-function migrateBaseline(path, meta, today = isoToday(), violations = [], countedFiles = new Set) {
+function term(meta, check) {
+  const { ruling, expires, issue } = meta;
+  const dated = expires === undefined || issue === undefined ? undefined : { expires, issue };
+  if (ruling !== undefined && (dated === undefined || meta.covers?.(check) === true))
+    return { ruling };
+  if (dated === undefined)
+    throw new Unavailable("USAGE", "a row needs --ruling, or --expires and --issue");
+  return dated;
+}
+function migrateBaseline(path, meta, today = isoToday(), violations = [], sized = new Set) {
   validateAdoptMeta(meta, today);
   if (!existsSync(path))
     throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} does not exist: nothing to migrate`);
   const result = parseBaselineJson(path, "BASELINE_MIGRATE_INVALID", LegacyBaselineSchema);
   if (!result.success) {
-    const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "root" : issue.path.join(".")}: ${issue.message}`).join("; ");
-    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${why}): already migrated or malformed`);
+    throw new Unavailable("BASELINE_MIGRATE_INVALID", `${path} is not a legacy count-only baseline (${issuesOf(result.error)}): already migrated or malformed`);
   }
   const hasEntries = Object.values(result.data).some((entries) => Object.keys(entries).length > 0);
   if (!hasEntries)
@@ -6124,26 +6183,23 @@ function migrateBaseline(path, meta, today = isoToday(), violations = [], counte
     const size = sizes.get(check)?.get(key);
     if (size === undefined)
       return count;
-    return count === 1 && countedFiles.has(check) ? size : Math.min(count, size);
+    return count === 1 && sized.has(check) ? size : Math.min(count, size);
   };
   return Object.fromEntries(Object.entries(result.data).map(([check, entries]) => [
     check,
-    Object.fromEntries(Object.entries(entries).map(([key, count]) => [
-      key,
-      { count: migrated(check, key, count), expires: meta.expires, issue: meta.issue }
-    ]))
+    Object.fromEntries(Object.entries(entries).map(([key, count]) => [key, { count: migrated(check, key, count), ...term(meta, check) }]))
   ]));
 }
 var major = (version) => Number(version.slice(0, version.indexOf(".")));
 var sameMajor = (entries, edition) => Object.values(entries).find((entry) => entry.edition !== undefined && major(entry.edition) >= major(edition));
 var found = (violations, check, meta) => Object.fromEntries([...counts(violations).get(check) ?? []].map(([key, count]) => [
   key,
-  { count, expires: meta.expires, issue: meta.issue, ...meta.edition === undefined ? {} : { edition: meta.edition } }
+  { count, ...term(meta, check), ...meta.edition === undefined ? {} : { edition: meta.edition } }
 ]));
 function adopt(violations, baseline, check, meta, today = isoToday()) {
   const entries = baseline[check];
   if (entries !== undefined && Object.keys(entries).length > 0) {
-    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} --expires YYYY-MM-DD --issue <ref>` : "";
+    const again = meta.edition !== undefined && sameMajor(entries, meta.edition) === undefined ? `; to take in what a new major finds, run --readopt-baseline ${check} with --ruling NUMBER or --expires YYYY-MM-DD --issue <ref>` : "";
     throw new Unavailable("BASELINE_CONFLICT", `the baseline already has ${check}: it only goes down (--update-baseline)${again}`);
   }
   validateAdoptMeta(meta, today);
@@ -6159,8 +6215,10 @@ function readopt(violations, baseline, check, meta, today = isoToday()) {
   validateAdoptMeta(meta, today);
   const filled = Object.entries(found(violations, check, meta)).map(([key, entry]) => {
     const old = entries[key];
-    if (old === undefined)
+    if (old === undefined || entry.ruling !== undefined)
       return [key, entry];
+    if (old.ruling !== undefined)
+      return [key, { count: entry.count, ruling: old.ruling, edition: meta.edition }];
     const expires = old.expires < entry.expires ? old.expires : entry.expires;
     return [key, { ...entry, expires, issue: entry.count > old.count ? entry.issue : old.issue }];
   });
@@ -6184,9 +6242,12 @@ function readPackEntry(root, pack) {
   const path = join(root, DECLARATION_FILE);
   if (!existsSync2(path))
     throw new Unavailable("DECLARATION_REQUIRED", `${path} does not exist: declare the pack there first`);
+  return parsePackEntry(readFileSync2(path, "utf8"), path, pack);
+}
+function parsePackEntry(text, path, pack) {
   let parsed;
   try {
-    parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
+    parsed = Bun.YAML.parse(text);
   } catch (error) {
     throw new Unavailable("DECLARATION_INVALID", `${path} is not YAML: ${String(error)}`);
   }
@@ -6208,60 +6269,15 @@ function readPackEntry(root, pack) {
     return { version: entry, config: undefined, decisions: undefined };
   return { version: entry.version, config: entry.config, decisions: entry.decisions };
 }
+// tools/kit/src/walk.ts
+var compiled = new Map;
+function compareCodePoints(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 // tools/kit/src/negative-control.ts
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join as join2 } from "path";
-// tools/kit/src/std.ts
-var nonEmptyStrings = () => array(string2().min(1));
-var STD_CONFIG_PROPERTIES = {
-  ciWorkflow: strictObject({
-    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
-    commands: nonEmptyStrings().min(1).optional()
-  }).optional(),
-  renovatePreset: strictObject({
-    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
-  }).optional(),
-  testNames: strictObject({
-    globs: nonEmptyStrings().min(1).optional(),
-    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
-  }).optional()
-};
-var globs = () => array(string2().min(1)).default([]);
-var LAYERS_CONFIG_SCHEMA = array(strictObject({
-  name: string2().regex(/^[a-z][a-z0-9-]*$/),
-  paths: array(string2().min(1)).min(1),
-  packages: globs(),
-  mayImport: globs(),
-  externals: strictObject({
-    allow: array(string2().min(1)).optional(),
-    deny: globs()
-  }).prefault({}),
-  allowTypeImports: boolean2().default(false),
-  isolated: boolean2().default(false),
-  empty: boolean2().default(false)
-})).default([]);
-
-// tools/kit/src/stack-policy.ts
-var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
-var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
-var STACK_POLICY_CONFIG_SCHEMA = strictObject({
-  waivers: array(strictObject({
-    package: singleLineNonEmpty,
-    scope: singleLineOptional,
-    reason: singleLineNonEmpty,
-    issue: singleLineNonEmpty,
-    expires: singleLineNonEmpty,
-    observed: singleLineNonEmpty,
-    rawFailures: int().min(1)
-  })).optional(),
-  exclude: array(string2().min(1)).optional()
-}).optional();
-function compareCodePoints(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-// tools/kit/src/negative-control.ts
 var CATCH_ALL_EXCLUDES = {
   "*": true,
   "**": true,
@@ -6308,28 +6324,28 @@ function frozenFieldsOf(config) {
   };
 }
 function normalizeProbeConfig(config, probe) {
-  const normalized = Object.fromEntries(Object.entries(config));
-  delete normalized["baseline"];
-  delete normalized["seed"];
-  delete normalized["minFiles"];
-  delete normalized["clippy"];
-  const sp = asPlainObject(normalized["stackPolicy"]);
+  const normalized = { ...config };
+  for (const key of ["baseline", "seed", "minFiles", "clippy"])
+    Reflect.deleteProperty(normalized, key);
+  const fields = asPlainObject(normalized);
+  const patch = {};
+  const sp = asPlainObject(fields?.["stackPolicy"]);
   if (sp !== undefined) {
     const nextSp = { ...sp };
     delete nextSp["waivers"];
-    normalized["stackPolicy"] = nextSp;
+    patch["stackPolicy"] = nextSp;
   }
-  if (Array.isArray(normalized["roots"])) {
-    normalized["roots"] = ["."];
+  if (Array.isArray(fields?.["roots"])) {
+    patch["roots"] = ["."];
   }
-  if (Array.isArray(normalized["sources"])) {
-    normalized["sources"] = ["**/*.rs"];
+  if (Array.isArray(fields?.["sources"])) {
+    patch["sources"] = ["**/*.rs"];
   }
-  if (Array.isArray(normalized["tsconfigs"])) {
+  if (Array.isArray(fields?.["tsconfigs"])) {
     const probeTsconfigs = Object.keys(probe.files).filter((rel) => /^tsconfig(?:\.[^/]+)?\.json$/.test(basename(rel))).sort(compareCodePoints);
-    normalized["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
+    patch["tsconfigs"] = probeTsconfigs.length > 0 ? probeTsconfigs : ["tsconfig.json"];
   }
-  return normalized;
+  return Object.assign(normalized, patch);
 }
 function matchesExpectedMessage(actual, expected) {
   return expected instanceof RegExp ? expected.test(actual) : actual.includes(expected);
@@ -6567,6 +6583,20 @@ async function runNegativeControls(packName, definition, config, context, resolv
     violations
   };
 }
+// tools/kit/src/pack-version.ts
+var compatible = (version) => {
+  const [major, minor] = version.split(".");
+  return major === "0" ? `0.${minor}` : `${major}`;
+};
+function holdVersion(pack, declared, version) {
+  if (declared === version)
+    return;
+  if (!/^\d+\.\d+\.\d+$/.test(declared))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${JSON.stringify(declared)}, which is no x.y.z version: this is pack-${pack} ${version}`);
+  if (compatible(declared) !== compatible(version))
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, this is pack-${pack} ${version}: another major does not run`);
+  console.error(`pack-${pack}: running ${version}, .agent-packs.yaml declares ${declared}`);
+}
 // tools/kit/src/output.ts
 function formatViolation(pack, violation, rules, guide, severity = "error") {
   const at = violation.line > 0 ? `${violation.path}:${violation.line}` : violation.path;
@@ -6577,13 +6607,292 @@ function formatViolation(pack, violation, rules, guide, severity = "error") {
 function envelope(meta, ok, body) {
   return JSON.stringify({ ok, ...body, meta: { ...meta, schemaVersion: "1.0" } });
 }
+function formatRead(read) {
+  const groups = new Map;
+  for (const [check, count] of Object.entries(read))
+    groups.set(count, [...groups.get(count) ?? [], check]);
+  const ordered = [...groups].sort(([a], [b]) => a === 0 || b === 0 ? a - b : b - a);
+  return `files read: ${ordered.map(([count, checks]) => `${count} by ${checks.join(", ")}`).join("; ")}`;
+}
 // tools/kit/src/program.ts
-import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
-import { isAbsolute, join as join5, normalize, resolve } from "path";
+import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
+import { isAbsolute, join as join6, normalize, resolve } from "path";
+
+// tools/kit/src/exemptions.ts
+import { readFileSync as readFileSync4, statSync } from "fs";
+import { join as join3, posix } from "path";
+
+// tools/kit/src/git.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
+function askGit(root, args) {
+  const run = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  if (run.exitCode === 0)
+    return { out: run.stdout.toString().trim() };
+  const why = run.stderr.toString().trim().split(`
+`)[0] ?? "";
+  return { unread: `git ${args.join(" ")}: ${why === "" ? `exit ${run.exitCode}` : why}` };
+}
+function repositoryName(root, env) {
+  if (env["GITHUB_REPOSITORY"])
+    return env["GITHUB_REPOSITORY"];
+  const remote = askGit(root, ["remote", "get-url", "origin"]);
+  if ("unread" in remote)
+    return;
+  return /(?:^|[@/.])github\.com(?::\d+)?[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(remote.out)?.[1];
+}
+var Event = object({
+  before: string2().regex(/^[0-9a-f]+$/).optional(),
+  repository: object({ default_branch: string2().optional() }).optional()
+});
+function eventOf(env) {
+  const path = env["GITHUB_EVENT_PATH"];
+  return path && existsSync3(path) ? Event.parse(JSON.parse(readFileSync3(path, "utf8"))) : {};
+}
+function pushedFrom(root, before) {
+  if (before === undefined || /^0+$/.test(before))
+    return;
+  if (!("unread" in askGit(root, ["cat-file", "-e", `${before}^{commit}`])))
+    return { rev: before };
+  const fetched = askGit(root, ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", before]);
+  if (!("unread" in fetched))
+    return { rev: before };
+  return fetched.unread.includes("not our ref") ? undefined : fetched;
+}
+function baseRevision(root, env) {
+  let spec = "HEAD^1";
+  const head = askGit(root, ["rev-parse", "HEAD"]);
+  if ("unread" in head)
+    return head;
+  if (!(env["GITHUB_EVENT_NAME"] === "pull_request" && head.out === env["GITHUB_SHA"])) {
+    const event = eventOf(env);
+    const main = event.repository?.default_branch ?? "main";
+    const branch = env["GITHUB_BASE_REF"] || (env["GITHUB_REF"] === `refs/heads/${main}` ? undefined : main);
+    if (branch !== undefined) {
+      const merge = askGit(root, ["merge-base", `origin/${branch}`, "HEAD"]);
+      if ("unread" in merge)
+        return merge;
+      spec = merge.out;
+    } else if (env["GITHUB_EVENT_NAME"] === "push") {
+      const from = pushedFrom(root, event.before);
+      if (from !== undefined)
+        return from;
+    }
+  }
+  const commit = askGit(root, ["rev-parse", "--verify", `${spec}^{commit}`]);
+  return "unread" in commit ? commit : { rev: commit.out };
+}
+
+// tools/kit/src/exemptions.ts
+var EXEMPTION_CHECK = "baseline-ruling";
+var rulingOf = (rulings, id, repo) => rulings.find((ruling) => ruling.id === id && ruling.repo.toLowerCase() === repo.toLowerCase());
+function rulingTerms(ruling, pack, check) {
+  const listed = ruling?.packs[pack];
+  if (listed === undefined)
+    return;
+  if ("count" in listed)
+    return listed.checks === "all" || listed.checks.includes(check) ? { count: listed.count, until: listed.until, of: undefined } : undefined;
+  const own = listed.checks[check];
+  return own === undefined ? undefined : { count: own.count, until: own.until, of: check };
+}
+function fileAt(root, rev, path) {
+  const there = askGit(root, ["ls-tree", "--name-only", rev, "--", path]);
+  if ("unread" in there)
+    return there;
+  if (there.out === "")
+    return { text: undefined };
+  const blob = askGit(root, ["cat-file", "blob", `${rev}:./${posix.normalize(path)}`]);
+  return "unread" in blob ? blob : { text: blob.out };
+}
+var DeclaredBaseline = object({ baseline: string2().optional() });
+function renamedSince(root, rev) {
+  const diff = askGit(root, [
+    "diff",
+    "--relative",
+    "--name-status",
+    "-z",
+    "-M",
+    "--diff-filter=R",
+    rev
+  ]);
+  if ("unread" in diff)
+    return [];
+  const fields = diff.out.split("\x00");
+  const pairs = [];
+  for (let at = 0;at + 2 < fields.length; at += 3)
+    pairs.push([fields[at + 1] ?? "", fields[at + 2] ?? ""]);
+  return pairs;
+}
+var isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+function namesAfter(key, renamed) {
+  return renamed.flatMap(([from, to]) => {
+    if (from === key)
+      return [to];
+    if (!from.startsWith(`${key}/`))
+      return [];
+    const rest = from.slice(key.length);
+    if (to.endsWith(rest))
+      return [to.slice(0, -rest.length)];
+    return posix.dirname(from) === key ? [posix.dirname(to)] : [];
+  });
+}
+function baseRows(root, env, pack) {
+  const base = baseRevision(root, env);
+  if ("unread" in base)
+    return base;
+  const at = base.rev.slice(0, 8);
+  const declaration = fileAt(root, base.rev, DECLARATION_FILE);
+  if ("unread" in declaration)
+    return declaration;
+  const empty = {};
+  const none = { rows: empty, rev: base.rev };
+  if (declaration.text === undefined)
+    return none;
+  let file;
+  try {
+    file = DeclaredBaseline.parse(parsePackEntry(declaration.text, DECLARATION_FILE, pack).config ?? {}).baseline;
+  } catch (error) {
+    if (error instanceof Unavailable && error.code === "PACK_NOT_DECLARED")
+      return none;
+    return { unread: `${DECLARATION_FILE} on ${at}: ${String(error)}` };
+  }
+  if (file === undefined)
+    return none;
+  const baseline = fileAt(root, base.rev, file);
+  if ("unread" in baseline)
+    return baseline;
+  if (baseline.text === undefined)
+    return none;
+  const parsed = parseBaseBaseline(baseline.text);
+  return "unread" in parsed ? { unread: `${file} on ${at} is not a baseline: ${parsed.unread}` } : { ...parsed, rev: base.rev };
+}
+function judgeExemptions(input) {
+  const { root, env, pack, file, sized, rulings } = input;
+  const rows = Object.entries(input.baseline).flatMap(([check, entries]) => input.checks.has(check) ? Object.entries(entries).flatMap(([key, entry]) => entry.count > input.slack(check, key) ? [{ check, key, entry }] : []) : []);
+  const violations = [];
+  const notices = [];
+  let lines;
+  const say = ({ check, key }, message) => {
+    lines ??= readFileSync4(join3(root, file), "utf8").split(`
+`);
+    const from = lines.findIndex((line) => line.includes(`${JSON.stringify(check)}:`));
+    const at = from < 0 ? -1 : lines.findIndex((line, index) => index > from && line.includes(`${JSON.stringify(key)}:`));
+    violations.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: at + 1,
+      message: `${check} "${key}" ${message}`
+    });
+  };
+  const ruled = rows.filter((row) => row.entry.ruling !== undefined);
+  const totals = new Map;
+  if (ruled.length > 0) {
+    const repo = repositoryName(root, env);
+    if (repo === undefined)
+      throw new Unavailable("REPOSITORY_UNKNOWN", `${file} holds ${ruled.length} ruled row(s), and neither GITHUB_REPOSITORY nor a GitHub origin remote says which repository this is`);
+    for (const row of ruled) {
+      const id = row.entry.ruling ?? "";
+      const here = rulingOf(rulings, id, repo);
+      const terms = rulingTerms(here, pack, row.check);
+      if (here === undefined)
+        say(row, rulings.some((ruling) => ruling.id === id) ? `names ruling ${id}, which is not one of ${repo}` : `names ruling ${id}, which is not listed`);
+      else if (terms === undefined)
+        say(row, `names ruling ${id}, which does not cover ${row.check} of pack-${pack} in ${repo}`);
+      else {
+        if (terms.until !== undefined && input.today > terms.until)
+          say(row, `names ruling ${id}, whose day ${terms.until} has passed: its rows had to be gone by then, fix them`);
+        const allowance = terms.of === undefined ? id : `${id} ${terms.of}`;
+        const total = totals.get(allowance) ?? { id, terms, held: 0 };
+        total.held += sized.has(row.check) ? 1 : row.entry.count;
+        totals.set(allowance, total);
+      }
+    }
+    for (const { id, terms, held } of totals.values())
+      if (held > terms.count)
+        violations.push({
+          check: EXEMPTION_CHECK,
+          path: file,
+          line: 0,
+          message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, and it allows ${terms.count} in ${repo}: fix findings until they fit`
+        });
+  }
+  if (rows.length === 0)
+    return { violations, notices };
+  const base = baseRows(root, env, pack);
+  if ("unread" in base) {
+    const unread = `the base of this change cannot be read (${base.unread}), and ${rows.length} row(s) of ${file} are compared with it`;
+    const depth = "write fetch-depth: 2 on the actions/checkout of a pull request or a push to main (0 for any other ref)";
+    if (env["GITHUB_ACTIONS"])
+      throw new Unavailable("BASE_UNREADABLE", `${unread}: ${depth}`);
+    notices.push({
+      check: EXEMPTION_CHECK,
+      path: file,
+      line: 0,
+      message: `${unread}: a new or prolonged exemption is not seen here; in a workflow this stops the run (${depth})`
+    });
+    return { violations, notices };
+  }
+  for (const { id, terms, held } of totals.values()) {
+    let before = 0;
+    for (const [check, entries] of Object.entries(base.rows))
+      if (input.checks.has(check) && (terms.of === undefined || terms.of === check)) {
+        for (const [key, row] of Object.entries(entries))
+          if (row.ruling === id && row.count > input.slack(check, key))
+            before += sized.has(check) ? 1 : row.count;
+      }
+    if (before > 0 && held > before)
+      violations.push({
+        check: EXEMPTION_CHECK,
+        path: file,
+        line: 0,
+        message: `the rows under ruling ${id}${terms.of === undefined ? "" : ` of ${terms.of}`} hold ${held} finding(s) of pack-${pack}, ${before} on the base: room a fix freed is not filled again`
+      });
+  }
+  let renamed;
+  const continued = new Set;
+  const carried = (check, key) => {
+    renamed ??= renamedSince(root, base.rev);
+    if (renamed.length === 0)
+      return;
+    const members = input.members(check, key);
+    const names = new Set([key, ...members]);
+    const moved = renamed.some(([, to]) => names.has(to));
+    for (const [from, row] of Object.entries(base.rows[check] ?? {})) {
+      const id = `${check} ${from}`;
+      if (row.ruling !== undefined || continued.has(id) || input.baseline[check]?.[from] !== undefined || isFolder(join3(root, from)))
+        continue;
+      if (namesAfter(from, renamed).some((name) => names.has(name)) || moved && members.includes(from)) {
+        continued.add(id);
+        return row;
+      }
+    }
+    return;
+  };
+  for (const row of rows) {
+    const { check, key, entry } = row;
+    const was = base.rows[check]?.[key] ?? (entry.ruling === undefined ? carried(check, key) : undefined);
+    const grown = was !== undefined && entry.count > was.count && !(sized.has(check) && was.counted && was.count === 1);
+    if (entry.ruling !== undefined) {
+      if (grown && (was.ruling !== undefined || sized.has(check)))
+        say(row, `counts ${entry.count}, ${was.count} on the base: the count of a ruled row only goes down`);
+      continue;
+    }
+    if (was?.ruling !== undefined) {
+      say(row, `names no ruling, and it names ${was.ruling} on the base: a ruled row keeps it until the finding is fixed and the row taken out`);
+      continue;
+    }
+    const why = was === undefined ? `is new (count ${entry.count})` : grown ? `counts ${entry.count}, ${was.count} on the base` : was.expires !== undefined && entry.expires > was.expires ? `expires ${entry.expires}, ${was.expires} on the base` : undefined;
+    if (why !== undefined)
+      say(row, `${why}, without a ruling: fix the finding and take the row out; only the operator's words allow an exemption, and the row then names them ("ruling")`);
+  }
+  return { violations, notices };
+}
+
+// tools/kit/src/rulings.ts
+var exemptionRulings = () => [];
 
 // tools/kit/src/rules.ts
-import { existsSync as existsSync3, readdirSync, readFileSync as readFileSync3 } from "fs";
-import { join as join3, relative, sep } from "path";
+import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync5 } from "fs";
+import { join as join4, relative, sep } from "path";
 var RULE_ID = /^(?:(?:[A-Z]{2,8}(?:-[A-Z]{2,8})*-|[A-Z])[1-9][0-9]*|[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)$/;
 function cells(line) {
   const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -6610,9 +6919,9 @@ function titleOf(cell) {
   return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}\u2026` : text;
 }
 function ruleFiles(skillDir) {
-  const reference = join3(skillDir, "reference");
-  const nested = existsSync3(reference) ? readdirSync(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join3(reference, entry)) : [];
-  return [join3(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync3(file));
+  const reference = join4(skillDir, "reference");
+  const nested = existsSync4(reference) ? readdirSync(reference).filter((entry) => entry.endsWith(".md")).sort().map((entry) => join4(reference, entry)) : [];
+  return [join4(skillDir, "SKILL.md"), ...nested].filter((file) => existsSync4(file));
 }
 function parseRuleTables(skillDir) {
   const rules = [];
@@ -6620,7 +6929,7 @@ function parseRuleTables(skillDir) {
   const seen = new Map;
   for (const full of ruleFiles(skillDir)) {
     const file = relative(skillDir, full).split(sep).join("/");
-    const lines = readFileSync3(full, "utf8").split(`
+    const lines = readFileSync5(full, "utf8").split(`
 `);
     let fenced = false;
     let inTable = false;
@@ -6665,8 +6974,8 @@ function parseRuleTables(skillDir) {
 }
 
 // tools/kit/src/seed.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join4, posix } from "path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { join as join5, posix as posix2 } from "path";
 var SEED_CONFIG_SCHEMA = strictObject({
   command: array(string2()).min(1).optional(),
   dirs: record(string2(), string2()).optional()
@@ -6693,17 +7002,17 @@ var SeedFileSchema = strictObject({
   seeds: array(SeedSchema).min(1)
 });
 function readSeedFiles(dir) {
-  if (!existsSync4(dir))
+  if (!existsSync5(dir))
     return [];
   return readdirSync2(dir).filter((name) => name.endsWith(".yaml")).sort().map((name) => {
-    const parsed = Bun.YAML.parse(readFileSync4(join4(dir, name), "utf8"));
+    const parsed = Bun.YAML.parse(readFileSync6(join5(dir, name), "utf8"));
     const result = SeedFileSchema.safeParse(parsed);
     if (!result.success) {
       const why = result.error.issues.map((issue) => `${issue.path.length === 0 ? "/" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
-      throw new Unavailable("SEED_INVALID", `${join4(dir, name)}: ${why}`);
+      throw new Unavailable("SEED_INVALID", `${join5(dir, name)}: ${why}`);
     }
     if (`${result.data.check}.yaml` !== name)
-      throw new Unavailable("SEED_INVALID", `${join4(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
+      throw new Unavailable("SEED_INVALID", `${join5(dir, name)}: names check ${result.data.check}; the file is <check>.yaml`);
     return result.data;
   });
 }
@@ -6712,15 +7021,15 @@ function runSeed(run, check, seed, rules = []) {
   const dir = run.dirs[seed.scope];
   if (dir === undefined)
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} is required: the directory a ${seed.scope} seed is written into`);
-  const relative = posix.join(dir, seed.file);
-  const full = join4(run.root, relative);
-  if (posix.isAbsolute(dir) || posix.normalize(dir).startsWith(".."))
+  const relative = posix2.join(dir, seed.file);
+  const full = join5(run.root, relative);
+  if (posix2.isAbsolute(dir) || posix2.normalize(dir).startsWith(".."))
     throw new Unavailable("SEED_SCOPE_UNMAPPED", `config.seed.dirs.${seed.scope} names ${dir}, which is outside the repo`);
   let created;
-  for (let current = posix.normalize(dir);current !== "." && current !== ""; current = posix.dirname(current))
-    if (!existsSync4(join4(run.root, current)))
+  for (let current = posix2.normalize(dir);current !== "." && current !== ""; current = posix2.dirname(current))
+    if (!existsSync5(join5(run.root, current)))
       created = current;
-  const original = existsSync4(full) ? readFileSync4(full) : undefined;
+  const original = existsSync5(full) ? readFileSync6(full) : undefined;
   if (seed.replaces === true && original === undefined)
     throw new Unavailable("SEED_TARGET_MISSING", `${relative} does not exist: a replacing seed stands in for an existing file`);
   if (seed.replaces !== true && original !== undefined)
@@ -6730,7 +7039,7 @@ function runSeed(run, check, seed, rules = []) {
   process.on("SIGTERM", hold);
   try {
     if (created !== undefined)
-      mkdirSync2(join4(run.root, dir), { recursive: true });
+      mkdirSync2(join5(run.root, dir), { recursive: true });
     writeFileSync3(full, seed.content);
     const [program, ...args] = run.command;
     if (program === undefined)
@@ -6757,7 +7066,7 @@ function runSeed(run, check, seed, rules = []) {
     else
       writeFileSync3(full, original);
     if (created !== undefined)
-      rmSync2(join4(run.root, created), { recursive: true, force: true });
+      rmSync2(join5(run.root, created), { recursive: true, force: true });
     process.off("SIGINT", hold);
     process.off("SIGTERM", hold);
   }
@@ -6772,11 +7081,16 @@ var KIT_BUILTIN_CHECKS = {
   "waiver-observed-match": {
     rules: ["checks/waiver-observed-and-raw-total"],
     guide: "stack-standard reference/rules.gen.md checks/waiver-observed-and-raw-total"
+  },
+  [EXEMPTION_CHECK]: {
+    rules: ["layers/baseline-only-shrinks"],
+    guide: "stack-standard reference/rules.gen.md layers/baseline-only-shrinks"
   }
 };
 var KIT_NON_BASELINABLE_CHECKS = [
   "inline-negative-control",
-  "waiver-observed-match"
+  "waiver-observed-match",
+  EXEMPTION_CHECK
 ];
 var PACKAGE_PREFIX = "pack-";
 function packName(packageName) {
@@ -6785,13 +7099,15 @@ function packName(packageName) {
   return packageName.slice(PACKAGE_PREFIX.length);
 }
 function skillDir(packageRoot, skill) {
-  const candidates = [join5(packageRoot, "skill", skill), join5(packageRoot, "..", "skills", skill)];
-  const found = candidates.find((dir) => existsSync5(join5(dir, "SKILL.md")));
+  const candidates = [join6(packageRoot, "skill", skill), join6(packageRoot, "..", "skills", skill)];
+  const found = candidates.find((dir) => existsSync6(join6(dir, "SKILL.md")));
   if (found === undefined)
     throw new Unavailable("GUIDE_MISSING", `no ${skill}/SKILL.md beside ${packageRoot}`);
   return found;
 }
-var USAGE = "usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--readopt-baseline CHECK --expires YYYY-MM-DD --issue REF] [--migrate-baseline --expires YYYY-MM-DD --issue REF] [--catalog] [--path PATH]";
+var USAGE = `usage: pack-<pack> check|seed|guide [--root DIR] [--json] [--update-baseline] [--adopt-baseline CHECK EXEMPTION] [--readopt-baseline CHECK EXEMPTION] [--migrate-baseline EXEMPTION] [--catalog] [--path PATH]
+EXEMPTION is --ruling NUMBER (dir_ and 12 hex digits, or GT-<number>: the operator's words; no expiry), --expires YYYY-MM-DD --issue REF, or both (rows of a check the ruling covers take it, the others the date).
+check refuses (${EXEMPTION_CHECK}): a row without a ruling that is new, counts more or expires later than on the base of the change, so a row adopted with --expires fails until its finding is fixed; a ruled row whose ruling is not listed for this repository, pack and check or is past its until day, or whose ruling's total is passed: the listed one, and the base's once it holds rows of the ruling. In Actions a base that cannot be read stops the run (fetch-depth: 2).`;
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (command !== "check" && command !== "seed" && command !== "guide")
@@ -6804,6 +7120,7 @@ function parseArgs(argv) {
   let migrate = false;
   let expires;
   let issue;
+  let ruling;
   let path = "SKILL.md";
   let catalog = false;
   for (let i = 0;i < rest.length; i++) {
@@ -6830,6 +7147,8 @@ function parseArgs(argv) {
       expires = value();
     else if (arg === "--issue" && command === "check")
       issue = value();
+    else if (arg === "--ruling" && command === "check")
+      ruling = value();
     else if (arg === "--path" && command === "guide")
       path = value();
     else if (arg === "--catalog" && command === "seed")
@@ -6840,23 +7159,17 @@ function parseArgs(argv) {
   const modeCount = Number(updateBaseline) + Number(adoptCheck !== undefined) + Number(readoptCheck !== undefined) + Number(migrate);
   if (modeCount > 1)
     throw new Unavailable("USAGE", "--update-baseline, --adopt-baseline, --readopt-baseline, and --migrate-baseline are mutually exclusive");
-  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && (expires !== undefined || issue !== undefined))
-    throw new Unavailable("USAGE", "--expires and --issue require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
-  const adoption = (flag, check) => {
-    if (check === undefined)
-      return;
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", `${flag} requires --expires YYYY-MM-DD and --issue <ref>`);
-    return { check, expires, issue };
+  const given = expires !== undefined || issue !== undefined || ruling !== undefined;
+  if (adoptCheck === undefined && readoptCheck === undefined && !migrate && given)
+    throw new Unavailable("USAGE", "--expires, --issue and --ruling require --adopt-baseline CHECK, --readopt-baseline CHECK or --migrate-baseline");
+  const meta = (flag) => {
+    if (expires === undefined !== (issue === undefined) || ruling === undefined && expires === undefined)
+      throw new Unavailable("USAGE", `${flag} requires --ruling NUMBER, or --expires YYYY-MM-DD and --issue <ref>. ${USAGE}`);
+    return { ruling, expires, issue };
   };
-  const adoptBaseline = adoption("--adopt-baseline", adoptCheck);
-  const readoptBaseline = adoption("--readopt-baseline", readoptCheck);
-  let migrateBaselineOption;
-  if (migrate) {
-    if (expires === undefined || issue === undefined)
-      throw new Unavailable("USAGE", "--migrate-baseline requires --expires YYYY-MM-DD and --issue <ref>");
-    migrateBaselineOption = { expires, issue };
-  }
+  const adoptBaseline = adoptCheck === undefined ? undefined : { check: adoptCheck, ...meta("--adopt-baseline") };
+  const readoptBaseline = readoptCheck === undefined ? undefined : { check: readoptCheck, ...meta("--readopt-baseline") };
+  const migrateBaselineOption = migrate ? meta("--migrate-baseline") : undefined;
   return { command, root, json, updateBaseline, adoptBaseline, readoptBaseline, migrateBaseline: migrateBaselineOption, path, catalog };
 }
 function expandCommand(command) {
@@ -6869,6 +7182,7 @@ class Pack {
   name;
   meta;
   rulesById;
+  warning = new Set;
   constructor(definition) {
     this.definition = definition;
     this.name = packName(definition.packageJson.name);
@@ -6877,13 +7191,13 @@ class Pack {
   config(root) {
     const entry = readPackEntry(root, this.name);
     const version = this.definition.packageJson.version;
-    if (entry.version !== version)
-      throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${this.name} ${entry.version}, this is pack-${this.name} ${version}: pin the declared version`);
+    holdVersion(this.name, entry.version, version);
     const parsed = this.definition.configSchema.safeParse(entry.config ?? {});
     if (!parsed.success) {
       const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
       throw new Unavailable("CONFIG_INVALID", `packs.${this.name}.config: ${why}`);
     }
+    this.warning = new Set(this.definition.warningChecks?.(parsed.data) ?? []);
     return { config: parsed.data, decisions: entry.decisions };
   }
   rules() {
@@ -6891,14 +7205,15 @@ class Pack {
     return this.rulesById;
   }
   severity(check) {
+    if (this.warning.has(check))
+      return "warning";
     return this.definition.checks.find((one) => one.id === check)?.severity ?? "error";
   }
-  line(violation) {
-    const severity = this.severity(violation.check);
+  line(violation, severity = this.severity(violation.check)) {
     const builtin = KIT_BUILTIN_CHECKS[violation.check];
     if (builtin !== undefined) {
       return {
-        text: formatViolation(this.name, violation, builtin.rules, builtin.guide),
+        text: formatViolation(this.name, violation, builtin.rules, builtin.guide, severity),
         rules: builtin.rules,
         guide: builtin.guide,
         severity
@@ -6914,8 +7229,9 @@ function emitCheckOutput(pack, options, config, params) {
   const { failures, warnings, stale, expired, known, waived, waiverAudits, probes, analysed } = params;
   const unsuppressedRuleViolations = failures.filter((v) => !(v.check in KIT_BUILTIN_CHECKS)).length;
   const rawFailures = unsuppressedRuleViolations + known + waived;
-  const described = (violations) => violations.map((violation) => ({ violation, ...pack.line(violation) })).sort((a, b) => a.text.localeCompare(b.text));
-  const lines = [...described(warnings), ...described(failures)];
+  const described = (violations, severity) => violations.map((violation) => ({ violation, ...pack.line(violation, severity) })).sort((a, b) => a.text.localeCompare(b.text));
+  const notices = params.notices ?? [];
+  const lines = [...described(warnings), ...described(notices, "warning"), ...described(failures)];
   const ok = failures.length === 0 && stale.length === 0 && expired.length === 0;
   if (options.json) {
     const data = {
@@ -6934,7 +7250,8 @@ function emitCheckOutput(pack, options, config, params) {
       waiverAudits,
       ...probes !== undefined ? { probes } : {},
       analysed,
-      ...params.marked !== undefined ? { marked: params.marked } : {}
+      ...params.marked !== undefined ? { marked: params.marked } : {},
+      ...params.read !== undefined ? { read: params.read } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -6951,11 +7268,14 @@ function emitCheckOutput(pack, options, config, params) {
       console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" expired on ${entry.expires} (${entry.issue}): fix and remove from baseline`);
     for (const entry of stale)
       console.log(`${config.baseline ?? ""} ${entry.check} "${entry.key}" improved (${entry.baseline} \u2192 ${entry.current}): run pack-${pack.name} check --update-baseline`);
-    const warningPart = warnings.length > 0 ? `, ${warnings.length} warning(s)` : "";
+    const warned = warnings.length + notices.length;
+    const warningPart = warned > 0 ? `, ${warned} warning(s)` : "";
     const expiredPart = expired.length > 0 ? `, ${expired.length} expired` : "";
     const waivedPart = `, ${waived} waived (rawFailures=${rawFailures})`;
     const probePart = probes !== undefined ? `; ${probes.passed}/${probes.total} probe(s)${probes.skipped > 0 ? `, ${probes.skipped} skipped` : ""}` : "";
     console.error(`pack-${pack.name} ${ok ? "pass" : "FAIL"}: ${failures.length} violation(s)${warningPart}, ${stale.length} stale${expiredPart}, ${known} baselined${waivedPart}${probePart}; ${analysed} examined`);
+    if (params.read !== undefined)
+      console.error(`pack-${pack.name} ${formatRead(params.read)}`);
     for (const [check, count] of Object.entries(params.marked ?? {}))
       console.error(`pack-${pack.name} ${check}: ${count} marked exception(s)`);
   }
@@ -6965,21 +7285,22 @@ var sizeOf = (entries = {}) => {
   const rows = Object.values(entries);
   return `${rows.reduce((total, row) => total + row.count, 0)} in ${rows.length} row(s)`;
 };
-async function check(pack, options, today) {
+async function check(pack, options, { today, env, rulings }) {
   const { config, decisions } = pack.config(options.root);
   const ids = new Set(pack.definition.checks.map((c) => c.id));
+  const sized = new Set(pack.definition.checks.filter((c) => c.rowIsSize === true).map((c) => c.id));
   const until = new Map(Object.entries(pack.definition.baselinableUntil ?? {}));
   const nonBaselinable = new Set([...KIT_NON_BASELINABLE_CHECKS, ...pack.definition.nonBaselinableChecks ?? []].filter((id) => today > (until.get(id) ?? "")));
   const tooLate = (id, expires) => expires > (until.get(id) ?? expires);
   const assertBaselinableEntries = (path, baseline) => {
-    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.keys(entries).length > 0).map(([check]) => check);
+    const forbidden = Object.entries(baseline).filter(([check, entries]) => nonBaselinable.has(check) && Object.values(entries).some((entry) => entry.ruling === undefined || !until.has(check))).map(([check]) => check);
     if (forbidden.length > 0) {
       const ended = forbidden.flatMap((id) => until.has(id) ? [`${id} could stand there until ${until.get(id)}`] : []);
       throw new Unavailable("BASELINE_INVALID", `${path}: ${forbidden.join(", ")} cannot be baselined: remove those entries, run check again and fix each violation it prints where it stands${ended.length === 0 ? "" : ` (${ended.join(", ")})`}`);
     }
     for (const [check, entries] of Object.entries(baseline))
       for (const [key, entry] of Object.entries(entries))
-        if (tooLate(check, entry.expires))
+        if (entry.expires !== undefined && tooLate(check, entry.expires))
           throw new Unavailable("BASELINE_INVALID", `${path}: ${check} "${key}" expires ${entry.expires}: ${check} may stand in a baseline until ${until.get(check)} at the latest`);
   };
   let adopting = options.adoptBaseline ?? options.readoptBaseline;
@@ -6990,11 +7311,17 @@ async function check(pack, options, today) {
   if (config.baseline === undefined && (options.updateBaseline || adopting !== undefined || options.migrateBaseline !== undefined)) {
     throw new Unavailable("USAGE", `packs.${pack.name}.config.baseline names no baseline file`);
   }
+  const covers = (ruling) => {
+    const repo = ruling === undefined ? undefined : repositoryName(options.root, env);
+    const listed = repo === undefined ? undefined : rulingOf(rulings, ruling ?? "", repo);
+    return (id) => rulingTerms(listed, pack.name, id) !== undefined;
+  };
   if (adopting !== undefined) {
-    if (nonBaselinable.has(adopting.check)) {
+    const ruled = adopting.ruling !== undefined && (adopting.expires === undefined || covers(adopting.ruling)(adopting.check));
+    if (nonBaselinable.has(adopting.check) && !(ruled && until.has(adopting.check))) {
       throw new Unavailable("USAGE", `${adopting.check} cannot be baselined: fix each violation check prints where it stands`);
     }
-    if (tooLate(adopting.check, adopting.expires)) {
+    if (!ruled && adopting.expires !== undefined && tooLate(adopting.check, adopting.expires)) {
       throw new Unavailable("USAGE", `--expires ${adopting.expires}: ${adopting.check} may stand in a baseline until ${until.get(adopting.check)} at the latest`);
     }
     if (!ids.has(adopting.check)) {
@@ -7003,7 +7330,7 @@ async function check(pack, options, today) {
   }
   let preloadedBaseline;
   if (config.baseline !== undefined && options.migrateBaseline === undefined) {
-    const baselinePath = join5(options.root, config.baseline);
+    const baselinePath = join6(options.root, config.baseline);
     preloadedBaseline = readBaseline(baselinePath);
     assertBaselinableEntries(baselinePath, preloadedBaseline);
   }
@@ -7039,25 +7366,27 @@ async function check(pack, options, today) {
   let stale = [];
   let expired = [];
   let known = 0;
+  let notices = [];
   if (config.baseline !== undefined) {
-    const path = join5(options.root, config.baseline);
+    const path = join6(options.root, config.baseline);
     let baseline;
     if (options.migrateBaseline !== undefined) {
-      const countedFiles = new Set(pack.definition.checks.filter((c) => c.legacyRowCountsFile === true).map((c) => c.id));
-      baseline = migrateBaseline(path, options.migrateBaseline, today, errors, countedFiles);
+      const meta = { ...options.migrateBaseline, covers: covers(options.migrateBaseline.ruling) };
+      baseline = migrateBaseline(path, meta, today, errors, sized);
       assertBaselinableEntries(path, baseline);
       writeBaseline(path, baseline);
     } else {
       baseline = preloadedBaseline ?? readBaseline(path);
       assertBaselinableEntries(path, baseline);
       if (adopting !== undefined) {
-        const meta = { expires: adopting.expires, issue: adopting.issue, edition: pack.definition.packageJson.version };
+        const { check: _check, ...exemption } = adopting;
+        const meta = { ...exemption, covers: covers(adopting.ruling), edition: pack.definition.packageJson.version };
         if (options.readoptBaseline === undefined)
           baseline = adopt(errors, baseline, adopting.check, meta, today);
         else {
           const before = baseline[adopting.check];
           baseline = readopt(errors, baseline, adopting.check, meta, today);
-          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires < today).length;
+          const expired = Object.values(baseline[adopting.check] ?? {}).filter((entry) => entry.expires !== undefined && entry.expires < today).length;
           const stays = expired === 0 ? "" : `; ${expired} row(s) stay expired: readopting moves no date, fix those findings`;
           console.error(`pack-${pack.name} readopted ${adopting.check}: ${sizeOf(before)} -> ${sizeOf(baseline[adopting.check])}${stays}`);
         }
@@ -7069,10 +7398,26 @@ async function check(pack, options, today) {
     }
     const failing = new Set([...ids].filter((id) => pack.severity(id) === "error"));
     ({ failures, stale, expired, known } = compare(errors, baseline, failing, today, result.slack));
+    const exemptions = judgeExemptions({
+      root: options.root,
+      env,
+      pack: pack.name,
+      file: config.baseline,
+      baseline,
+      checks: failing,
+      sized,
+      slack: result.slack ?? (() => 0),
+      members: (check, key) => errors.find((violation) => violation.check === check && (violation.key ?? violation.path) === key)?.members ?? [],
+      rulings,
+      today
+    });
+    failures = [...failures, ...exemptions.violations];
+    notices = exemptions.notices;
   }
   return emitCheckOutput(pack, options, config, {
     failures,
     warnings,
+    notices,
     stale,
     expired,
     known,
@@ -7080,13 +7425,14 @@ async function check(pack, options, today) {
     waiverAudits: result.waiverAudits ?? [],
     probes,
     analysed: result.analysed,
-    marked: result.marked
+    marked: result.marked,
+    read: result.read
   });
 }
 function seed(pack, options) {
   const { config } = pack.config(options.root);
   const command = expandCommand(config.seed?.command ?? ["{pack}", "check"]);
-  const files = readSeedFiles(join5(pack.definition.packageRoot, "seeded"));
+  const files = readSeedFiles(join6(pack.definition.packageRoot, "seeded"));
   if (files.length === 0)
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} ships no seeds`);
   const outcomes = [];
@@ -7099,8 +7445,10 @@ function seed(pack, options) {
         catalogOnly++;
       else if (offChecks.includes(file.check))
         off++;
-      else
-        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, one, file.rules));
+      else {
+        const expected = one.expect === "fail" && pack.severity(file.check) === "warning" ? { ...one, expect: "warn" } : one;
+        outcomes.push(runSeed({ root: options.root, pack: pack.name, command, dirs: config.seed?.dirs ?? {} }, file.check, expected, file.rules));
+      }
     }
   if (!outcomes.some((outcome) => outcome.expect !== "pass"))
     throw new Unavailable("NOTHING_ANALYSED", `pack-${pack.name} runs no failing or warning seed here (the rest are catalog-only or of checks that are off): nothing proves this repo's wiring`);
@@ -7123,10 +7471,10 @@ function guide(pack, options) {
   const relativePath = normalize(options.path);
   if (isAbsolute(relativePath) || relativePath.startsWith(".."))
     throw new Unavailable("USAGE", `--path names a file inside the guide, such as reference/errors.md (got ${options.path})`);
-  const file = join5(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
-  if (!existsSync5(file))
+  const file = join6(skillDir(pack.definition.packageRoot, pack.definition.skill), relativePath);
+  if (!existsSync6(file))
     throw new Unavailable("GUIDE_FILE_NOT_FOUND", `${pack.definition.skill} has no ${options.path}`);
-  process.stdout.write(readFileSync5(file));
+  process.stdout.write(readFileSync7(file));
   return 0;
 }
 async function runPack(definition, argv, runtime) {
@@ -7134,11 +7482,11 @@ async function runPack(definition, argv, runtime) {
   const json = argv.includes("--json");
   try {
     const options = parseArgs(argv);
-    const today = runtime?.today ?? isoToday();
+    const today = runtime.today ?? isoToday();
     if (!isValidIsoDate(today))
       throw new Unavailable("USAGE", `today override must be a valid YYYY-MM-DD calendar date (got ${JSON.stringify(today)})`);
     if (options.command === "check")
-      return await check(pack, options, today);
+      return await check(pack, options, { today, env: runtime.env, rulings: runtime.rulings ?? exemptionRulings() });
     if (options.command === "seed")
       return seed(pack, options);
     return guide(pack, options);
@@ -7154,6 +7502,549 @@ async function runPack(definition, argv, runtime) {
     return 2;
   }
 }
+// tools/kit/src/std.ts
+var nonEmptyStrings = () => array(string2().min(1));
+var STD_CONFIG_PROPERTIES = {
+  ciWorkflow: strictObject({
+    workflows: nonEmptyStrings().min(1).default([".github/workflows/*.yml", ".github/workflows/*.yaml"]),
+    commands: nonEmptyStrings().min(1).optional()
+  }).optional(),
+  renovatePreset: strictObject({
+    files: nonEmptyStrings().min(1).default(["renovate.json", "renovate.json5", ".github/renovate.json"])
+  }).optional(),
+  testNames: strictObject({
+    globs: nonEmptyStrings().min(1).optional(),
+    exclude: nonEmptyStrings().default(["**/target/**", "**/node_modules/**"])
+  }).optional()
+};
+var globs = () => array(string2().min(1)).default([]);
+var LAYERS_CONFIG_SCHEMA = array(strictObject({
+  name: string2().regex(/^[a-z][a-z0-9-]*$/),
+  paths: array(string2().min(1)).min(1),
+  packages: globs(),
+  mayImport: globs(),
+  externals: strictObject({
+    allow: array(string2().min(1)).optional(),
+    deny: globs()
+  }).prefault({}),
+  allowTypeImports: boolean2().default(false),
+  isolated: boolean2().default(false),
+  empty: boolean2().default(false)
+})).default([]);
+// packs/stack-standard/skills/stack-standard/reference/stack-policy.json
+var stack_policy_default = {
+  schemaVersion: 1,
+  updatedAt: "2026-12-17",
+  schema: {
+    effectStandard: {
+      package: "effect",
+      minMajor: 4,
+      replacement: "effect@^4 (Effect Schema)"
+    },
+    nonEffectStandard: {
+      package: "zod",
+      minMajor: 4,
+      replacement: "zod@^4"
+    },
+    banned: [
+      {
+        package: "ajv",
+        category: "schema",
+        reason: "\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uB3C4\uAD6C\uAC00 \uC544\uB2C8\uB2E4(schema/no-ajv-dependency)",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "ajv-formats",
+        category: "schema",
+        reason: "ajv \uBCF4\uC870 \uD328\uD0A4\uC9C0\uB294 \uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uB3C4\uAD6C\uAC00 \uC544\uB2C8\uB2E4(schema/no-ajv-dependency)",
+        replacement: "Effect Schema \uD544\uD130 \uB610\uB294 zod@^4 \uB0B4\uC7A5 format \uAC80\uC99D\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "ajv-keywords",
+        category: "schema",
+        reason: "ajv \uBCF4\uC870 \uD328\uD0A4\uC9C0\uB294 \uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uB3C4\uAD6C\uAC00 \uC544\uB2C8\uB2E4(schema/no-ajv-dependency)",
+        replacement: "Effect Schema \uB610\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "yup",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "joi",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "valibot",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "arktype",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "typebox",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "@sinclair/typebox",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "superstruct",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "io-ts",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uC2A4\uD0A4\uB9C8 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "class-validator",
+        category: "schema",
+        reason: "\uBE44\uD45C\uC900 \uB370\uCF54\uB808\uC774\uD130 \uAE30\uBC18 \uAC80\uC99D \uB3C4\uAD6C\uB2E4",
+        replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect(Schema), \uBE44-Effect TypeScript \uC800\uC7A5\uC18C\uB294 zod@^4\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "zod-to-json-schema",
+        category: "schema",
+        reason: "Zod v4\uC5D0 z.toJSONSchema()\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uBCC4\uB3C4 \uD328\uD0A4\uC9C0\uAC00 \uBD88\uD544\uC694\uD558\uB2E4",
+        replacement: "zod@^4\uC758 z.toJSONSchema() \uB610\uB294 Effect Schema.toJsonSchemaDocument()\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      }
+    ]
+  },
+  lintFormat: {
+    banned: [
+      {
+        package: "eslint",
+        category: "lint-format",
+        reason: "TypeScript \uB9B0\uD130 \uC815\uBCF8\uC740 oxlint(vp lint) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint(oxlint)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "prettier",
+        category: "lint-format",
+        reason: "TypeScript \uD3EC\uB9F7\uD130 \uC815\uBCF8\uC740 oxfmt(vp fmt) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp fmt(oxfmt)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "@biomejs/biome",
+        category: "lint-format",
+        reason: "TypeScript \uB9B0\uD2B8\xB7\uD3EC\uB9F7 \uC815\uBCF8\uC740 oxlint\xB7oxfmt(vite-plus) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "biome",
+        category: "lint-format",
+        reason: "TypeScript \uB9B0\uD2B8\xB7\uD3EC\uB9F7 \uC815\uBCF8\uC740 oxlint\xB7oxfmt(vite-plus) \uD558\uB098\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "rome",
+        category: "lint-format",
+        reason: "\uD3D0\uAE30\uB41C \uBE44\uD45C\uC900 \uB9B0\uD130\xB7\uD3EC\uB9F7\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "tslint",
+        category: "lint-format",
+        reason: "\uD3D0\uAE30\uB41C \uBE44\uD45C\uC900 \uB9B0\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint(oxlint)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "stylelint",
+        category: "lint-format",
+        reason: "\uBE44\uD45C\uC900 \uB450 \uBC88\uC9F8 \uB9B0\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      },
+      {
+        package: "standard",
+        category: "lint-format",
+        reason: "\uBE44\uD45C\uC900 \uB450 \uBC88\uC9F8 \uB9B0\uD130\uB2E4(lint-format/no-second-tool)",
+        replacement: "vite-plus\uC758 vp lint\xB7vp fmt\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+        severity: "error"
+      }
+    ],
+    bannedConfigFiles: [
+      ".eslintrc",
+      ".eslintrc.js",
+      ".eslintrc.cjs",
+      ".eslintrc.json",
+      ".eslintrc.yaml",
+      ".eslintrc.yml",
+      "eslint.config.js",
+      "eslint.config.mjs",
+      "eslint.config.cjs",
+      "eslint.config.ts",
+      ".prettierrc",
+      ".prettierrc.js",
+      ".prettierrc.cjs",
+      ".prettierrc.json",
+      ".prettierrc.yaml",
+      ".prettierrc.yml",
+      "prettier.config.js",
+      "prettier.config.mjs",
+      "prettier.config.cjs",
+      "biome.json",
+      "biome.jsonc"
+    ]
+  },
+  banned: [
+    {
+      package: "jest",
+      category: "test",
+      reason: "TypeScript \uD14C\uC2A4\uD2B8 \uB7EC\uB108 \uC815\uBCF8\uC740 bun test(React \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB9CC vitest)\uB2E4",
+      replacement: "bun test(React \uB77C\uC774\uBE0C\uB7EC\uB9AC \uD328\uD0A4\uC9C0\uB9CC vitest)\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ts-jest",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "mocha",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "chai",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uB2E8\uC5B8 \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB2E4",
+      replacement: "bun:test\uC758 expect\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ava",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "jasmine",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "tap",
+      category: "test",
+      reason: "\uBE44\uD45C\uC900 \uD14C\uC2A4\uD2B8 \uB7EC\uB108\uB2E4",
+      replacement: "bun test\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "axios",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect \uC800\uC7A5\uC18C\uB294 effect/unstable/http(HttpClient), \uBE44-Effect\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "got",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect HttpClient \uB610\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "node-fetch",
+      category: "http-util",
+      reason: "Bun\xB7Node\uC5D0 \uD45C\uC900 fetch\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uC788\uB2E4",
+      replacement: "\uC804\uC5ED fetch \uB610\uB294 Effect HttpClient\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "isomorphic-fetch",
+      category: "http-util",
+      reason: "\uD45C\uC900 fetch\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uC788\uB2E4",
+      replacement: "\uC804\uC5ED fetch \uB610\uB294 Effect HttpClient\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "cross-fetch",
+      category: "http-util",
+      reason: "\uD45C\uC900 fetch\uAC00 \uB0B4\uC7A5\uB418\uC5B4 \uC788\uB2E4",
+      replacement: "\uC804\uC5ED fetch \uB610\uB294 Effect HttpClient\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "superagent",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect HttpClient \uB610\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "request",
+      category: "http-util",
+      reason: "\uD3D0\uAE30\uB41C \uBE44\uD45C\uC900 HTTP \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Effect HttpClient \uB610\uB294 \uB0B4\uC7A5 fetch\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "lodash",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uBC94\uC6A9 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "\uD45C\uC900 JS/TS \uCEEC\uB809\uC158 \uC5F0\uC0B0 \uB610\uB294 Effect Array/Record \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "lodash-es",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uBC94\uC6A9 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "\uD45C\uC900 JS/TS \uCEEC\uB809\uC158 \uC5F0\uC0B0 \uB610\uB294 Effect Array/Record \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "underscore",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uBC94\uC6A9 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "\uD45C\uC900 JS/TS \uCEEC\uB809\uC158 \uC5F0\uC0B0 \uB610\uB294 Effect \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ramda",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uD568\uC218\uD615 \uC720\uD2F8\uB9AC\uD2F0 \uD328\uD0A4\uC9C0\uB2E4",
+      replacement: "Effect pipe\xB7Array\xB7Record \uBAA8\uB4C8\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "moment",
+      category: "http-util",
+      reason: "\uD3D0\uAE30\uB41C \uB0A0\uC9DC \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB2E4",
+      replacement: "\uC0AC\uB78C\uC5D0\uAC8C \uBCF4\uC774\uB294 \uB0A0\uC9DC \uD45C\uC2DC\xB7\uB2EC\uB825 \uACC4\uC0B0\uC740 date-fns, \uC11C\uBC84 \uB3C4\uBA54\uC778 \uC2DC\uAC01\uC740 Effect DateTime",
+      severity: "error"
+    },
+    {
+      package: "dayjs",
+      category: "http-util",
+      reason: "\uBE44\uD45C\uC900 \uB0A0\uC9DC \uB77C\uC774\uBE0C\uB7EC\uB9AC\uB2E4",
+      replacement: "\uC0AC\uB78C\uC5D0\uAC8C \uBCF4\uC774\uB294 \uB0A0\uC9DC \uD45C\uC2DC\xB7\uB2EC\uB825 \uACC4\uC0B0\uC740 date-fns, \uC11C\uBC84 \uB3C4\uBA54\uC778 \uC2DC\uAC01\uC740 Effect DateTime",
+      severity: "error"
+    },
+    {
+      package: "prisma",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "@prisma/client",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM \uD074\uB77C\uC774\uC5B8\uD2B8\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "typeorm",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "sequelize",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "mongoose",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ODM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "knex",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 \uCFFC\uB9AC \uBE4C\uB354\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "mikro-orm",
+      category: "db-orm",
+      reason: "\uBE44\uD45C\uC900 ORM\uC774\uB2E4",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)\uC744 @effect/sql-pg \uC704\uC5D0\uC11C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "webpack",
+      category: "bundler-runtime",
+      reason: "\uBE44\uD45C\uC900 \uBC88\uB4E4\uB7EC\uB2E4",
+      replacement: "vite-plus(vite) \uB610\uB294 bun build\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "parcel",
+      category: "bundler-runtime",
+      reason: "\uBE44\uD45C\uC900 \uBC88\uB4E4\uB7EC\uB2E4",
+      replacement: "vite-plus(vite) \uB610\uB294 bun build\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "gulp",
+      category: "bundler-runtime",
+      reason: "\uD3D0\uAE30\uB41C \uD0DC\uC2A4\uD06C \uB7EC\uB108\uB2E4",
+      replacement: "package.json \uC2A4\uD06C\uB9BD\uD2B8\uC640 bun\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "grunt",
+      category: "bundler-runtime",
+      reason: "\uD3D0\uAE30\uB41C \uD0DC\uC2A4\uD06C \uB7EC\uB108\uB2E4",
+      replacement: "package.json \uC2A4\uD06C\uB9BD\uD2B8\uC640 bun\uC744 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "browserify",
+      category: "bundler-runtime",
+      reason: "\uD3D0\uAE30\uB41C \uBC88\uB4E4\uB7EC\uB2E4",
+      replacement: "vite-plus(vite) \uB610\uB294 bun build\uB97C \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "ts-node",
+      category: "bundler-runtime",
+      reason: "Bun\uC774 TypeScript\uB97C \uC9C1\uC811 \uC2E4\uD589\uD55C\uB2E4",
+      replacement: "bun\uC744 \uC9C1\uC811 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "tsx",
+      category: "bundler-runtime",
+      reason: "Bun\uC774 TypeScript\uB97C \uC9C1\uC811 \uC2E4\uD589\uD55C\uB2E4",
+      replacement: "bun\uC744 \uC9C1\uC811 \uC0AC\uC6A9\uD55C\uB2E4",
+      severity: "error"
+    },
+    {
+      package: "@effect/language-service",
+      category: "type-check",
+      reason: "@effect/language-service npm \uD328\uD0A4\uC9C0\uB294 deprecated\uB2E4(Effect-TS/language-service)",
+      replacement: "@effect/tsgo\uB97C \uC0AC\uC6A9\uD55C\uB2E4(tsconfig compilerOptions.plugins[].name \uBB38\uC790\uC5F4\uB9CC '@effect/language-service' \uC720\uC9C0)",
+      severity: "error"
+    }
+  ],
+  deprecatedScopes: [
+    {
+      prefix: "@journeykit/",
+      reason: "\uACF5\uAC1C \uD328\uD0A4\uC9C0\uB294 @rhodeve/* \uB610\uB294 @monotide/*\uB85C \uC774\uC804\uC744 \uB9C8\uCCD0 \uC61B \uC2A4\uCF54\uD504\uB97C \uC4F0\uC9C0 \uC54A\uB294\uB2E4(\uADDC\uCE59 dependencies/no-deprecated-scope)",
+      replacements: {
+        "@journeykit/vivid-ui": "@rhodeve/rhei-ui",
+        "@journeykit/atip": "@monotide/atip",
+        "@journeykit/atip-check": "@monotide/atip-check",
+        "@journeykit/canon": "@monotide/canon"
+      },
+      defaultReplacement: "@rhodeve/* \uB610\uB294 @monotide/* \uACF5\uC2DD \uC2A4\uCF54\uD504 \uD328\uD0A4\uC9C0\uB85C \uAD50\uCCB4\uD55C\uB2E4"
+    }
+  ],
+  rustCrates: {
+    banned: [
+      {
+        crate: "openssl",
+        category: "rust-crates",
+        reason: "TLS\uB294 pure-Rust rustls\uB97C \uD45C\uC900\uC73C\uB85C \uC0AC\uC6A9\uD55C\uB2E4",
+        replacement: "rustls",
+        severity: "error"
+      },
+      {
+        crate: "lazy_static",
+        category: "rust-crates",
+        reason: "\uD45C\uC900 \uB77C\uC774\uBE0C\uB7EC\uB9AC std::sync::LazyLock\uC73C\uB85C \uB300\uCCB4\uB418\uC5C8\uB2E4",
+        replacement: "std::sync::LazyLock",
+        severity: "error"
+      },
+      {
+        crate: "once_cell",
+        category: "rust-crates",
+        reason: "\uD45C\uC900 \uB77C\uC774\uBE0C\uB7EC\uB9AC std::sync::OnceLock\xB7LazyLock\uC73C\uB85C \uB300\uCCB4\uB418\uC5C8\uB2E4",
+        replacement: "std::sync::OnceLock \uB610\uB294 std::sync::LazyLock",
+        severity: "error"
+      }
+    ]
+  }
+};
+
+// tools/kit/src/stack-oxlint.ts
+function errorRules(rules) {
+  const isError = (rule) => rule.severity === "error";
+  if (!rules.every(isError))
+    throw new Error('stack-policy.json: the severity of a banned rule must be "error"');
+  return rules;
+}
+var DEFAULT_STACK_POLICY = {
+  ...stack_policy_default,
+  schema: { ...stack_policy_default.schema, banned: errorRules(stack_policy_default.schema.banned) },
+  lintFormat: {
+    ...stack_policy_default.lintFormat,
+    banned: errorRules(stack_policy_default.lintFormat.banned)
+  },
+  banned: errorRules(stack_policy_default.banned),
+  rustCrates: {
+    ...stack_policy_default.rustCrates,
+    banned: errorRules(stack_policy_default.rustCrates.banned)
+  }
+};
+// tools/kit/src/stack-config.ts
+var singleLineNonEmpty = string2().refine((v) => v.trim().length > 0 && !hasWaiverControlChar(v), "must be a non-empty single-line string without control characters");
+var singleLineOptional = string2().refine((v) => !hasWaiverControlChar(v), "must be a single-line string without control characters").optional();
+var STACK_POLICY_CONFIG_SCHEMA = strictObject({
+  waivers: array(strictObject({
+    package: singleLineNonEmpty,
+    scope: singleLineOptional,
+    reason: singleLineNonEmpty,
+    issue: singleLineNonEmpty,
+    expires: singleLineNonEmpty,
+    observed: singleLineNonEmpty,
+    rawFailures: int().min(1)
+  })).optional(),
+  exclude: array(string2().min(1)).optional()
+}).optional();
 // tools/kit/src/index.ts
 var KIT_CONFIG_PROPERTIES = {
   baseline: string2().optional(),
@@ -7161,15 +8052,15 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/cli-design/checks/src/pack.ts
-import { join as join8 } from "path";
+import { join as join9 } from "path";
 
 // packs/cli-design/checks/package.json
 var name = "pack-cli-design";
-var version2 = "3.2.0";
+var version2 = "4.0.2";
 
 // packs/cli-design/checks/src/capture.ts
-import { existsSync as existsSync6, readdirSync as readdirSync3, readFileSync as readFileSync6 } from "fs";
-import { join as join6 } from "path";
+import { existsSync as existsSync7, readdirSync as readdirSync3, readFileSync as readFileSync8 } from "fs";
+import { join as join7 } from "path";
 
 // packs/cli-design/checks/src/stay.ts
 var STAY = "The tool has to move to atip/2 before this check can read it";
@@ -7181,7 +8072,9 @@ var list = (value) => Array.isArray(value) ? value : [];
 function parseJson(read) {
   try {
     return read();
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError))
+      throw error;
     return;
   }
 }
@@ -7193,9 +8086,9 @@ function splitId(id) {
 }
 var TIMEOUT_MS = 60000;
 var PARALLEL = 8;
-async function runTool(root, config, args) {
+async function runTool(root, config, environment, args) {
   const env = {};
-  for (const [key, value] of Object.entries(process.env))
+  for (const [key, value] of Object.entries(environment))
     if (value !== undefined && !config.unsetEnv.includes(key))
       env[key] = value;
   Object.assign(env, config.env);
@@ -7222,8 +8115,8 @@ var refusedSchema = (config, args, answered, listed) => {
   const mismatch = listed !== undefined && answered.code === "OPERATION_NOT_FOUND" ? `, but the tree (schema --json) lists ${listed}` : "";
   return new Unavailable("TOOL_UNAVAILABLE", `${config.tool.join(" ")} ${args.join(" ")} answered a failure (${answered.failure})${mismatch}. schema must answer without a repository, workspace state, database or environment variable (ATIP-0022 2.1)`);
 };
-async function answer(root, config, args) {
-  const result = await runTool(root, config, args);
+async function answer(root, config, environment, args) {
+  const result = await runTool(root, config, environment, args);
   const read = parseJson(() => Envelope.safeParse(JSON.parse(result.stdout)));
   if (read === undefined)
     throw new Unavailable("TOOL_UNAVAILABLE", `${config.tool.join(" ")} ${args.join(" ")} printed no JSON (exit ${result.exitCode}): ${result.stderr.trim().split(`
@@ -7271,12 +8164,12 @@ var PatchSchema = strictObject({
 function readPatches(root, config) {
   if (config.patchDir === undefined)
     return [];
-  const dir = join6(root, config.patchDir);
-  if (!existsSync6(dir))
+  const dir = join7(root, config.patchDir);
+  if (!existsSync7(dir))
     return [];
   return readdirSync3(dir).filter((name) => name.startsWith("__seeded_") && name.endsWith(".json")).sort().map((name) => {
     const path = `${config.patchDir}/${name}`;
-    const source = readFileSync6(join6(dir, name), "utf8");
+    const source = readFileSync8(join7(dir, name), "utf8");
     const checked = parseJson(() => PatchSchema.safeParse(JSON.parse(source)));
     if (checked === undefined)
       throw new Unavailable("PATCH_INVALID", `${path} is not JSON`);
@@ -7302,13 +8195,13 @@ function treeOf(config, answered) {
     throw refuse(`kind ${text(kind) ?? "(none)"}, binding ${text(binding) ?? "(none)"}: pack-cli-design reads a tree of binding cli`);
   return answered.data;
 }
-async function capture(root, config) {
-  const tree = treeOf(config, await answer(root, config, TREE_ARGS));
+async function capture(root, config, environment) {
+  const tree = treeOf(config, await answer(root, config, environment, TREE_ARGS));
   const ids = list(tree["operations"]).flatMap((entry) => isObject2(entry) ? text(entry["operation"]) ?? [] : []);
   const operations = [
     ...await pool(ids, async (id) => {
       const args = ["schema", id, "--json"];
-      const read = await answer(root, config, args);
+      const read = await answer(root, config, environment, args);
       if (!read.ok)
         throw refusedSchema(config, args, read, id);
       if (read.data["kind"] !== "operation" || read.data["operation"] !== id)
@@ -7360,8 +8253,8 @@ var CONFIG_SCHEMA = strictObject({
 });
 
 // packs/cli-design/checks/src/rules.ts
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "fs";
-import { join as join7 } from "path";
+import { existsSync as existsSync8, readFileSync as readFileSync9 } from "fs";
+import { join as join8 } from "path";
 var STANDARD_VERBS = ["list", "get", "create", "update", "delete"];
 var RESERVED_OPERATIONS = ["schema", "skills.list", "skills.get"];
 var SYNONYMS = ["show", "rm", "remove"];
@@ -7514,13 +8407,13 @@ var RowSchema = strictObject({ id: string2().min(1), valueName: string2().min(1)
 var OPTION_ID = /^[a-z][a-z0-9-]*$/;
 function readVocabulary(root, config) {
   const path = config.vocabulary.file;
-  if (!existsSync7(join7(root, path)))
+  if (!existsSync8(join8(root, path)))
     throw new Unavailable("VOCABULARY_MISSING", `config.vocabulary.file ${path} does not exist`);
   const rows = [];
   const problems = [];
   const seen = new Set;
   const problem = (line, message) => problems.push({ check: "vocabulary-closed", path, line, message });
-  readFileSync7(join7(root, path), "utf8").split(`
+  readFileSync9(join8(root, path), "utf8").split(`
 `).forEach((raw, index) => {
     if (raw.trim() === "")
       return;
@@ -7585,17 +8478,18 @@ var vocabularyClosed = {
 var RULES = [verbSet, optionShape, shortFlags, vocabularyClosed];
 
 // packs/cli-design/checks/src/pack.ts
-var definition = {
+var definitionFor = (environment) => ({
   packageJson: { name, version: version2 },
-  packageRoot: join8(import.meta.dir, ".."),
+  packageRoot: join9(import.meta.dir, ".."),
   skill: "cli-interface-design",
   checks: RULES.map((rule) => rule.info),
   configSchema: CONFIG_SCHEMA,
   run: async (root, config) => {
-    const captured = await capture(root, config);
+    const captured = await capture(root, config, environment);
     return { violations: RULES.flatMap((rule) => rule.run(captured, config, root)), analysed: captured.operations.length };
   }
-};
+});
+var definition = definitionFor({});
 
 // packs/cli-design/checks/src/cli.ts
-process.exit(await runPack(definition, process.argv.slice(2)));
+process.exit(await runPack(definitionFor(process.env), process.argv.slice(2), { env: process.env }));

@@ -1,0 +1,20 @@
+{
+  "check": "hand-retry",
+  "rules": [
+    "SCHED-3"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_retry_counted.ts",
+      "content": "import { Effect } from \"effect\";\nexport const pull = (once: Effect.Effect<boolean>) =>\n  Effect.gen(function* () {\n    for (let attempt = 0; attempt < 3; attempt++) {\n      if (yield* once) return true;\n    }\n    return false;\n  });\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_retry_scheduled.ts",
+      "content": "import { Effect } from \"effect\";\nexport const pull = (once: Effect.Effect<void, Error>) => once.pipe(Effect.retry({ times: 2 }));\n// a loop over entries counts no attempt\nexport const each = (entries: ReadonlyArray<Effect.Effect<void>>) =>\n  Effect.gen(function* () {\n    for (const entry of entries) yield* entry;\n  });\n",
+      "expect": "pass"
+    }
+  ]
+}

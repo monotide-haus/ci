@@ -40,8 +40,8 @@ on:
       public:
         description: >-
           For a repository that cannot reach a private registry: run the public build this repository carries for
-          actions/pack-check, at the commit of this workflow. Only a pack with seeds there (effect-ts), at the version
-          .agent-packs.yaml declares. Takes no `scope`.
+          actions/pack-check, at the commit of this workflow. Only a pack with seeds there (effect-ts), of the same major
+          version as .agent-packs.yaml declares. Takes no `scope`.
         required: false
         type: boolean
         default: false

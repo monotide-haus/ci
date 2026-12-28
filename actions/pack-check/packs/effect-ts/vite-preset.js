@@ -351,56 +351,49 @@ var stack_policy_default = {
       package: "prisma",
       category: "db-orm",
       reason: "비표준 ORM이다",
-      replacement: "@effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
       package: "@prisma/client",
       category: "db-orm",
       reason: "비표준 ORM 클라이언트다",
-      replacement: "@effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
       package: "typeorm",
       category: "db-orm",
       reason: "비표준 ORM이다",
-      replacement: "@effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
       package: "sequelize",
       category: "db-orm",
       reason: "비표준 ORM이다",
-      replacement: "@effect/sql-pg 또는 표준 SQL 클라이언트를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
       package: "mongoose",
       category: "db-orm",
       reason: "비표준 ODM이다",
-      replacement: "PostgreSQL + @effect/sql-pg를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
       package: "knex",
       category: "db-orm",
       reason: "비표준 쿼리 빌더다",
-      replacement: "@effect/sql-pg를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
       package: "mikro-orm",
       category: "db-orm",
       reason: "비표준 ORM이다",
-      replacement: "@effect/sql-pg를 사용한다",
-      severity: "error",
-    },
-    {
-      package: "drizzle-orm",
-      category: "db-orm",
-      reason: "신규 서비스 표준 DB 계층은 @effect/sql-pg다(기존 저장소는 기한부 waiver로 전환한다)",
-      replacement: "@effect/sql-pg를 사용한다",
+      replacement: "Drizzle 1.0(`drizzle-orm/effect-postgres`)을 @effect/sql-pg 위에서 사용한다",
       severity: "error",
     },
     {
@@ -642,7 +635,28 @@ function partitionActiveWaivers(waivers, today) {
 }
 
 // ../../../tools/kit/src/stack-oxlint.ts
-var DEFAULT_STACK_POLICY = stack_policy_default;
+function errorRules(rules) {
+  const isError = (rule) => rule.severity === "error";
+  if (!rules.every(isError))
+    throw new Error('stack-policy.json: the severity of a banned rule must be "error"');
+  return rules;
+}
+var DEFAULT_STACK_POLICY = {
+  ...stack_policy_default,
+  schema: {
+    ...stack_policy_default.schema,
+    banned: errorRules(stack_policy_default.schema.banned),
+  },
+  lintFormat: {
+    ...stack_policy_default.lintFormat,
+    banned: errorRules(stack_policy_default.lintFormat.banned),
+  },
+  banned: errorRules(stack_policy_default.banned),
+  rustCrates: {
+    ...stack_policy_default.rustCrates,
+    banned: errorRules(stack_policy_default.rustCrates.banned),
+  },
+};
 function buildRuleForPatterns(policy, usesEffect, waivedPatterns) {
   const isWaived = (pkg) => waivedPatterns.some((pattern) => matchWaiverPackage(pattern, pkg));
   const paths = [];
@@ -739,11 +753,12 @@ var tsconfig_base_default = {
           catchIfTagToCatchTag: "warning",
           promiseInEffectSuccess: "warning",
           unstableApiUsage: "off",
-          experimentalApiUsage: "warning",
+          experimentalApiUsage: "error",
           schemaNumber: "error",
           preferTypedSchemaDecoder: "error",
           schemaClassMissingBrand: "off",
         },
+        allowedExperimentalApis: ["effect/ai/AgUi", "effect/ai/AgUiSchema", "effect/ai/AgUiServer"],
         overrides: [
           {
             include: [
@@ -1053,21 +1068,26 @@ function parseJsonc(text) {
   if (pos !== len) throw new Error(`Unexpected trailing content at position ${pos} in JSONC`);
   return result;
 }
-function resolveExtends(dir, spec, fromFile) {
-  const within = (base) => [base, `${base}.json`, join(base, "tsconfig.json")].find(isFile);
-  if (spec.startsWith(".") || isAbsolute(spec)) return within(resolve(dir, spec));
+function holdsPackage(dir, spec) {
   const name = spec
     .split("/")
     .slice(0, spec.startsWith("@") ? 2 : 1)
     .join("/");
-  let holds = false;
+  for (let current = resolve(dir); ; current = dirname(current)) {
+    if (isFile(join(current, "node_modules", name, "package.json"))) return true;
+    if (dirname(current) === current) return false;
+  }
+}
+var isPath = (spec) => spec.startsWith(".") || isAbsolute(spec);
+function resolveExtends(dir, spec, fromFile) {
+  const within = (base) => [base, `${base}.json`, join(base, "tsconfig.json")].find(isFile);
+  if (isPath(spec)) return within(resolve(dir, spec));
   for (let current = resolve(dir); ; current = dirname(current)) {
     const found = within(join(current, "node_modules", spec));
     if (found !== undefined) return found;
-    holds ||= isFile(join(current, "node_modules", name, "package.json"));
     if (dirname(current) === current) break;
   }
-  if (fromFile !== undefined && holds) {
+  if (fromFile !== undefined && holdsPackage(dir, spec)) {
     const req = createRequire(fromFile);
     const candidates = spec.endsWith(".json")
       ? [spec]
@@ -1196,7 +1216,7 @@ function readLinks(path, options, seen = new Set()) {
     if (options?.strictExtends === true) {
       throw new Error(`Circular tsconfig extends detected at ${full}`);
     }
-    return { specs: [], plugins: undefined, compilerOptions: {} };
+    return { specs: [], plugins: undefined, compilerOptions: {}, unresolved: [] };
   }
   const parsed = parseJsonc(readFileSync(full, "utf8"));
   const raw = field(parsed, "extends");
@@ -1214,6 +1234,8 @@ function readLinks(path, options, seen = new Set()) {
   let plugins;
   const compilerOptions = {};
   const all = [...specs];
+  const unresolved = [];
+  const owned = !full.split(/[\\/]/).includes("node_modules");
   const nextSeen = new Set([...seen, full]);
   const bundled =
     options?.packBase === undefined
@@ -1232,10 +1254,15 @@ function readLinks(path, options, seen = new Set()) {
       if (options?.strictExtends === true) {
         throw new Error(`Unable to resolve tsconfig extends "${spec}" from ${full}`);
       }
+      if (owned) {
+        const uninstalled = !isPath(spec) && !holdsPackage(dirname(full), spec);
+        unresolved.push({ spec, from: full, uninstalled });
+      }
       continue;
     }
     const base = readLinks(target, options, nextSeen);
     all.push(...base.specs);
+    unresolved.push(...base.unresolved);
     Object.assign(compilerOptions, base.compilerOptions);
     plugins = mergePlugins(
       plugins,
@@ -1243,7 +1270,7 @@ function readLinks(path, options, seen = new Set()) {
     );
   }
   Object.assign(compilerOptions, isRecord2(ownOptions) ? ownOptions : {});
-  return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions };
+  return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions, unresolved };
 }
 
 // src/install.ts

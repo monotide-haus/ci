@@ -1,0 +1,26 @@
+{
+  "check": "import-cycles",
+  "rules": [
+    "ENF-4"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_cycle_self.ts",
+      "content": "export * from \"./__seeded_cycle_self.ts\";\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cycle_type.ts",
+      "content": "import type { Link as Own } from \"./__seeded_cycle_type.ts\";\nimport { type Link as Also } from \"./__seeded_cycle_type.ts\";\nexport type { Link as Again } from \"./__seeded_cycle_type.ts\";\nexport interface Link {\n  readonly next: Own | Also | undefined;\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cycle_hash_nowhere.ts",
+      "content": "import { find } from \"#gone/find.ts\";\nexport const run = find;\n",
+      "expect": "fail"
+    }
+  ]
+}

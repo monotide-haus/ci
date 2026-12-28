@@ -98,6 +98,13 @@ checkout 앞 단계가 이전 실행이 남긴 `.git/info/sparse-checkout`을 �
 
 `pack-<이름> seed`는 검사마다 일부러 어긴 파일을 저장소에 잠시 두고, 그 검사가 떨어지는지 본다. 아무것도 읽지 않는 검사는 모든 PR을 통과시키므로, 이것만 알려 준다. 심을 곳은 저장소의 `.agent-packs.yaml`에서 `packs.<이름>.config.seed`가 정한다. 설치한 팩(또는 `scope`로 받는 팩)의 `seed`를 돌린다. 비공개 레지스트리에 닿지 않는 공개 저장소는 `public: true`를 넘긴다. 그러면 이 workflow의 커밋에 있는 `actions/pack-check`의 공개 판으로 돌린다. 씨앗을 실은 공개 판은 `effect-ts`뿐이다. 공개 판에 없는 검사에는 씨앗도 없다.
 
+`seed`를 돌리는 저장소에는 다음이 있어야 한다.
+
+- `.agent-packs.yaml`의 `packs.effect-ts`: 팩 검사와 같은 `version`(`public: true`면 major가 같으면 된다)과 `config.seed.dirs`.
+  켜진 검사의 씨앗이 놓일 자리마다 저장소의 폴더를 하나씩 적는다. 자리는 `backend`, `ports`, `entry`, `browser`, `tests`,
+  `tools`, `workflows`, `workspace`, `root`(`.`)다. 씨앗이 쓰는 자리가 비어 있으면 2(`SEED_SCOPE_UNMAPPED`)로 멈춘다.
+- `bun install --frozen-lockfile`로 설치되는 의존성. workflow가 먼저 설치하고, 검사는 거기 있는 `typescript`를 실행한다.
+
 ```yaml
 name: Seeds
 on:
@@ -159,7 +166,7 @@ jobs:
 - `docs`는 문서 종류의 내장 스키마가 없어 데이터가 `$schema`로 가리키는 사본으로만 검증하고, 빠지는 규칙을 `check`마다 stderr에 적는다. 생성물(`<이름>.gen.md`)은 `bun <action>/packs/docs/dist/cli.js render --root <저장소>`로 다시 만든다. 영어로 쓰는 저장소는 `docs`의 `config`에 `language: en`을 적는다. 문서 데이터가 아닌 JSON은 `config.exclude`에 적는다.
 
 - 종료 코드는 0(통과), 1(위반), 2(검사를 돌리지 못함)다.
-- 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 같은 버전을 적는다. 다르면 2로 멈춘다.
+- 저장소의 `.agent-packs.yaml`에는 `packs/<팩>/pack.json`의 `version`과 major가 같은 버전을 적는다. 같은 major의 다른 버전이면 도는 버전과 적은 버전을 stderr에 한 줄 적고 검사한다. major가 다르거나(0.x는 minor가 다르거나) 적은 값이 `x.y.z`가 아니면 2로 멈춘다.
 - `packs/` 아래 파일은 빌드 결과물이다. 여기서 고치지 않는다. `pack.json`의 sha256과 다르면 2로 멈춘다.
 - 팩의 의존성을 설치하지 못해도 2로 멈춘다. 검사 프로그램은 도는 동안 패키지를 내려받지 않는다.
 

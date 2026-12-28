@@ -1,0 +1,20 @@
+{
+  "check": "listener-set",
+  "rules": [
+    "enforcement/listener-set"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_listener_set.ts",
+      "content": "import { Effect } from \"effect\";\nconst listeners = new Set<() => void>();\nexport const subscribe = (listener: () => void) => Effect.sync(() => void listeners.add(listener));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_cleanups.ts",
+      "content": "import { Effect } from \"effect\";\nexport const open = Effect.sync(() => {\n  const cleanups: Array<() => void> = [];\n  cleanups.push(() => undefined);\n  return cleanups;\n});\n",
+      "expect": "pass"
+    }
+  ]
+}

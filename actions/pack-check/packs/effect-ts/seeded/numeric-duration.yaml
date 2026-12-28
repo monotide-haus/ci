@@ -1,0 +1,32 @@
+{
+  "check": "numeric-duration",
+  "rules": [
+    "SCHED-10"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_constant.ts",
+      "content": "export const POLL_INTERVAL_MS = 5 * 1_000;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_default.ts",
+      "content": "export const expiry = ({ ttlSeconds = 60 }: { readonly ttlSeconds?: number }) => ttlSeconds;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_call.ts",
+      "content": "import { Effect } from \"effect\";\nexport const later = (work: Effect.Effect<void>) => work.pipe(Effect.timeout(1000));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_typed.ts",
+      "content": "import { Duration, Effect, Schema } from \"effect\";\nexport const POLL_INTERVAL = Duration.seconds(5);\nexport const later = Effect.sleep(POLL_INTERVAL);\n// a wire field keeps its number, and a point in time is no length\nexport const Receipt = Schema.Struct({ ttlSeconds: Schema.Int.annotate({ defaultSeconds: 60 }) });\nexport const epoch = { createdAtMs: 1_700_000_000_000 };\n",
+      "expect": "pass"
+    }
+  ]
+}

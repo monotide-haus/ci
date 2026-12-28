@@ -1,5 +1,76 @@
 # Changelog
 
+## v1.12.0 - 2026-12-28
+
+Every pack of `actions/pack-check` moves to a new major version: `cli-design` 3.2.0 to 4.0.2, `docs` 12.4.0 to 13.0.2,
+`effect-ts` 27.1.1 to 34.2.1, `rust` 8.2.0 to 9.0.2, `stack-standard` 8.6.0 to 9.1.2 and `writing` 2.5.0 to 3.0.2.
+Write the new versions in `.agent-packs.yaml` in the pull request that moves the action to this release, and fix there
+what the list below finds.
+
+### Added
+
+- `seeds.yml`: `public: true` runs the seeds of the public build that `actions/pack-check` carries at the workflow's own
+  commit, for a repository that cannot reach a private registry.
+- `actions/pack-check`: the `effect-ts` build takes `seed` and carries the seeds of its checks in `seeded/`; `check.sh`
+  takes `seed` as a third argument.
+
+### Changed
+
+- `actions/pack-check`: `.agent-packs.yaml` may declare another version of the same major as the pack the action carries.
+  The check runs and says in one line which version runs and which is declared. Another major (for `0.x`, another minor)
+  stops with exit 2. A pull request that moves the action and one that moves the declared versions within a major now
+  each pass on their own.
+
+### What can newly fail, and what to do
+
+All six packs:
+
+- A baseline no longer takes new exemptions. The check `baseline-ruling` fails on a row that is new, counts more or
+  expires later than on the base of the change, and the public build knows no grant that would allow one: fix the finding
+  instead of adopting it. Rows that are already there pass until they expire.
+- With a baseline that is not empty, GitHub Actions needs the base commit: `fetch-depth: 2` on `actions/checkout` for a
+  pull request or a push to the default branch, `0` otherwise. Without it the check stops with exit 2.
+
+`writing` 3, `rust` 9 and `cli-design` 4 change nothing else in what they judge.
+
+`stack-standard` 9, and the same lists in `effect-ts`:
+
+- `drizzle-orm` is no longer banned, and the `zod` of a published package with a `./zod` export no longer counts as a
+  second schema library. Remove the `stackPolicy.waivers` entries written for either.
+
+`docs` 13:
+
+- The check stops where it used to carry on: a subschema under `readOnly` that does not compile, or an unexpected error
+  while reading a schema copy.
+- A table sorted by a key that holds objects orders them by their JSON text: run `render` again where a generated page
+  differs.
+
+`effect-ts` 34:
+
+- `language-service-gate`, `package-rules-as-root` and `tsconfig-base` judge every tsconfig that a type check command
+  names with `-p`, `--project` or `-b` (in `package.json` scripts, `scripts/`, `tools/` and CI workflows), not only the
+  root one. Make each of them extend the root `tsconfig.json` or your copy of `tsconfig.base.json` and remove lowered
+  diagnostics; a project without Effect takes `tsconfig.compiler.json` and the gate's plugin block. These findings cannot
+  be put in a baseline. `tsc` may then report more.
+- Copy `tsconfig.base.json` and `vite-preset.js` again. `experimentalApiUsage` is now an error: an API of Effect marked
+  `@stability experimental` fails the type check. Only `ai/AgUi`, `ai/AgUiSchema` and `ai/AgUiServer` are allowed; a
+  repository with its own `allowedExperimentalApis` lists these three too.
+- New check `import-cycles`: a cycle of imports that remain at run time, `export … from` and `import()` included. Break
+  the cycle.
+- `layer-imports`, `layer-reach` and `import-cycles` follow the `#…` imports of `package.json`, and a `#…` import that
+  resolves to nothing or outside its package is a violation. Add it to `imports` or fix the path.
+- `effect-fn-port-methods` also judges the methods and arrow properties of classes that implement a port. Write them with
+  `Effect.fn("Class.method")`, or `Effect.fnUntraced` where a trace is of no use.
+- New check `scope-reads-nothing`: a folder or pattern in the config that matches no file fails, and so does a default
+  `scopes.entry` or `scopes.portImplementations` that matches nothing while `scopes.backend` has files. Correct the path,
+  delete the line, or write `[]`.
+- What cannot be read is no longer a pass: an `extends` by path that resolves to nothing, an unreadable root tsconfig, a
+  tool script that calls `tsc` and does not parse, a workflow that is not YAML, a test file without read permission.
+  Install the dependencies before the check.
+- Eight checks of hand-written code that Effect already covers (`sql-row-type`, `numeric-duration`, `hand-retry`,
+  `sleep-loop`, `listener-set`, `jose-call`, `node-fs-call`, `node-crypto-call`) only warn and print their counts until
+  the config names their key. Nothing to do; a key added later makes that check fail on its findings.
+
 ## v1.11.0 - 2026-12-28
 
 ### Added
@@ -12,10 +83,7 @@
   `effect-ts`; `runs-on`, `cache`, `working-directory`, `scope`, `registry`, `sparse-checkout`, `timeout-minutes`,
   `labels`, `report-only`). A seed plants a violation of one check in the repository; a check that stays silent fails the
   job, and on the default branch one issue names those checks and closes when they all fire again. The caller grants
-  `issues: write` and calls it on a schedule. With `public: true` it runs the public build that `actions/pack-check`
-  carries at the workflow's own commit, for a repository that cannot reach a private registry.
-- `actions/pack-check`: the `effect-ts` 27.1.1 build takes `seed` and carries the seeds of its checks in `seeded/`;
-  `check.sh` takes `seed` as a third argument. `check` is unchanged, and so is the declared version.
+  `issues: write` and calls it on a schedule.
 
 ### Changed
 

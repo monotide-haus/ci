@@ -31,6 +31,12 @@
     },
     {
       "scope": "backend",
+      "file": "__seeded_layer_hash_nowhere.ts",
+      "content": "import { find } from \"#gone/find.ts\";\nexport const run = find;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
       "file": "__seeded_layer_import_equals.ts",
       "content": "import fs = require(\"node:fs\");\nexport const read = fs.readFileSync;\n",
       "expect": "fail"
