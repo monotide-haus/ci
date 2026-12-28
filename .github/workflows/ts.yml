@@ -31,10 +31,12 @@ on:
         type: boolean
         default: false
       fetch-depth:
-        description: Commits the checkout fetches. 0 fetches the full history.
+        description: >-
+          Commits the checkout fetches. Checks that compare with the base branch read the parent of the merge commit, so they
+          need 2. 0 fetches the full history.
         required: false
         type: number
-        default: 1
+        default: 2
       fetch-filter:
         description: >-
           Optional partial-clone filter passed to actions/checkout (e.g. `blob:none` to keep git diff/log history with
