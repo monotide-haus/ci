@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.13.1 - 2026-12-28
+
+### Fixed
+
+- `seeds.yml` checks out two commits. A pack with a baseline that is not empty compares it with the parent commit, and
+  with one commit its checks stopped with exit 2, so their seeds were reported as missed.
+
 ## v1.13.0 - 2026-12-28
 
 `actions/pack-check` carries `cli-design` 4.1.0, `docs` 14.1.0, `effect-ts` 34.4.0, `rust` 9.1.0, `stack-standard` 9.2.0
