@@ -245,6 +245,33 @@ jobs:
         test "$(git rev-list --count HEAD)" -gt 1
       failure-artifact: fixtures/ts-inputs/failure/**
 
+  # The fixture's pack has two checks and one of them reads a folder its seed is not in. `report-only`: the job passes and
+  # no issue is opened here, and the next job holds the output to that one check.
+  seeds:
+    name: seeds fixture, one check silent
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/seeds.yml
+    with:
+      runs-on: '["ubuntu-24.04"]'
+      cache: github
+      working-directory: fixtures/seeds
+      packs: demo
+      report-only: true
+
+  seeds-reported:
+    name: seeds reports the silent check
+    needs: seeds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          SILENT: ${{ needs.seeds.outputs.silent }}
+        run: |
+          echo "silent: $SILENT"
+          [ "$SILENT" = demo/no-todo ]
+
   flutter:
     name: flutter fixture
     uses: ./.github/workflows/flutter.yml

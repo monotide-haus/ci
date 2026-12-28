@@ -8,6 +8,11 @@
   own structure, from two `structure-counts/1` files the caller counts. `mode: size` answers whether to count and which two
   commits; `report` keeps one comment and writes the job summary. It needs `pull-requests: write` to comment and never
   fails the job.
+- `seeds.yml`: a reusable workflow that runs `pack-<name> seed` for the packs a repository uses (input `packs`, default
+  `effect-ts`; `runs-on`, `cache`, `working-directory`, `scope`, `registry`, `sparse-checkout`, `timeout-minutes`,
+  `labels`, `report-only`). A seed plants a violation of one check in the repository; a check that stays silent fails the
+  job, and on the default branch one issue names those checks and closes when they all fire again. The caller grants
+  `issues: write` and calls it on a schedule.
 
 ### Changed
 

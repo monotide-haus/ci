@@ -1,0 +1,22 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "ci-fixture-seeds",
+      "devDependencies": {
+        "pack-demo": "workspace:*",
+      },
+    },
+    "pack-demo": {
+      "name": "pack-demo",
+      "version": "1.0.0",
+      "bin": {
+        "pack-demo": "cli.js",
+      },
+    },
+  },
+  "packages": {
+    "pack-demo": ["pack-demo@workspace:pack-demo"],
+  }
+}
