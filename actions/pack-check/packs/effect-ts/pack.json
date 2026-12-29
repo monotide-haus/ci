@@ -46,7 +46,7 @@
     "vite-preset.js": "7a42620fc2dd77162719f5ae031ae0b8107b2d3e9da0d312f8d95027d247d004",
     "vite-preset.d.ts": "0f6251b9914e3ee9602302c0e0c552dd3cd01b7faf938e51deb0443fc0f94d21",
     "oxlint-restricted-imports.gen.json": "e880f2eb0b154c8a78bfa09c6237c02318bede12a7c5174ae4bf32e402751b6d",
-    "package.json": "4c691ce5cd43c03ef96966631243839fb87285b66521b47beb9044144cf5525a",
-    "bun.lock": "fd11729d7812950ffbae4369b5436b2fa9c8094fc2f116f7797edb7c8b0b4dd4"
+    "package.json": "23c0c6c4130d1076441212943ffd0e4ba0e8c569cb0de3af009b9529a68f3f8d",
+    "bun.lock": "551e6cbd95ab10f707d98f8a56ef4c6f2bce5e393475fce9bf87fcfc7b801460"
   }
 }
