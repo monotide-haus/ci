@@ -307,6 +307,17 @@ jobs:
           after-sha: ${{ steps.size.outputs.after-sha }}
 ```
 
+## Renovate preset
+
+`renovate/default.json`은 스택 표준 저장소가 `extends: ["github>monotide-haus/ci//renovate/default"]`로 불러 쓰는 공용 Renovate 설정이다.
+
+- **자동 머지와 리베이스**: `"platformAutomerge": true`와 `"rebaseWhen": "conflicted"`를 켠다. `>=1.0`의 minor·patch·pin·digest와 `0.x`의 patch·pin·digest만 CI 통과 뒤 자동 머지하며, `major`와 `0.x` minor는 사람이 검토한다(`@monotide/canon` 0.63.0 이상 예외).
+- **표준 툴체인 customManager**: 기본 매니저가 놓치는 자리를 regex `customManagers`로 함께 갱신한다.
+  - Bun: Dockerfile(`Dockerfile`, `*.Dockerfile`, `Dockerfile.<이름>`)의 `ARG BUN_VERSION`, 비표준 `*-mise.toml`·`mise-*.toml`의 `bun`, `*.pkrvars.hcl`의 `bun_version`
+  - Rust: Dockerfile의 `ARG RUST_VERSION`·`ARG RUST_TOOLCHAIN`, `Cargo.toml`의 3자리 `rust-version`
+  - `@monotide/canon`: 워크플로와 스크립트의 `@monotide/canon@x.y.z`, `canon_version`/`CANON_VERSION`
+- **표준표 묶음과 한도 예외**: 막힌 일반 PR이 표준 갱신을 지연시키지 않도록 `bun toolchain`, `rust toolchain`, `effect`(`@effect/tsgo` 제외), `typescript toolchain`, `stack-standard dependencies`(`>=1.0`), `stack-standard dependencies (0.x)` 묶음에 `prConcurrentLimit: 0`, `prHourlyLimit: 0`을 둔다. `0.x` 패키지를 별도 묶음으로 분리해 `0.x` minor 업데이트가 `>=1.0` 패키지의 자동 머지를 막지 않게 한다.
+
 ## 러너 종류별 캐시
 
 | 러너 | `cache` | Rust | TypeScript | Flutter | Swift |

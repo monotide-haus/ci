@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Renovate preset (`renovate/default.json`): five regex `customManagers` track Bun (`ARG BUN_VERSION` in `Dockerfile` /
+  `*.Dockerfile` / `Dockerfile.<variant>`, `bun = "..."` in non-standard `*-mise.toml` / `mise-*.toml`, and
+  `bun_version = "..."` in `*.pkrvars.hcl`) and Rust (`ARG RUST_VERSION` / `ARG RUST_TOOLCHAIN` in Dockerfiles and
+  three-part `rust-version = "x.y.z"` in `Cargo.toml`) so toolchain pins move together with manifests.
+
+### Changed
+
+- Renovate preset (`renovate/default.json`):
+  - Enables `"platformAutomerge": true` and `"rebaseWhen": "conflicted"` so passing eligible pull requests use GitHub
+    auto-merge immediately and conflicted branches rebase automatically, while `major` and `0.x` minor updates still wait
+    for a person.
+  - Replaces the single `shared versions` group with dedicated groups exempt from repository PR rate limits
+    (`prConcurrentLimit: 0`, `prHourlyLimit: 0`): `bun toolchain`, `rust toolchain`, `effect` (excluding
+    `@effect/tsgo`), `typescript toolchain` (without `@types/bun`), `stack-standard dependencies` (`>=1.0`) and
+    `stack-standard dependencies (0.x)` (`0.x`, kept separate so a 0.x minor does not hold back `>=1.0` automerge).
+- `fixtures/rust/Cargo.toml`: aligns `rust-version` to `1.101.0` to match `fixtures/rust/rust-toolchain.toml`.
+
 ## v1.14.0 - 2026-12-28
 
 ### Added
