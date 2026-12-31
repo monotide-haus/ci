@@ -19056,7 +19056,7 @@ async function load(root) {
   }
   throw new Unavailable("TYPES_UNAVAILABLE", `unguarded-union-split reads types with the repository's TypeScript, 7 or later, and ${typescript === undefined ? `none resolves from ${root}: install its dependencies` : `typescript ${typescript.version} is installed`}`);
 }
-var TRIVIA = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|(?:export|default|async)\b)*$/;
+var TRIVIA = /^(?:\s+|\/\/[^\n]*\n|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|(?:export|default|async)\b)*$/;
 function nodeAt(text, node, start, end, innermost = false) {
   const here = node.end === end && node.pos <= start && TRIVIA.test(text.slice(node.pos, start));
   if (here && !innermost)
