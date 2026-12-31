@@ -21,7 +21,8 @@
     "**/__fixtures__/**"
   ],
   "rangeStrategy": "update-lockfile",
-  "platformAutomerge": false,
+  "platformAutomerge": true,
+  "rebaseWhen": "conflicted",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -44,6 +45,74 @@
       ],
       "depNameTemplate": "@monotide/canon",
       "datasourceTemplate": "npm"
+    },
+    {
+      "description": "Bun version in Dockerfile ARG BUN_VERSION",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile[^/]*$/",
+        "/\\.Dockerfile$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*ARG[ \\t]+BUN_VERSION=[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "bun",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "oven-sh/bun",
+      "extractVersionTemplate": "^bun-v(?<version>\\S+)$"
+    },
+    {
+      "description": "Bun version in mise TOML files",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)[^/]*mise[^/]*\\.toml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*bun[ \\t]*=[ \\t]*[\"'](?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']"
+      ],
+      "depNameTemplate": "bun",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "oven-sh/bun",
+      "extractVersionTemplate": "^bun-v(?<version>\\S+)$"
+    },
+    {
+      "description": "Bun version in Packer variable files",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/\\.pkrvars\\.hcl$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*bun_version[ \\t]*=[ \\t]*[\"'](?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']"
+      ],
+      "depNameTemplate": "bun",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "oven-sh/bun",
+      "extractVersionTemplate": "^bun-v(?<version>\\S+)$"
+    },
+    {
+      "description": "Rust version in Dockerfile ARG RUST_VERSION or ARG RUST_TOOLCHAIN",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile[^/]*$/",
+        "/\\.Dockerfile$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*ARG[ \\t]+(?:RUST_VERSION|RUST_TOOLCHAIN)=[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version"
+    },
+    {
+      "description": "Rust version in Cargo.toml rust-version",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Cargo\\.toml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*rust-version[ \\t]*=[ \\t]*[\"'](?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']"
+      ],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version"
     }
   ],
   "packageRules": [
@@ -114,21 +183,86 @@
       "minimumReleaseAge": "1 day"
     },
     {
-      "description": "Rust toolchain: the packages",
+      "description": "Bun toolchain: runtime, container image, mise/Packer/Dockerfile pins and @types/bun in one pull request without waiting on repository PR limits",
+      "matchPackageNames": [
+        "bun",
+        "oven-sh/bun",
+        "oven/bun",
+        "docker.io/oven/bun",
+        "@types/bun"
+      ],
+      "groupName": "bun toolchain",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
+    },
+    {
+      "description": "Bun toolchain minor, patch, pin and digest updates merge automatically once CI passes",
+      "matchPackageNames": [
+        "bun",
+        "oven-sh/bun",
+        "oven/bun",
+        "docker.io/oven/bun",
+        "@types/bun"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Rust toolchain: compiler, container image, Cargo.toml rust-version and Dockerfile ARG pins in one pull request without waiting on repository PR limits",
       "matchPackageNames": [
         "rust",
+        "docker.io/library/rust",
         "rust-lang/rust",
         "rustc",
         "cargo"
       ],
-      "groupName": "rust toolchain"
+      "groupName": "rust toolchain",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
     },
     {
       "description": "Rust toolchain: the pin file",
       "matchFileNames": [
-        "rust-toolchain.toml"
+        "rust-toolchain.toml",
+        "**/rust-toolchain.toml"
       ],
-      "groupName": "rust toolchain"
+      "groupName": "rust toolchain",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
+    },
+    {
+      "description": "Effect packages in one pull request without waiting on repository PR limits (@effect/tsgo moves with the TypeScript toolchain)",
+      "matchPackageNames": [
+        "effect",
+        "@effect/**",
+        "!@effect/tsgo"
+      ],
+      "groupName": "effect",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
+    },
+    {
+      "description": "TypeScript toolchain: TypeScript, @effect/tsgo, vite-plus, vite, oxlint and oxfmt in one pull request without waiting on repository PR limits",
+      "matchPackageNames": [
+        "typescript",
+        "@typescript/**",
+        "@effect/tsgo",
+        "vite-plus",
+        "@voidzero-dev/vite-plus-core",
+        "vite",
+        "oxlint",
+        "oxlint-tsgolint",
+        "oxfmt",
+        "tsrs"
+      ],
+      "groupName": "typescript toolchain",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
     },
     {
       "description": "Flutter and Dart",
@@ -141,22 +275,19 @@
       "groupName": "flutter and dart"
     },
     {
-      "description": "the packages the stack standard keeps at one version everywhere move together, in two pull requests per repository: minor and patch updates, which merge by themselves unless a 0.x minor is among them, and majors, which wait for a person",
+      "description": "Stack-standard shared npm packages in one pull request without waiting on repository PR limits",
       "matchPackageNames": [
-        "bun",
-        "effect",
-        "@effect/**",
-        "@voidzero-dev/vite-plus-core",
-        "typescript",
-        "@typescript/**",
-        "vite-plus",
+        "@rhodeve/rhei-ui",
         "react",
         "react-dom",
         "@react-three/fiber",
-        "@types/bun",
         "tailwindcss",
+        "@tailwindcss/vite",
+        "@tailwindcss/postcss",
+        "@tailwindcss/cli",
         "zod",
         "vitest",
+        "@vitest/**",
         "playwright",
         "@playwright/test",
         "@tanstack/react-query",
@@ -167,22 +298,14 @@
         "drizzle-orm",
         "hono",
         "pg",
-        "oxlint",
-        "oxlint-tsgolint",
-        "tsrs",
-        "oxfmt",
-        "@rhodeve/rhei-ui",
-        "@monotide/atip",
-        "vite",
-        "@vitest/**",
-        "@tailwindcss/vite",
-        "@tailwindcss/postcss",
-        "@tailwindcss/cli"
+        "@monotide/atip"
       ],
-      "groupName": "shared versions"
+      "groupName": "stack-standard dependencies",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
     },
     {
-      "description": "the crates of the same set; npm has other packages under some of these names",
+      "description": "Stack-standard shared Cargo crates in one pull request without waiting on repository PR limits; npm has other packages under some of these names",
       "matchManagers": [
         "cargo"
       ],
@@ -208,7 +331,9 @@
         "uuid",
         "windows-sys"
       ],
-      "groupName": "shared versions"
+      "groupName": "stack-standard dependencies",
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0
     },
     {
       "description": "canon: every place of a repository in one pull request",
