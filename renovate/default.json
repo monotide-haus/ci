@@ -6,6 +6,9 @@
     "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Asia/Seoul",
+  "schedule": [
+    "* 1-6 * * *"
+  ],
   "labels": [
     "dependencies"
   ],
@@ -23,10 +26,26 @@
   "rangeStrategy": "update-lockfile",
   "platformAutomerge": true,
   "rebaseWhen": "conflicted",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": [
+      "dependencies",
+      "security"
+    ],
+    "schedule": [
+      "at any time"
+    ],
+    "minimumReleaseAge": null,
+    "groupName": null,
+    "prCreation": "immediate",
+    "prConcurrentLimit": 0,
+    "prHourlyLimit": 0
+  },
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
-      "before 9am on monday"
+      "* 1-6 * * 1"
     ],
     "automerge": true
   },
@@ -119,22 +138,46 @@
   ],
   "packageRules": [
     {
-      "description": "minor, patch, pin and digest updates of stable (>=1.0) versions merge by themselves once CI passes; 0.x minors can break (SemVer item 4) and wait for a person, as do majors",
+      "description": "Batch all non-major updates into one daily pull request during the off-hours window so dependency bumps do not queue ahead of release PRs",
       "matchUpdateTypes": [
         "minor",
         "patch",
         "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "groupName": "all non-major dependencies",
+      "groupSlug": "all-minor-patch"
+    },
+    {
+      "description": "Keep 0.x minor updates in a separate daily pull request so SemVer 0.x breaking changes wait for a person without blocking automerge of safe non-major updates",
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "groupName": "0.x minor dependencies",
+      "groupSlug": "all-0x-minor",
+      "automerge": false
+    },
+    {
+      "description": "minor, patch, pin, pinDigest and digest updates of stable (>=1.0) versions merge by themselves once CI passes; 0.x minors can break (SemVer item 4) and wait for a person, as do majors",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
         "digest"
       ],
       "automerge": true,
       "matchCurrentVersion": "!/^0/"
     },
     {
-      "description": "0.x patch, pin and digest updates also merge by themselves; a 0.x minor waits for a person",
+      "description": "0.x patch, pin, pinDigest and digest updates also merge by themselves; a 0.x minor waits for a person",
       "matchCurrentVersion": "/^0/",
       "matchUpdateTypes": [
         "patch",
         "pin",
+        "pinDigest",
         "digest"
       ],
       "automerge": true
@@ -145,6 +188,30 @@
         "major"
       ],
       "automerge": false
+    },
+    {
+      "description": "canon: every place of a repository stays in the same daily non-major pull request so mixed <0.63 and >=0.63 references never split; any <0.63 reference keeps automerge false from the 0.x minor rule until someone runs `canon migrate`",
+      "matchPackageNames": [
+        "@monotide/canon"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "all non-major dependencies",
+      "groupSlug": "all-minor-patch"
+    },
+    {
+      "description": "from 0.63 a newer canon reads the records of an older one, so its minor and patch updates merge by themselves once CI passes",
+      "matchPackageNames": [
+        "@monotide/canon"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "matchCurrentVersion": ">=0.63.0",
+      "automerge": true
     },
     {
       "description": "@effect/tsgo patches only the TypeScript and Oxlint builds its release supports. Lock file maintenance installs the newest version a range allows, so these are pinned: they move in a pull request that changes package.json",
@@ -159,13 +226,6 @@
         "tsrs"
       ],
       "rangeStrategy": "pin"
-    },
-    {
-      "description": "every GitHub Action in one group",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "groupName": "github actions"
     },
     {
       "description": "calls of the monotide-haus/ci workflows and actions follow its release tags: the call pins the tag's commit SHA with a `# vX.Y.Z` comment; untagged main commits never propagate",
@@ -185,54 +245,7 @@
       "minimumReleaseAge": "1 day"
     },
     {
-      "description": "Bun toolchain: runtime, container image, mise/Packer/Dockerfile pins and @types/bun in one pull request without waiting on repository PR limits",
-      "matchPackageNames": [
-        "bun",
-        "oven-sh/bun",
-        "oven/bun",
-        "docker.io/oven/bun",
-        "@types/bun"
-      ],
-      "groupName": "bun toolchain",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "Rust toolchain: compiler, container image, Cargo.toml rust-version and Dockerfile ARG pins in one pull request without waiting on repository PR limits",
-      "matchPackageNames": [
-        "rust",
-        "docker.io/library/rust",
-        "rust-lang/rust",
-        "rustc",
-        "cargo"
-      ],
-      "groupName": "rust toolchain",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "Rust toolchain: the pin file",
-      "matchFileNames": [
-        "rust-toolchain.toml",
-        "**/rust-toolchain.toml"
-      ],
-      "groupName": "rust toolchain",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "Effect packages in one pull request without waiting on repository PR limits (@effect/tsgo moves with the TypeScript toolchain)",
-      "matchPackageNames": [
-        "effect",
-        "@effect/**",
-        "!@effect/tsgo"
-      ],
-      "groupName": "effect",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "TypeScript toolchain: TypeScript, @effect/tsgo, vite-plus, vite, oxlint and oxfmt in one pull request without waiting on repository PR limits",
+      "description": "TypeScript toolchain stays together across all update types so 0.x @effect/tsgo and >=1.0 TypeScript/Oxlint never split across separate pull requests",
       "matchPackageNames": [
         "typescript",
         "@typescript/**",
@@ -246,167 +259,76 @@
         "tsrs"
       ],
       "groupName": "typescript toolchain",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
+      "groupSlug": "typescript-toolchain"
     },
     {
-      "description": "Flutter and Dart",
+      "description": "Bun toolchain major upgrades move together in one pull request (non-major updates ride in the daily non-major batch)",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "bun",
+        "oven-sh/bun",
+        "oven/bun",
+        "docker.io/oven/bun",
+        "@types/bun"
+      ],
+      "groupName": "bun toolchain",
+      "groupSlug": "bun-toolchain"
+    },
+    {
+      "description": "Rust toolchain major upgrades move together in one pull request (non-major updates ride in the daily non-major batch)",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "rust",
+        "docker.io/library/rust",
+        "rust-lang/rust",
+        "rustc",
+        "cargo"
+      ],
+      "groupName": "rust toolchain",
+      "groupSlug": "rust-toolchain"
+    },
+    {
+      "description": "Rust toolchain major upgrades: the pin file",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchFileNames": [
+        "rust-toolchain.toml",
+        "**/rust-toolchain.toml"
+      ],
+      "groupName": "rust toolchain",
+      "groupSlug": "rust-toolchain"
+    },
+    {
+      "description": "Effect major upgrades move together in one pull request (@effect/tsgo moves with the TypeScript toolchain; non-major updates ride in the daily non-major batch)",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "effect",
+        "@effect/**",
+        "!@effect/tsgo"
+      ],
+      "groupName": "effect",
+      "groupSlug": "effect"
+    },
+    {
+      "description": "Flutter and Dart major upgrades move together in one pull request (non-major updates ride in the daily non-major batch)",
+      "matchUpdateTypes": [
+        "major"
+      ],
       "matchPackageNames": [
         "flutter",
         "dart",
         "flutter/flutter",
         "dart-lang/sdk"
       ],
-      "groupName": "flutter and dart"
-    },
-    {
-      "description": "Stack-standard shared npm packages (>=1.0) in one pull request without waiting on repository PR limits",
-      "matchCurrentVersion": "!/^0/",
-      "matchPackageNames": [
-        "@rhodeve/rhei-ui",
-        "react",
-        "react-dom",
-        "@react-three/fiber",
-        "tailwindcss",
-        "@tailwindcss/vite",
-        "@tailwindcss/postcss",
-        "@tailwindcss/cli",
-        "zod",
-        "vitest",
-        "@vitest/**",
-        "playwright",
-        "@playwright/test",
-        "@tanstack/react-query",
-        "@tanstack/react-router",
-        "zustand",
-        "@lynx-js/react",
-        "@lynx-js/rspeedy",
-        "drizzle-orm",
-        "hono",
-        "pg",
-        "@monotide/atip"
-      ],
-      "groupName": "stack-standard dependencies",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "Stack-standard shared npm packages (0.x) in a separate pull request so 0.x minor updates do not block automerge of >=1.0 packages",
-      "matchCurrentVersion": "/^0\\./",
-      "matchPackageNames": [
-        "@rhodeve/rhei-ui",
-        "react",
-        "react-dom",
-        "@react-three/fiber",
-        "tailwindcss",
-        "@tailwindcss/vite",
-        "@tailwindcss/postcss",
-        "@tailwindcss/cli",
-        "zod",
-        "vitest",
-        "@vitest/**",
-        "playwright",
-        "@playwright/test",
-        "@tanstack/react-query",
-        "@tanstack/react-router",
-        "zustand",
-        "@lynx-js/react",
-        "@lynx-js/rspeedy",
-        "drizzle-orm",
-        "hono",
-        "pg",
-        "@monotide/atip"
-      ],
-      "groupName": "stack-standard dependencies (0.x)",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "Stack-standard shared Cargo crates (>=1.0) in one pull request without waiting on repository PR limits; npm has other packages under some of these names",
-      "matchManagers": [
-        "cargo"
-      ],
-      "matchCurrentVersion": "!/^0/",
-      "matchPackageNames": [
-        "atip",
-        "base64",
-        "clap",
-        "dirs",
-        "futures",
-        "jsonschema",
-        "libc",
-        "regex",
-        "schemars",
-        "serde",
-        "serde_json",
-        "sha2",
-        "tempfile",
-        "thiserror",
-        "tokio",
-        "toml",
-        "ureq",
-        "url",
-        "uuid",
-        "windows-sys"
-      ],
-      "groupName": "stack-standard dependencies",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "Stack-standard shared Cargo crates (0.x) in a separate pull request so 0.x minor updates do not block automerge of >=1.0 crates",
-      "matchManagers": [
-        "cargo"
-      ],
-      "matchCurrentVersion": "/^0\\./",
-      "matchPackageNames": [
-        "atip",
-        "base64",
-        "clap",
-        "dirs",
-        "futures",
-        "jsonschema",
-        "libc",
-        "regex",
-        "schemars",
-        "serde",
-        "serde_json",
-        "sha2",
-        "tempfile",
-        "thiserror",
-        "tokio",
-        "toml",
-        "ureq",
-        "url",
-        "uuid",
-        "windows-sys"
-      ],
-      "groupName": "stack-standard dependencies (0.x)",
-      "prConcurrentLimit": 0,
-      "prHourlyLimit": 0
-    },
-    {
-      "description": "canon: every place of a repository in one pull request",
-      "matchPackageNames": [
-        "@monotide/canon"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "groupName": "canon"
-    },
-    {
-      "description": "from 0.63 a newer canon reads the records of an older one, so its pull request merges by itself once CI passes, a 0.x minor too. Below that somebody runs `canon migrate` first, and it waits. A release that needs a person is published under another tag than `latest`",
-      "matchPackageNames": [
-        "@monotide/canon"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "matchCurrentVersion": ">=0.63.0",
-      "automerge": true
+      "groupName": "flutter and dart",
+      "groupSlug": "flutter-and-dart"
     }
   ]
 }
