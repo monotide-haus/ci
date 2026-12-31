@@ -6675,8 +6675,7 @@ async function runNegativeControls(packName, definition, config, context, resolv
     decisions: undefined,
     skillDir: context.skillDir,
     ...context.today !== undefined ? { today: context.today } : {},
-    ...context.hostRoot !== undefined ? { hostRoot: context.hostRoot } : {},
-    ...context.env !== undefined ? { env: context.env } : {}
+    ...context.hostRoot !== undefined ? { hostRoot: context.hostRoot } : {}
   };
   for (const probe of probes) {
     if (off.has(probe.check)) {
@@ -7704,8 +7703,7 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
     decisions,
     skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
     today,
-    hostRoot: options.root,
-    env
+    hostRoot: options.root
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
@@ -13416,9 +13414,9 @@ var violation = (check, file, node, message) => ({
   message
 });
 var judged = new WeakMap;
-function runRule(rule, sources, config, root, today, hostRoot, env) {
+function runRule(rule, sources, config, root, today, hostRoot) {
   if (!("perFile" in rule) || rule.perFile === undefined || !treeHeld())
-    return rule.run(sources, config, root, today, hostRoot, env);
+    return rule.run(sources, config, root, today, hostRoot);
   const settings = JSON.stringify([config, rule.perFile(config, root), today ?? null]);
   let known = judged.get(rule);
   if (known?.settings !== settings)
@@ -13427,7 +13425,7 @@ function runRule(rule, sources, config, root, today, hostRoot, env) {
   const fresh = sources.filter((file) => !byFile.has(file));
   if (fresh.length > 0) {
     const found = new Map(fresh.map((file) => [file.path, []]));
-    for (const one of rule.run(fresh, config, root, today, hostRoot, env)) {
+    for (const one of rule.run(fresh, config, root, today, hostRoot)) {
       const list = found.get(one.path);
       if (list === undefined)
         throw new Unavailable("INTERNAL", `${rule.info.id} is declared per-file and reports ${one.path}, which it was not asked about`);
@@ -21466,13 +21464,8 @@ var AGENT_ENV_VARS = [
   "AI_AGENT",
   "GEMINI_CLI"
 ];
-function cleanLintEnv(sourceEnv) {
-  if (sourceEnv === undefined)
-    return;
-  const env = { ...sourceEnv };
-  for (const key of AGENT_ENV_VARS)
-    delete env[key];
-  return env;
+function lintCommandArgv(argv) {
+  return ["env", ...AGENT_ENV_VARS.flatMap((key) => ["-u", key]), ...argv];
 }
 function lastObservedFileCount(output) {
   let count;
@@ -21487,7 +21480,7 @@ var lintScope = {
     rules: ["ENF-17"],
     summary: "vp lint\xB7oxlint\uAC00 \uC800\uC7A5\uC18C\uC758 \uCF54\uB4DC \uD30C\uC77C\uBCF4\uB2E4 \uC801\uAC8C \uBCF4\uAC70\uB098, \uACBD\uB85C\uB97C \uC881\uD788\uAC70\uB098, \uAE30\uACC4 \uAC80\uC99D\xB7\uC2B9\uC778 \uBC88\uD638 \uC5C6\uC774 \uD3F4\uB354\uB97C \uC81C\uC678\uD558\uAC70\uB098, React \uC800\uC7A5\uC18C\uC5D0\uC11C react \uD50C\uB7EC\uADF8\uC778\uC744 \uBE60\uB728\uB9BC"
   },
-  run: (_sources, config, root, _today, hostRoot, env) => {
+  run: (_sources, config, root, _today, hostRoot) => {
     const allManifests = manifests(root);
     const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join33(root, one)));
     const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join33(root, one)));
@@ -21532,10 +21525,8 @@ var lintScope = {
       checkStaticOxlintJson(root, cfgPath, allManifests, config, vitePath !== undefined, expectedLinted, matcherOf, violations, runtime === undefined);
     }
     if (runtime !== undefined && expectedLinted.length > 0) {
-      const lintEnv = cleanLintEnv(env);
-      const proc = Bun.spawnSync([...runtime.argv], {
+      const proc = Bun.spawnSync(lintCommandArgv(runtime.argv), {
         cwd: runtime.cwd,
-        ...lintEnv !== undefined ? { env: lintEnv } : {},
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120000
@@ -22044,7 +22035,7 @@ async function runChecks(ids, files, root, config, context) {
     if (isStackPolicyCheck(id))
       continue;
     const rule = ruleOf(id);
-    violations.push(...await runRule(rule, filesOf(rule, files), config, root, today, hostRoot, context.env));
+    violations.push(...await runRule(rule, filesOf(rule, files), config, root, today, hostRoot));
   }
   const stackIds = ids.filter(isStackPolicyCheck);
   if (stackIds.length === 0)
