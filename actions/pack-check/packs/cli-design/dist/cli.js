@@ -6552,7 +6552,8 @@ async function runNegativeControls(packName, definition, config, context, resolv
   const probeContext = {
     decisions: undefined,
     skillDir: context.skillDir,
-    ...context.today !== undefined ? { today: context.today } : {}
+    ...context.today !== undefined ? { today: context.today } : {},
+    ...context.hostRoot !== undefined ? { hostRoot: context.hostRoot } : {}
   };
   for (const probe of probes) {
     if (off.has(probe.check)) {
@@ -7209,8 +7210,14 @@ function naming(run, check, rules, path, output) {
 function judge(run, check, seed, rules, path, { exitCode, output }) {
   const named = naming(run, check, rules, path, output);
   const warned = seed.expect === "warn" && exitCode === 1 && named.length > 0 && named.every((line) => line.startsWith("warning: "));
-  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught: warned || seedCaught(seed.expect, exitCode, named.length > 0), exitCode };
-  return outcome.caught ? outcome : { ...outcome, blockers: blockersOn(run.pack, path, output) };
+  const own = `pack-${run.pack}: `;
+  const stopped = output.split(`
+`).find((line) => line.startsWith(own) && /^[A-Z][A-Z_]+: /.test(line.slice(own.length)));
+  const caught = warned || seedCaught(seed.expect, exitCode, named.length > 0) && !(seed.expect === "pass" && stopped !== undefined);
+  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught, exitCode };
+  if (caught)
+    return outcome;
+  return { ...outcome, blockers: blockersOn(run.pack, path, output), ...stopped === undefined ? {} : { stopped } };
 }
 function blockersOn(pack, path, output) {
   return output.split(`
@@ -7484,7 +7491,8 @@ function emitCheckOutput(pack, options, config, params) {
       ...probes !== undefined ? { probes } : {},
       analysed,
       ...params.marked !== undefined ? { marked: params.marked } : {},
-      ...params.read !== undefined ? { read: params.read } : {}
+      ...params.read !== undefined ? { read: params.read } : {},
+      ...params.skipped !== undefined ? { skipped: params.skipped } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -7572,7 +7580,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
   const runContext = {
     decisions,
     skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
-    today
+    today,
+    hostRoot: options.root
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
@@ -7661,7 +7670,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
     probes,
     analysed: result.analysed,
     marked: result.marked,
-    read: result.read
+    read: result.read,
+    skipped: result.skipped
   });
 }
 async function checkHere(definition, root, runtime) {
@@ -7764,6 +7774,8 @@ async function seed(pack, options, runtime) {
   } else {
     for (const o of outcomes)
       console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    for (const why of new Set(missed.flatMap((one) => one.stopped === undefined ? [] : [one.stopped])))
+      console.error(`the check could not run: ${why}`);
     for (const o of skipped)
       console.log(`skip ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (${o.reason})`);
     const off = skipped.filter((one) => one.need === undefined).length;
@@ -8370,7 +8382,7 @@ import { join as join10 } from "path";
 
 // packs/cli-design/checks/package.json
 var name = "pack-cli-design";
-var version2 = "4.1.0";
+var version2 = "5.0.2";
 
 // packs/cli-design/checks/src/capture.ts
 import { existsSync as existsSync7, readdirSync as readdirSync4, readFileSync as readFileSync8 } from "fs";
@@ -8550,8 +8562,6 @@ var CONFIG_SCHEMA = strictObject({
   tool: nonEmptyStrings2().min(1),
   env: record(string2(), string2()).default({}),
   unsetEnv: nonEmptyStrings2().default([]),
-  verbs: nonEmptyStrings2().default([]),
-  verbExempt: nonEmptyStrings2().default([]),
   vocabulary: strictObject({
     file: string2().regex(/\.jsonl$/, "must be a .jsonl file: one {id, valueName?, concept} object per line"),
     kind: _enum(["options", "values"]).default("options")
@@ -8569,9 +8579,6 @@ var CONFIG_SCHEMA = strictObject({
 // packs/cli-design/checks/src/rules.ts
 import { existsSync as existsSync8, readFileSync as readFileSync9 } from "fs";
 import { join as join9 } from "path";
-var STANDARD_VERBS = ["list", "get", "create", "update", "delete"];
-var RESERVED_OPERATIONS = ["schema", "skills.list", "skills.get"];
-var SYNONYMS = ["show", "rm", "remove"];
 var RESERVED = {
   id: { valueType: "string", repeatable: false },
   parent: { valueType: "string", repeatable: false },
@@ -8643,17 +8650,6 @@ function operandsOf(capture, doc) {
     return { name, value: text(cliOf(argument)["valueName"]) ?? snakeOf(name) };
   });
 }
-var takesId = (capture, operation) => argumentsOf(capture, operation.doc).some((argument) => argument["name"] === "id");
-var verbSet = {
-  info: { id: "verb-set", rules: ["CMD-2", "CMD-11"], summary: "\uD45C\uC900 \uB3D9\uC0AC\uC640 \uD5C8\uC6A9 \uBAA9\uB85D \uBC16\uC758 \uB3D9\uC0AC, id\uB97C \uBC1B\uB294 \uC5F0\uC0B0\uC758 show\xB7rm\xB7remove" },
-  run: (capture, config) => capture.operations.flatMap((operation) => {
-    if (SYNONYMS.includes(operation.verb) && takesId(capture, operation))
-      return [finding("verb-set", capture, operation, `verb '${operation.verb}' of an operation that takes id: use get to read one item and delete to delete one (ATIP-0027 1.1)`)];
-    if (RESERVED_OPERATIONS.includes(operation.id) || config.verbExempt.some((glob) => new Bun.Glob(glob).match(operation.id)))
-      return [];
-    return STANDARD_VERBS.includes(operation.verb) || config.verbs.includes(operation.verb) ? [] : [finding("verb-set", capture, operation, `verb '${operation.verb}' is not in the allowed verb set`)];
-  })
-};
 var caseOk = (config, value) => {
   if (config.valueNameCase === "none")
     return true;
@@ -8789,7 +8785,7 @@ var vocabularyClosed = {
     });
   }
 };
-var RULES = [verbSet, optionShape, shortFlags, vocabularyClosed];
+var RULES = [optionShape, shortFlags, vocabularyClosed];
 
 // packs/cli-design/checks/src/pack.ts
 var definitionFor = (environment) => ({

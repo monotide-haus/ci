@@ -16,6 +16,7 @@
 | ENF-14 | `renovate.json`은 `github>monotide-haus/ci//renovate/default`를 `extends`하고 그 레포에만 있는 묶음만 더한다 |
 | ENF-15 | 검사 job은 `monotide-haus/ci`의 `ts.yml`을 커밋 SHA로 부르고, 레포의 `check` 스크립트가 검사 입구다 |
 | ENF-16 | `prepare`의 `effect-tsgo patch`는 설치된 linter의 flag를 모두 넘기고, 뒤에 `\|\| true`를 붙이지 않는다. `vp lint`는 type-aware로 돌린다. |
+| ENF-17 | `vp lint`·`oxlint`는 저장소의 모든 JS/TS 코드 파일을 검사하며, 생성물이나 승인 번호가 있는 제외만 인정한다(`lint-scope`, `nonBaselinableChecks`). |
 | dependencies/banned-packages | 표준 스택 정책(`stack-policy.json`)이 금지한 비표준 의존성을 매니페스트에 두지 않는다. |
 | dependencies/single-schema-tool | Effect 저장소는 Effect Schema(`effect@^4`) 하나만 둔다. |
 | lint-format/no-second-tool | 린터·포맷터는 `vite-plus`(`vp lint`·`vp fmt`) 하나만 둔다. |
@@ -33,6 +34,9 @@
 | ERR-9 | 실패를 숨기지 않는다. |
 | ERR-10 | Promise·throw 경계는 typed로 감싼다. |
 | ERR-17 | 보고용 결과 값은 실패를 숨긴 것이 아니다. |
+| FE-2 | 값 하나에 소유자 하나를 두고, 앱이나 서브트리마다 공유 `AtomRegistry` 1개만 생성한다. |
+| FE-3 | Lynx 패키지에서는 `"react"`의 `useSyncExternalStore`와 `"@effect/atom-react"`를 쓰지 않는다. |
+| FE-6 | 취소된 실행의 결과 반영은 `Scope` 종료와 Fiber 인터럽트로 막고, `useEffect` 안에 수동 취소 플래그를 두지 않는다. |
 | OBS-1 | 이름 있는 연산은 `Effect.fn("Svc.method")`. |
 | OBS-7 | 비밀·원문 body·개인 정보를 로그나 span 속성에 넣지 않는다. |
 | OBS-8 | 의도적으로 버리는 실패는 원래 Cause를 로그로 남긴 뒤 버린다 |

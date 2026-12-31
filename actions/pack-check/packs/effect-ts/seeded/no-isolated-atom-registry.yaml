@@ -1,0 +1,27 @@
+{
+  "check": "no-isolated-atom-registry",
+  "rules": [
+    "FE-2"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_isolated_atom_registry.ts",
+      "content": "import { AtomRegistry } from \"effect/unstable/reactivity\";\nexport const registry = AtomRegistry.make();\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "entry",
+      "file": "app-layer-seeded.ts",
+      "content": "import { AtomRegistry } from \"effect/unstable/reactivity\";\nexport const rootRegistry = AtomRegistry.make();\n",
+      "expect": "pass",
+      "needs": "entry-path"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_shared_atom_registry.ts",
+      "content": "import { AtomRegistry } from \"effect/unstable/reactivity\";\nexport const sharedLayer = AtomRegistry.layer;\n",
+      "expect": "pass"
+    }
+  ]
+}

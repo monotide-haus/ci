@@ -1,4 +1,4 @@
-// ../../stack-standard/skills/stack-standard/reference/stack-policy.json
+// packs/stack-standard/skills/stack-standard/reference/stack-policy.json
 var stack_policy_default = {
   schemaVersion: 1,
   updatedAt: "2026-12-17",
@@ -495,10 +495,10 @@ var stack_policy_default = {
   },
 };
 
-// ../../../tools/kit/src/is-record.ts
+// tools/kit/src/is-record.ts
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
-// ../../../tools/kit/src/stack-waiver.ts
+// tools/kit/src/stack-waiver.ts
 var WAIVER_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 var WAIVER_ISSUE_REF =
   /^(?:https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/[1-9]\d*|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*|#[1-9]\d*)$/;
@@ -634,7 +634,7 @@ function partitionActiveWaivers(waivers, today) {
   return { globalPatterns, scopedPatterns: scopedMap };
 }
 
-// ../../../tools/kit/src/stack-oxlint.ts
+// tools/kit/src/stack-oxlint.ts
 function errorRules(rules) {
   const isError = (rule) => rule.severity === "error";
   if (!rules.every(isError))
@@ -703,7 +703,7 @@ function buildOxlintRestrictedOverrides(policy = DEFAULT_STACK_POLICY, options =
   return { rule, overrides };
 }
 
-// src/effect-tsgo-rules.ts
+// packs/effect-ts/checks/src/effect-tsgo-rules.ts
 import {
   existsSync as existsSync3,
   readFileSync as readFileSync3,
@@ -711,7 +711,7 @@ import {
 } from "node:fs";
 import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
 import { fileURLToPath } from "node:url";
-// tsconfig.base.json
+// packs/effect-ts/checks/tsconfig.base.json
 var tsconfig_base_default = {
   extends: "./tsconfig.compiler.json",
   compilerOptions: {
@@ -756,8 +756,9 @@ var tsconfig_base_default = {
           experimentalApiUsage: "error",
           schemaNumber: "error",
           preferTypedSchemaDecoder: "error",
-          schemaClassMissingBrand: "off",
+          schemaClassMissingBrand: "error",
         },
+        brandedSchemaClasses: ["Class", "Error", "Opaque"],
         allowedExperimentalApis: ["effect/ai/AgUi", "effect/ai/AgUiSchema", "effect/ai/AgUiServer"],
         overrides: [
           {
@@ -838,9 +839,18 @@ var tsconfig_base_default = {
             include: [
               "${configDir}/apps/*/src/main.ts",
               "${configDir}/apps/*/src/**/app-layer.ts",
-              "${configDir}/**/test/**/*.ts",
               "${configDir}/../../apps/*/src/main.ts",
               "${configDir}/../../apps/*/src/**/app-layer.ts",
+            ],
+            options: {
+              diagnosticSeverity: {
+                strictEffectProvide: "off",
+              },
+            },
+          },
+          {
+            include: [
+              "${configDir}/**/test/**/*.ts",
               "${configDir}/../../modules/**/test/**/*.ts",
               "${configDir}/../../packages/**/test/**/*.ts",
               "${configDir}/../../apps/**/test/**/*.ts",
@@ -848,7 +858,6 @@ var tsconfig_base_default = {
             options: {
               diagnosticSeverity: {
                 strictEffectProvide: "off",
-                multipleEffectProvide: "off",
                 preferTypedSchemaDecoder: "off",
               },
             },
@@ -859,7 +868,7 @@ var tsconfig_base_default = {
   },
 };
 
-// src/install.ts
+// packs/effect-ts/checks/src/install.ts
 import {
   existsSync as existsSync2,
   globSync,
@@ -868,7 +877,7 @@ import {
 } from "node:fs";
 import { dirname as dirname2, join as join2, matchesGlob } from "node:path";
 
-// src/tsconfig.ts
+// packs/effect-ts/checks/src/tsconfig.ts
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
@@ -1273,7 +1282,7 @@ function readLinks(path, options, seen = new Set()) {
   return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions, unresolved };
 }
 
-// src/install.ts
+// packs/effect-ts/checks/src/install.ts
 var record = (value) =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value))
@@ -1399,7 +1408,7 @@ function unpatchedTsrs(env, argv, cwd) {
   return declinesTsrs(cwd, platform.version) ? undefined : binary;
 }
 
-// src/effect-tsgo-rules.ts
+// packs/effect-ts/checks/src/effect-tsgo-rules.ts
 function buildEffectTsgoSeverityMap(options) {
   return {
     error: options.ignoreEffectErrorsInTscExitCode ? "off" : "error",
@@ -1587,7 +1596,7 @@ function loadEffectTsgoOxlint(tsconfigPath) {
   return deriveFromPlugins(chain.plugins, rawSchemaDefaults);
 }
 
-// src/vite-preset.ts
+// packs/effect-ts/checks/src/vite-preset.ts
 var ignorePatterns = [
   "node_modules/**",
   "**/dist/**",
@@ -1603,6 +1612,7 @@ var ALLOWED_OPTION_KEYS = {
   fmtIgnore: true,
   lintIgnore: true,
   schemaTool: true,
+  react: true,
   effectTsgo: true,
   waivers: true,
   today: true,
@@ -1620,6 +1630,7 @@ function definePreset(options = {}) {
     fmtIgnore = [],
     lintIgnore = [],
     schemaTool = "effect",
+    react = false,
     effectTsgo = false,
     waivers = [],
     today,
@@ -1629,6 +1640,9 @@ function definePreset(options = {}) {
     throw new Error(
       `definePreset invalid schemaTool ${JSON.stringify(schemaTool)}: expected "effect" or "zod"`,
     );
+  }
+  if (typeof react !== "boolean") {
+    throw new Error(`definePreset invalid react ${JSON.stringify(react)}: expected boolean`);
   }
   const {
     options: lintOptions = {},
@@ -1680,10 +1694,15 @@ function definePreset(options = {}) {
   const effectTsgoRules = effectTsgoConfig ? effectTsgoConfig.rules : {};
   const effectTsgoOverrides = effectTsgoConfig ? effectTsgoConfig.overrides : [];
   const combinedOverrides = [...scopedOverrides, ...effectTsgoOverrides, ...existingOverrides];
-  const mergedPlugins = effectTsgoEnabled
+  const needExplicitPlugins = react || effectTsgoEnabled;
+  const basePlugins = Array.isArray(lintPlugins)
+    ? [...lintPlugins]
+    : ["eslint", "typescript", "unicorn", "oxc"];
+  const mergedPlugins = needExplicitPlugins
     ? [
-        ...(Array.isArray(lintPlugins) ? lintPlugins : ["eslint", "typescript", "unicorn", "oxc"]),
-        ...(Array.isArray(lintPlugins) && lintPlugins.includes("effecttsgo") ? [] : ["effecttsgo"]),
+        ...basePlugins,
+        ...(react && !basePlugins.includes("react") ? ["react"] : []),
+        ...(effectTsgoEnabled && !basePlugins.includes("effecttsgo") ? ["effecttsgo"] : []),
       ]
     : lintPlugins;
   return {
@@ -1697,6 +1716,8 @@ function definePreset(options = {}) {
       rules: {
         "no-restricted-imports": rule,
         "no-unused-private-class-members": "off",
+        "typescript/no-explicit-any": "error",
+        "react-hooks/exhaustive-deps": "error",
         ...effectTsgoRules,
         ...(typeof lintRules === "object" && lintRules !== null ? lintRules : {}),
       },

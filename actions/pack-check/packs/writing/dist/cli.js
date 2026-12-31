@@ -6450,7 +6450,8 @@ async function runNegativeControls(packName, definition, config, context, resolv
   const probeContext = {
     decisions: undefined,
     skillDir: context.skillDir,
-    ...context.today !== undefined ? { today: context.today } : {}
+    ...context.today !== undefined ? { today: context.today } : {},
+    ...context.hostRoot !== undefined ? { hostRoot: context.hostRoot } : {}
   };
   for (const probe of probes) {
     if (off.has(probe.check)) {
@@ -7107,8 +7108,14 @@ function naming(run, check, rules, path, output) {
 function judge(run, check, seed, rules, path, { exitCode, output }) {
   const named = naming(run, check, rules, path, output);
   const warned = seed.expect === "warn" && exitCode === 1 && named.length > 0 && named.every((line) => line.startsWith("warning: "));
-  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught: warned || seedCaught(seed.expect, exitCode, named.length > 0), exitCode };
-  return outcome.caught ? outcome : { ...outcome, blockers: blockersOn(run.pack, path, output) };
+  const own = `pack-${run.pack}: `;
+  const stopped = output.split(`
+`).find((line) => line.startsWith(own) && /^[A-Z][A-Z_]+: /.test(line.slice(own.length)));
+  const caught = warned || seedCaught(seed.expect, exitCode, named.length > 0) && !(seed.expect === "pass" && stopped !== undefined);
+  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught, exitCode };
+  if (caught)
+    return outcome;
+  return { ...outcome, blockers: blockersOn(run.pack, path, output), ...stopped === undefined ? {} : { stopped } };
 }
 function blockersOn(pack, path, output) {
   return output.split(`
@@ -7382,7 +7389,8 @@ function emitCheckOutput(pack, options, config, params) {
       ...probes !== undefined ? { probes } : {},
       analysed,
       ...params.marked !== undefined ? { marked: params.marked } : {},
-      ...params.read !== undefined ? { read: params.read } : {}
+      ...params.read !== undefined ? { read: params.read } : {},
+      ...params.skipped !== undefined ? { skipped: params.skipped } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -7470,7 +7478,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
   const runContext = {
     decisions,
     skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
-    today
+    today,
+    hostRoot: options.root
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
@@ -7559,7 +7568,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
     probes,
     analysed: result.analysed,
     marked: result.marked,
-    read: result.read
+    read: result.read,
+    skipped: result.skipped
   });
 }
 async function checkHere(definition, root, runtime) {
@@ -7662,6 +7672,8 @@ async function seed(pack, options, runtime) {
   } else {
     for (const o of outcomes)
       console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    for (const why of new Set(missed.flatMap((one) => one.stopped === undefined ? [] : [one.stopped])))
+      console.error(`the check could not run: ${why}`);
     for (const o of skipped)
       console.log(`skip ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (${o.reason})`);
     const off = skipped.filter((one) => one.need === undefined).length;
@@ -8272,7 +8284,7 @@ import { join as join9 } from "path";
 
 // packs/writing/checks/package.json
 var name = "pack-writing";
-var version2 = "3.1.0";
+var version2 = "3.1.5";
 
 // packs/writing/checks/src/config.ts
 var nonEmptyStrings2 = () => array(string2().min(1));

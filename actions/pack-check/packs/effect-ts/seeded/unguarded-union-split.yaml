@@ -127,7 +127,7 @@
     {
       "scope": "backend",
       "file": "__seeded_union_contextual_free.ts",
-      "content": "type K = \"a\" | \"b\" | \"c\";\nexport const all = (ks: ReadonlyArray<K>) =>\n  ks.map((k) => {\n    switch (k) {\n      case \"a\": return 1; case \"b\": return 2; case \"c\": return 3;\n    }\n  });\n",
+      "content": "type K = \"a\" | \"b\" | \"c\";\nexport const all = (ks: ReadonlyArray<K>) =>\n  ks.map((k) => {\n    switch (k) {\n      case \"a\": return; case \"b\": return; case \"c\": return;\n    }\n  });\n",
       "expect": "fail"
     },
     {

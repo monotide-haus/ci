@@ -6663,7 +6663,8 @@ async function runNegativeControls(packName, definition, config, context, resolv
   const probeContext = {
     decisions: undefined,
     skillDir: context.skillDir,
-    ...context.today !== undefined ? { today: context.today } : {}
+    ...context.today !== undefined ? { today: context.today } : {},
+    ...context.hostRoot !== undefined ? { hostRoot: context.hostRoot } : {}
   };
   for (const probe of probes) {
     if (off.has(probe.check)) {
@@ -7320,8 +7321,14 @@ function naming(run, check, rules, path, output) {
 function judge(run, check, seed, rules, path, { exitCode, output }) {
   const named = naming(run, check, rules, path, output);
   const warned = seed.expect === "warn" && exitCode === 1 && named.length > 0 && named.every((line) => line.startsWith("warning: "));
-  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught: warned || seedCaught(seed.expect, exitCode, named.length > 0), exitCode };
-  return outcome.caught ? outcome : { ...outcome, blockers: blockersOn(run.pack, path, output) };
+  const own = `pack-${run.pack}: `;
+  const stopped = output.split(`
+`).find((line) => line.startsWith(own) && /^[A-Z][A-Z_]+: /.test(line.slice(own.length)));
+  const caught = warned || seedCaught(seed.expect, exitCode, named.length > 0) && !(seed.expect === "pass" && stopped !== undefined);
+  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught, exitCode };
+  if (caught)
+    return outcome;
+  return { ...outcome, blockers: blockersOn(run.pack, path, output), ...stopped === undefined ? {} : { stopped } };
 }
 function blockersOn(pack, path, output) {
   return output.split(`
@@ -7595,7 +7602,8 @@ function emitCheckOutput(pack, options, config, params) {
       ...probes !== undefined ? { probes } : {},
       analysed,
       ...params.marked !== undefined ? { marked: params.marked } : {},
-      ...params.read !== undefined ? { read: params.read } : {}
+      ...params.read !== undefined ? { read: params.read } : {},
+      ...params.skipped !== undefined ? { skipped: params.skipped } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -7683,7 +7691,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
   const runContext = {
     decisions,
     skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
-    today
+    today,
+    hostRoot: options.root
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
@@ -7772,7 +7781,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
     probes,
     analysed: result.analysed,
     marked: result.marked,
-    read: result.read
+    read: result.read,
+    skipped: result.skipped
   });
 }
 async function checkHere(definition, root, runtime) {
@@ -7875,6 +7885,8 @@ async function seed(pack, options, runtime) {
   } else {
     for (const o of outcomes)
       console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    for (const why of new Set(missed.flatMap((one) => one.stopped === undefined ? [] : [one.stopped])))
+      console.error(`the check could not run: ${why}`);
     for (const o of skipped)
       console.log(`skip ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (${o.reason})`);
     const off = skipped.filter((one) => one.need === undefined).length;
@@ -8594,7 +8606,7 @@ var DEFAULT_STACK_POLICY = {
   }
 };
 // tools/kit/src/stack-scans.ts
-import { join as join12 } from "path";
+import { join as join13 } from "path";
 
 // tools/kit/src/manifests.ts
 import { basename as basename2, join as join10, relative as relative4, sep as sep4 } from "path";
@@ -8873,6 +8885,447 @@ function createWaiverAuditSession(root, packName, config, today) {
   };
 }
 
+// tools/kit/src/stack-toolchain.ts
+import { join as join12 } from "path";
+var EXACT_SEMVER = /^(\d+\.\d+\.\d+)$/;
+var EXACT_SEMVER_OPTIONAL_V = /^v?(\d+\.\d+\.\d+)$/;
+var PINNED_ENGINE_SEMVER = /^[=^~]?v?(\d+\.\d+\.\d+)(?:[-+].+)?$/;
+var BUN_PACKAGE_MANAGER = /^bun@v?(\d+\.\d+\.\d+)(?:[-+].+)?$/;
+var EXCLUDED_DOCKERFILE_EXTS = [
+  ".md",
+  ".txt",
+  ".tpl",
+  ".dockerignore",
+  ".json",
+  ".yml",
+  ".yaml"
+];
+var COMPOSE_FILE = /^(?:docker-)?compose[^/]*\.ya?ml$/i;
+var WORKFLOW_PATH = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+var DOCKER_ARG_BUN = /^\s*ARG\s+BUN_VERSION\s*=\s*["']?v?(\d+\.\d+\.\d+)(?:[-+][^\s"']*)?["']?(?:\s*(?:#.*)?$)/;
+var DOCKER_ARG_BUN_IMAGE = /^\s*ARG\s+([A-Z0-9_]+)\s*=\s*["']?(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s"']*)?["']?(?:\s*(?:#.*)?$)/i;
+var DOCKER_FROM_BUN = /^\s*FROM\s+(?:--\S+\s+)*(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var DOCKER_COPY_FROM_BUN = /^\s*COPY\s+(?:--(?!from=)[a-z-]+(?:=\S+)?\s+)*--from=(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var DOCKER_ARG_RUST = /^\s*ARG\s+(RUST_VERSION|RUST_TOOLCHAIN)\s*=\s*["']?v?(\d+\.\d+\.\d+)(?:[-+][^\s"']*)?["']?(?:\s*(?:#.*)?$)/;
+var DOCKER_ARG_RUST_IMAGE = /^\s*ARG\s+([A-Z0-9_]+)\s*=\s*["']?(?:[a-z0-9._-]+(?::\d+)?\/)*rust:v?(\d+\.\d+\.\d+)(?:[-@][^\s"']*)?["']?(?:\s*(?:#.*)?$)/i;
+var DOCKER_FROM_RUST = /^\s*FROM\s+(?:--\S+\s+)*(?:[a-z0-9._-]+(?::\d+)?\/)*rust:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var DOCKER_COPY_FROM_RUST = /^\s*COPY\s+(?:--(?!from=)[a-z-]+(?:=\S+)?\s+)*--from=(?:[a-z0-9._-]+(?::\d+)?\/)*rust:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var PKRVARS_BUN = /^\s*bun_version\s*=\s*["']v?(\d+\.\d+\.\d+)["']/;
+var TOOL_VERSIONS_LINE = /^\s*(bun|rust)\s+v?(\d+\.\d+\.\d+)(?:\s|#|$)/;
+var WORKFLOW_BUN_VERSION = /^\s*bun-version\s*:\s*["']?v?(\d+\.\d+\.\d+)["']?(?:\s*(?:#.*)?$)/;
+var COMPOSE_OVEN_BUN = /(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s"']*)?(?=[\s"']|$)/i;
+var CANONICAL_TOOLCHAIN_VERSIONS = {
+  bun: "1.5.0",
+  rust: "1.101.0"
+};
+function standardToolchainVersions() {
+  return CANONICAL_TOOLCHAIN_VERSIONS;
+}
+function isDockerfileName(baseName) {
+  const lower = baseName.toLowerCase();
+  if (EXCLUDED_DOCKERFILE_EXTS.some((ext) => lower.endsWith(ext)))
+    return false;
+  return baseName === "Dockerfile" || baseName.endsWith(".Dockerfile") && baseName.length > ".Dockerfile".length || baseName.startsWith("Dockerfile.");
+}
+function isMiseFileName(baseName) {
+  return baseName === "mise.toml" || baseName === ".mise.toml" || baseName.endsWith("-mise.toml") || baseName.startsWith("mise-") && baseName.endsWith(".toml");
+}
+function isComposeFileName(baseName) {
+  return COMPOSE_FILE.test(baseName);
+}
+function isWorkflowPath(relPath) {
+  return WORKFLOW_PATH.test(relPath);
+}
+function isToolchainCandidateFile(relPath) {
+  const base = relPath.split("/").pop() ?? relPath;
+  return base === "package.json" || base === "rust-toolchain.toml" || base === "Cargo.toml" || base === ".bun-version" || base === ".tool-versions" || base.endsWith(".pkrvars.hcl") || isDockerfileName(base) || isMiseFileName(base) || isComposeFileName(base) || isWorkflowPath(relPath);
+}
+function extractFromPackageJson(file, text, out) {
+  const parsed = Bun.YAML.parse(text);
+  if (!isRecord(parsed))
+    return;
+  const pm = parsed["packageManager"];
+  if (typeof pm === "string") {
+    const match = BUN_PACKAGE_MANAGER.exec(pm.trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: lineMatching(text, /"packageManager"\s*:\s*"/),
+        source: "packageManager",
+        version: match[1]
+      });
+    }
+  }
+  const devEngines = parsed["devEngines"];
+  if (!isRecord(devEngines))
+    return;
+  const devPm = devEngines["packageManager"];
+  const items = Array.isArray(devPm) ? devPm : devPm !== undefined ? [devPm] : [];
+  for (const item of items) {
+    if (!isRecord(item) || item["name"] !== "bun" || typeof item["version"] !== "string") {
+      continue;
+    }
+    const match = PINNED_ENGINE_SEMVER.exec(item["version"].trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: lineMatching(text, /"devEngines"\s*:/),
+        source: "devEngines.packageManager",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromDockerfile(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#"))
+      continue;
+    const bunArg = DOCKER_ARG_BUN.exec(raw);
+    if (bunArg?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "ARG BUN_VERSION",
+        version: bunArg[1]
+      });
+      continue;
+    }
+    const bunImageArg = DOCKER_ARG_BUN_IMAGE.exec(raw);
+    if (bunImageArg?.[1] !== undefined && bunImageArg[2] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: `ARG ${bunImageArg[1]}`,
+        version: bunImageArg[2]
+      });
+      continue;
+    }
+    const bunFrom = DOCKER_FROM_BUN.exec(raw);
+    if (bunFrom?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "FROM oven/bun",
+        version: bunFrom[1]
+      });
+      continue;
+    }
+    const bunCopyFrom = DOCKER_COPY_FROM_BUN.exec(raw);
+    if (bunCopyFrom?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "COPY --from=oven/bun",
+        version: bunCopyFrom[1]
+      });
+      continue;
+    }
+    const rustArg = DOCKER_ARG_RUST.exec(raw);
+    if (rustArg?.[1] !== undefined && rustArg[2] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: `ARG ${rustArg[1]}`,
+        version: rustArg[2]
+      });
+      continue;
+    }
+    const rustImageArg = DOCKER_ARG_RUST_IMAGE.exec(raw);
+    if (rustImageArg?.[1] !== undefined && rustImageArg[2] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: `ARG ${rustImageArg[1]}`,
+        version: rustImageArg[2]
+      });
+      continue;
+    }
+    const rustFrom = DOCKER_FROM_RUST.exec(raw);
+    if (rustFrom?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: "FROM rust",
+        version: rustFrom[1]
+      });
+      continue;
+    }
+    const rustCopyFrom = DOCKER_COPY_FROM_RUST.exec(raw);
+    if (rustCopyFrom?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: "COPY --from=rust",
+        version: rustCopyFrom[1]
+      });
+    }
+  }
+}
+function miseEntryVersion(entry) {
+  if (typeof entry === "string") {
+    return EXACT_SEMVER_OPTIONAL_V.exec(entry.trim())?.[1];
+  }
+  if (isRecord(entry) && typeof entry["version"] === "string") {
+    return EXACT_SEMVER_OPTIONAL_V.exec(entry["version"].trim())?.[1];
+  }
+  return;
+}
+function extractFromMise(file, text, out) {
+  let parsed;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch {
+    const lines = text.split(`
+`);
+    for (let i = 0;i < lines.length; i += 1) {
+      const raw = lines[i] ?? "";
+      const trimmed = raw.trim();
+      if (trimmed === "" || trimmed.startsWith("#"))
+        continue;
+      const m = /^\s*(?:"(bun|rust)"|'(bun|rust)'|(bun|rust))\s*=\s*["']v?(\d+\.\d+\.\d+)["']/.exec(raw);
+      const matchedTool = m?.[1] ?? m?.[2] ?? m?.[3];
+      if ((matchedTool === "bun" || matchedTool === "rust") && m?.[4] !== undefined) {
+        out.push({
+          tool: matchedTool,
+          file,
+          line: i + 1,
+          source: `mise.${matchedTool}`,
+          version: m[4]
+        });
+      }
+    }
+    return;
+  }
+  if (!isRecord(parsed))
+    return;
+  const toolsTable = isRecord(parsed["tools"]) ? parsed["tools"] : undefined;
+  for (const tool of ["bun", "rust"]) {
+    const entry = toolsTable !== undefined ? toolsTable[tool] : parsed[tool];
+    const version = miseEntryVersion(entry);
+    if (version !== undefined) {
+      out.push({
+        tool,
+        file,
+        line: lineMatching(text, new RegExp(`^\\s*(?:"${tool}"|'${tool}'|${tool})\\s*=`)),
+        source: `mise.${tool}`,
+        version
+      });
+    }
+  }
+}
+function extractFromPkrvars(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith("//"))
+      continue;
+    const match = PKRVARS_BUN.exec(raw);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "bun_version",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromBunVersion(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const trimmed = (lines[i] ?? "").trim();
+    if (trimmed === "" || trimmed.startsWith("#"))
+      continue;
+    const match = EXACT_SEMVER_OPTIONAL_V.exec(trimmed);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: ".bun-version",
+        version: match[1]
+      });
+    }
+    break;
+  }
+}
+function extractFromToolVersions(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#"))
+      continue;
+    const match = TOOL_VERSIONS_LINE.exec(raw);
+    if (match?.[1] !== undefined && match[2] !== undefined) {
+      const tool = match[1] === "rust" ? "rust" : "bun";
+      out.push({
+        tool,
+        file,
+        line: i + 1,
+        source: ".tool-versions",
+        version: match[2]
+      });
+    }
+  }
+}
+function extractFromWorkflow(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#") || raw.includes("${{"))
+      continue;
+    const match = WORKFLOW_BUN_VERSION.exec(raw);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "bun-version",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromCompose(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const withoutComment = raw.replace(/(?:^|\s)#.*$/, "");
+    const trimmed = withoutComment.trim();
+    if (trimmed === "" || withoutComment.includes("${"))
+      continue;
+    const match = COMPOSE_OVEN_BUN.exec(withoutComment);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "oven/bun",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromRustToolchain(file, text, out) {
+  let parsed;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch {
+    return;
+  }
+  if (!isRecord(parsed))
+    return;
+  const toolchain = isRecord(parsed["toolchain"]) ? parsed["toolchain"] : parsed;
+  const channel = toolchain["channel"];
+  if (typeof channel === "string") {
+    const match = EXACT_SEMVER.exec(channel.trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: lineMatching(text, /^\s*channel\s*=/),
+        source: "toolchain.channel",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromCargoToml(file, text, out) {
+  let parsed;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch {
+    return;
+  }
+  if (!isRecord(parsed))
+    return;
+  const sections = [
+    [
+      "workspace.package.rust-version",
+      isRecord(parsed["workspace"]) && isRecord(parsed["workspace"]["package"]) ? parsed["workspace"]["package"]["rust-version"] : undefined
+    ],
+    [
+      "package.rust-version",
+      isRecord(parsed["package"]) ? parsed["package"]["rust-version"] : undefined
+    ]
+  ];
+  for (const [source, value] of sections) {
+    if (typeof value !== "string")
+      continue;
+    const match = EXACT_SEMVER.exec(value.trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: lineMatching(text, /^\s*rust-version\s*=/),
+        source,
+        version: match[1]
+      });
+    }
+  }
+}
+function extractToolchainDeclarationsFromFile(relPath, text) {
+  const base = relPath.split("/").pop() ?? relPath;
+  const out = [];
+  if (base === "package.json") {
+    extractFromPackageJson(relPath, text, out);
+  } else if (base === "rust-toolchain.toml") {
+    extractFromRustToolchain(relPath, text, out);
+  } else if (base === "Cargo.toml") {
+    extractFromCargoToml(relPath, text, out);
+  } else if (base === ".bun-version") {
+    extractFromBunVersion(relPath, text, out);
+  } else if (base === ".tool-versions") {
+    extractFromToolVersions(relPath, text, out);
+  } else if (base.endsWith(".pkrvars.hcl")) {
+    extractFromPkrvars(relPath, text, out);
+  } else if (isDockerfileName(base)) {
+    extractFromDockerfile(relPath, text, out);
+  } else if (isMiseFileName(base)) {
+    extractFromMise(relPath, text, out);
+  } else if (isComposeFileName(base)) {
+    extractFromCompose(relPath, text, out);
+  } else if (isWorkflowPath(relPath)) {
+    extractFromWorkflow(relPath, text, out);
+  }
+  return out;
+}
+var TOOLCHAIN_DEFAULT_EXCLUDES = ["legacy/**", "**/legacy/**"];
+function collectToolchainDeclarations(root, exclude = []) {
+  const effectiveExclude = [...TOOLCHAIN_DEFAULT_EXCLUDES, ...exclude];
+  const files = walkFirstPartyFiles(root, (name) => name === "package.json" || name === "rust-toolchain.toml" || name === "Cargo.toml" || name === ".bun-version" || name === ".tool-versions" || name.endsWith(".pkrvars.hcl") || isDockerfileName(name) || isMiseFileName(name) || isComposeFileName(name) || name.endsWith(".yml") || name.endsWith(".yaml"), effectiveExclude).filter(isToolchainCandidateFile);
+  const declarations = [];
+  for (const file of files) {
+    const base = file.split("/").pop() ?? file;
+    const text = base === "package.json" || base === "Cargo.toml" ? readManifest(root, file) : readFileSync2(join12(root, file), "utf8");
+    declarations.push(...extractToolchainDeclarationsFromFile(file, text));
+  }
+  return { examinedFiles: files.length, declarations };
+}
+
 // tools/kit/src/stack-scans.ts
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -9091,7 +9544,7 @@ function scanNoDeprecatedScope(root, collected, exclude, policy, session) {
     });
   }
   let miseCount = 0;
-  const misePath = join12(root, "mise.toml");
+  const misePath = join13(root, "mise.toml");
   if (existsSync2(misePath) && !matchesExclude("mise.toml", exclude)) {
     miseCount = 1;
     const text = readFileSync2(misePath, "utf8");
@@ -9162,12 +9615,55 @@ function scanRustBannedCrates(root, exclude, policy, session) {
   }
   return cargoFiles.length;
 }
+function preferredAnchor(tool, decls, standard) {
+  const ssotFile = tool === "bun" ? "package.json" : "rust-toolchain.toml";
+  return decls.find((d) => d.file === ssotFile && d.version === standard) ?? decls.find((d) => d.version === standard) ?? decls.find((d) => d.file === ssotFile) ?? decls[0];
+}
+function toolsForPack(packName) {
+  if (packName === "effect-ts")
+    return ["bun"];
+  if (packName === "rust")
+    return ["rust"];
+  return ["bun", "rust"];
+}
+function scanToolchainConsistency(root, exclude, session, tools = ["bun", "rust"], standards = standardToolchainVersions()) {
+  const collected = collectToolchainDeclarations(root, exclude);
+  const seen = new Set;
+  for (const tool of tools) {
+    const decls = collected.declarations.filter((d) => d.tool === tool);
+    const anchor = preferredAnchor(tool, decls, standards[tool]);
+    if (anchor === undefined)
+      continue;
+    const standard = standards[tool];
+    const uniqueVersions = new Set(decls.map((d) => d.version));
+    const hasMismatch = uniqueVersions.size > 1;
+    for (const decl of decls) {
+      if (decl.version === standard)
+        continue;
+      const conflictsAnchor = hasMismatch && decl.version !== anchor.version;
+      const codeKind = conflictsAnchor ? "toolchain-mismatch" : "toolchain-version-drift";
+      const key = `${formatObservedEntry("stack-toolchain-consistency", decl.file, decl.source, tool, codeKind)}|${decl.version}|${decl.line}`;
+      if (seen.has(key))
+        continue;
+      seen.add(key);
+      const message = conflictsAnchor ? `${tool} toolchain mismatch: ${decl.file} (${decl.source}) declares ${decl.version}, conflicting with ${anchor.file} (${anchor.version}) and stack-matrix standard ${standard}. hint: align ${tool} to ${standard} across all toolchain files` : `${tool} toolchain version ${decl.version} in ${decl.file} (${decl.source}) differs from stack-matrix standard ${standard}. hint: update ${tool} to ${standard}`;
+      session.record("stack-toolchain-consistency", decl.file, decl.source, tool, codeKind, {
+        check: "stack-toolchain-consistency",
+        path: decl.file,
+        line: decl.line,
+        message
+      });
+    }
+  }
+  return collected.examinedFiles;
+}
 var STACK_POLICY_SCANS = {
   "stack-banned-packages": ({ manifests, policy, session }) => scanBannedPackages(manifests(), policy, session),
   "stack-single-schema": ({ manifests, policy, session }) => scanSingleSchemaTool(manifests(), policy, session),
   "stack-no-second-lint": ({ root, manifests, exclude, policy, session }) => scanNoSecondLintTool(root, manifests(), exclude, policy, session),
   "stack-no-deprecated-scope": ({ root, manifests, exclude, policy, session }) => scanNoDeprecatedScope(root, manifests(), exclude, policy, session),
-  "stack-banned-crates": ({ root, exclude, policy, session }) => scanRustBannedCrates(root, exclude, policy, session)
+  "stack-banned-crates": ({ root, exclude, policy, session }) => scanRustBannedCrates(root, exclude, policy, session),
+  "stack-toolchain-consistency": ({ root, packName, exclude, session }) => scanToolchainConsistency(root, exclude, session, toolsForPack(packName))
 };
 var isStackPolicyCheck = (check) => Object.hasOwn(STACK_POLICY_SCANS, check);
 
@@ -9178,6 +9674,7 @@ function runStackPolicyChecks(root, packName, config, options) {
   let collected;
   const input = {
     root,
+    packName,
     exclude,
     policy: options.policy ?? DEFAULT_STACK_POLICY,
     session,
@@ -9217,6 +9714,96 @@ var STACK_POLICY_CONFIG_SCHEMA = strictObject({
   })).optional(),
   exclude: array(string2().min(1)).optional()
 }).optional();
+// tools/kit/src/stack-negative-controls.ts
+function toolchainConsistencyNegativeControls(expectedRule, stacks = ["bun", "rust"]) {
+  const { bun, rust } = standardToolchainVersions();
+  const probes = [];
+  if (stacks.includes("bun")) {
+    probes.push({
+      id: "toolchain-consistency-bun-mismatch-must-fail",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-fail",
+      expectedMessage: /bun toolchain mismatch: mise\.toml/,
+      files: {
+        "package.json": JSON.stringify({
+          name: "probe-bun-mismatch",
+          private: true,
+          packageManager: `bun@${bun}`
+        }),
+        "mise.toml": `[tools]
+bun = "1.4.5"
+`
+      }
+    }, {
+      id: "toolchain-consistency-bun-aligned-must-pass",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-pass",
+      files: {
+        "package.json": JSON.stringify({
+          name: "probe-bun-clean",
+          private: true,
+          packageManager: `bun@${bun}`
+        }),
+        "mise.toml": `[tools]
+bun = "${bun}"
+`,
+        "Dockerfile.md": `# docs only
+FROM oven/bun:1.2.0
+`,
+        ".github/workflows/ci.yml": `jobs:
+  test:
+    steps:
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: \${{ steps.bun.outputs.version }}
+`
+      }
+    });
+  }
+  if (stacks.includes("rust")) {
+    probes.push({
+      id: "toolchain-consistency-rust-mismatch-must-fail",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-fail",
+      expectedMessage: /rust toolchain mismatch: Dockerfile/,
+      files: {
+        "Cargo.toml": `[package]
+name = "probe-rust-mismatch"
+version = "0.1.0"
+`,
+        "rust-toolchain.toml": `[toolchain]
+channel = "${rust}"
+`,
+        Dockerfile: `FROM rust:1.100.0-slim
+`
+      }
+    }, {
+      id: "toolchain-consistency-rust-aligned-must-pass",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-pass",
+      files: {
+        "rust-toolchain.toml": `[toolchain]
+channel = "${rust}"
+`,
+        "Cargo.toml": `[package]
+name = "probe-rust"
+version = "0.1.0"
+rust-version = "1.99"
+`,
+        Dockerfile: `FROM rust:${rust}-slim
+`,
+        "Dockerfile.md": `# docs only
+FROM rust:1.95.0
+`
+      }
+    });
+  }
+  return probes;
+}
 // tools/kit/src/index.ts
 var KIT_CONFIG_PROPERTIES = {
   baseline: string2().optional(),
@@ -9225,11 +9812,11 @@ var KIT_CONFIG_PROPERTIES = {
 
 // packs/rust/checks/src/pack.ts
 import { existsSync as existsSync9, readFileSync as readFileSync10 } from "fs";
-import { dirname as dirname3, join as join15 } from "path";
+import { dirname as dirname3, join as join16 } from "path";
 
 // packs/rust/checks/package.json
 var name = "pack-rust";
-var version2 = "9.1.0";
+var version2 = "11.0.0";
 
 // packs/rust/checks/src/config.ts
 var DEFAULT_MAX_FILE_LINES = 1500;
@@ -9522,14 +10109,14 @@ var clippyClean = {
 
 // packs/rust/checks/src/workspace.ts
 import { existsSync as existsSync7, readFileSync as readFileSync8 } from "fs";
-import { dirname as dirname2, join as join13 } from "path";
+import { dirname as dirname2, join as join14 } from "path";
 var isTable = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var table = (value, key) => {
   const inner = isTable(value) ? value[key] : undefined;
   return isTable(inner) ? inner : {};
 };
 function readToml(root, path) {
-  const full = join13(root, path);
+  const full = join14(root, path);
   if (!existsSync7(full))
     return;
   const text = readFileSync8(full, "utf8");
@@ -9569,7 +10156,7 @@ function dataDecisions(text, path) {
 function readDecisions(root, path) {
   if (path === undefined)
     return new Set;
-  const full = join13(root, path);
+  const full = join14(root, path);
   if (!existsSync7(full))
     throw new Unavailable("DECISIONS_MISSING", `packs.rust.decisions names ${path}, which does not exist`);
   const text = readFileSync8(full, "utf8");
@@ -9833,7 +10420,7 @@ var layerImports = {
 
 // packs/rust/checks/src/rules/manifests.ts
 import { existsSync as existsSync8, readFileSync as readFileSync9 } from "fs";
-import { join as join14, posix as posix5 } from "path";
+import { join as join15, posix as posix5 } from "path";
 var SECTIONS = ["dependencies", "dev-dependencies", "build-dependencies"];
 var dependencyTables = (data) => [
   ...SECTIONS.map((section) => ({ section, entries: table(data, section) })),
@@ -9893,7 +10480,7 @@ var lockfile = {
     if (file === undefined)
       return [{ check, path, line: 0, message: `no ${path}: run \`cargo generate-lockfile\` and commit it` }];
     const out = [];
-    const gitignore = join14(root, ".gitignore");
+    const gitignore = join15(root, ".gitignore");
     if (existsSync8(gitignore) && readFileSync9(gitignore, "utf8").split(`
 `).some((line) => ignoresLock(line, posix5.basename(path))))
       out.push({ check, path: ".gitignore", line: lineMatching(readFileSync9(gitignore, "utf8"), /lock/), message: `.gitignore ignores ${path}: remove the line, the lockfile is committed` });
@@ -9926,6 +10513,11 @@ var STACK_POLICY_CHECKS = [
     id: "stack-banned-crates",
     rules: ["DEP-1"],
     summary: "stack-policy.json\uC5D0 \uAE08\uC9C0\uB41C Rust \uD06C\uB808\uC774\uD2B8(openssl\xB7lazy_static\xB7once_cell)\uC758 Cargo.toml \uC9C1\uC811 \uC758\uC874 \uCC28\uB2E8"
+  },
+  {
+    id: "stack-toolchain-consistency",
+    rules: ["LINT-5"],
+    summary: "\uC800\uC7A5\uC18C \uB0B4 Rust \uD234\uCCB4\uC778 \uC120\uC5B8 \uD30C\uC77C \uAC04 \uBC84\uC804 \uBD88\uC77C\uCE58 \uBC0F stack-matrix \uD45C\uC900 \uBC84\uC804 \uC774\uD0C8 \uCC28\uB2E8"
   }
 ];
 
@@ -9960,7 +10552,7 @@ function astGrepBinary() {
     throw new Unavailable("TOOL_UNAVAILABLE", `ast-grep has no build for ${process.platform}-${process.arch}`);
   try {
     const cli = dirname3(Bun.resolveSync("@ast-grep/cli/package.json", import.meta.dir));
-    const binary = join15(dirname3(Bun.resolveSync(`@ast-grep/cli-${platform}/package.json`, cli)), process.platform === "win32" ? "ast-grep.exe" : "ast-grep");
+    const binary = join16(dirname3(Bun.resolveSync(`@ast-grep/cli-${platform}/package.json`, cli)), process.platform === "win32" ? "ast-grep.exe" : "ast-grep");
     if (!existsSync9(binary))
       throw new Error(`${binary} is missing`);
     return binary;
@@ -9999,7 +10591,8 @@ version = "0.1.0"
 rustls = "0.23"
 `
     }
-  }
+  },
+  ...toolchainConsistencyNegativeControls("LINT-5", ["rust"])
 ];
 var CHECKS = [...RULES.map((rule) => rule.info), ...STACK_POLICY_CHECKS];
 function runChecks(ids, root, config, { decisions, skillDir, today }) {
@@ -10015,7 +10608,7 @@ function runChecks(ids, root, config, { decisions, skillDir, today }) {
   if (rules.length > 0) {
     const workspace = readWorkspace(root, decisions);
     const sources = rustSources(root, config);
-    const readText = (path) => existsSync9(join15(root, path)) ? readFileSync10(join15(root, path), "utf8") : undefined;
+    const readText = (path) => existsSync9(join16(root, path)) ? readFileSync10(join16(root, path), "utf8") : undefined;
     const context = { root, config, workspace, skillDir, sources, readText, astGrep: astGrepBinary() };
     for (const rule of rules)
       violations.push(...rule.run(context));
@@ -10029,7 +10622,7 @@ function runChecks(ids, root, config, { decisions, skillDir, today }) {
 }
 var definition = {
   packageJson: { name, version: version2 },
-  packageRoot: join15(import.meta.dir, ".."),
+  packageRoot: join16(import.meta.dir, ".."),
   skill: "rust-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
