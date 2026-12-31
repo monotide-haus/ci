@@ -311,12 +311,12 @@ jobs:
 
 `renovate/default.json`은 스택 표준 저장소가 `extends: ["github>monotide-haus/ci//renovate/default"]`로 불러 쓰는 공용 Renovate 설정이다.
 
-- **자동 머지와 리베이스**: `"platformAutomerge": true`와 `"rebaseWhen": "conflicted"`를 켠다. `>=1.0`의 minor·patch·pin·digest와 `0.x`의 patch·pin·digest만 CI 통과 뒤 자동 머지하며, `major`와 `0.x` minor는 사람이 검토한다(`@monotide/canon` 0.63.0 이상 예외).
+- **야간 일괄 갱신과 보안 즉시 반영**: 기본 `schedule`을 `* 1-6 * * *`(`Asia/Seoul` 01:00~06:59 KST, lockfile maintenance는 월요일 같은 시간대 `* 1-6 * * 1`)로 두어 낮 배포 시간대에 의존성 PR이 CI 줄을 서지 않게 한다. 보안 취약점 수정은 `osvVulnerabilityAlerts: true`와 `vulnerabilityAlerts`(`schedule: ["at any time"]`, `minimumReleaseAge: null`, `groupName: null`, `prCreation: "immediate"`, `prConcurrentLimit: 0`, `prHourlyLimit: 0`)로 시간대·묶음·한도를 기다리지 않고 즉시 열린다.
+- **비메이저 하루 한 PR과 자동 머지**: `"platformAutomerge": true`와 `"rebaseWhen": "conflicted"`를 켠다. `>=1.0`의 minor·patch·pin·pinDigest·digest, `0.x`의 patch·pin·pinDigest·digest, `@monotide/canon`의 minor·patch는 `all non-major dependencies` 한 PR로 묶어 CI 통과 뒤 자동 머지한다(`@monotide/canon`은 `<0.63.0` 참조가 남아 있으면 같은 묶음에서 자동 머지만 보류한다). SemVer상 깨질 수 있는 `0.x` minor는 `0.x minor dependencies`(`automerge: false`)로 분리해 안전 묶음의 자동 머지를 막지 않는다. `typescript toolchain`(`@effect/tsgo` `0.x`와 TypeScript·Oxlint `>=1.0`)은 호환성 때문에 함께 움직이고, `bun toolchain`·`rust toolchain`·`effect`·`flutter and dart`는 `major` 업그레이드에서만 묶인다. 저장소가 사람 검토 대상으로 따로 빼는 패키지는 `renovate.json`에 `automerge: false`와 함께 `groupName`(또는 `null`)을 적어야 일괄 PR에 섞이지 않는다.
 - **표준 툴체인 customManager**: 기본 매니저가 놓치는 자리를 regex `customManagers`로 함께 갱신한다.
   - Bun: Dockerfile(`Dockerfile`, `*.Dockerfile`, `Dockerfile.<이름>`)의 `ARG BUN_VERSION`, 비표준 `*-mise.toml`·`mise-*.toml`의 `bun`, `*.pkrvars.hcl`의 `bun_version`
   - Rust: Dockerfile의 `ARG RUST_VERSION`·`ARG RUST_TOOLCHAIN`, `Cargo.toml`의 3자리 `rust-version`
   - `@monotide/canon`: 워크플로와 스크립트의 `@monotide/canon@x.y.z`, `canon_version`/`CANON_VERSION`
-- **표준표 묶음과 한도 예외**: 막힌 일반 PR이 표준 갱신을 지연시키지 않도록 `bun toolchain`, `rust toolchain`, `effect`(`@effect/tsgo` 제외), `typescript toolchain`, `stack-standard dependencies`(`>=1.0`), `stack-standard dependencies (0.x)` 묶음에 `prConcurrentLimit: 0`, `prHourlyLimit: 0`을 둔다. `0.x` 패키지를 별도 묶음으로 분리해 `0.x` minor 업데이트가 `>=1.0` 패키지의 자동 머지를 막지 않게 한다.
 
 ## 러너 종류별 캐시
 

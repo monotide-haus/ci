@@ -12,13 +12,22 @@
 ### Changed
 
 - Renovate preset (`renovate/default.json`):
-  - Enables `"platformAutomerge": true` and `"rebaseWhen": "conflicted"` so passing eligible pull requests use GitHub
-    auto-merge immediately and conflicted branches rebase automatically, while `major` and `0.x` minor updates still wait
-    for a person.
-  - Replaces the single `shared versions` group with dedicated groups exempt from repository PR rate limits
-    (`prConcurrentLimit: 0`, `prHourlyLimit: 0`): `bun toolchain`, `rust toolchain`, `effect` (excluding
-    `@effect/tsgo`), `typescript toolchain` (without `@types/bun`), `stack-standard dependencies` (`>=1.0`) and
-    `stack-standard dependencies (0.x)` (`0.x`, kept separate so a 0.x minor does not hold back `>=1.0` automerge).
+  - Sets top-level `schedule` to `["* 1-6 * * *"]` (`Asia/Seoul`, 01:00–06:59 KST) and `lockFileMaintenance` to
+    `["* 1-6 * * 1"]` (Mondays 01:00–06:59 KST) so dependency PRs only open once a day in off-hours and do not queue
+    ahead of daytime release PRs.
+  - Enables `"osvVulnerabilityAlerts": true` and configures `vulnerabilityAlerts` with `schedule: ["at any time"]`,
+    `minimumReleaseAge: null`, `groupName: null`, `prCreation: "immediate"`, `prConcurrentLimit: 0`, and
+    `prHourlyLimit: 0` so security fixes never wait for the overnight window or PR limits.
+  - Batches all safe non-major updates (`>=1.0` `minor`/`patch`/`pin`/`pinDigest`/`digest`, `0.x`
+    `patch`/`pin`/`pinDigest`/`digest`, and `@monotide/canon` `minor`/`patch`, auto-merging once every reference is
+    `>=0.63.0` and holding the batch if any `<0.63.0` reference remains) into one daily pull request (`all non-major
+    dependencies`, `platformAutomerge: true`, `rebaseWhen: "conflicted"`), keeps SemVer-breaking `0.x` minor updates in
+    a separate review PR (`0.x minor dependencies`, `automerge: false`), keeps the coupled `typescript toolchain` atomic
+    across update types so `0.x` `@effect/tsgo` and `>=1.0` TypeScript/Oxlint never split, scopes the remaining coupled
+    toolchain groups (`bun toolchain`, `rust toolchain`, `effect`, `flutter and dart`) to `major` upgrades, and drops
+    non-security `prConcurrentLimit: 0` / `prHourlyLimit: 0` overrides. Repositories with human-reviewed packages that
+    previously set `automerge: false` without a `groupName` must set an explicit `groupName` (or `null`) to stay out
+    of the daily batch.
 - `fixtures/rust/Cargo.toml`: aligns `rust-version` to `1.101.0` to match `fixtures/rust/rust-toolchain.toml`.
 
 ## v1.14.0 - 2026-12-28
