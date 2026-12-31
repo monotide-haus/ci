@@ -151,6 +151,48 @@ jobs:
           cache: ${{ inputs.cache }}
           working-directory: ${{ inputs.working-directory }}
 
+      - name: Check bun.lock has no non-public registry URLs (public repositories)
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true' && github.event.repository.private == false && github.event.repository.visibility == 'public'
+        run: |
+          bun - <<'EOF'
+          import { existsSync, readFileSync } from "node:fs";
+          if (!existsSync("bun.lock")) process.exit(0);
+          const ALLOWED = new Set([
+            "registry.npmjs.org",
+            "npm.pkg.github.com",
+            "jsr.io",
+            "github.com",
+            "codeload.github.com",
+            "raw.githubusercontent.com",
+          ]);
+          const lock = Bun.JSONC.parse(readFileSync("bun.lock", "utf8"));
+          const bad = [];
+          const checkUrl = (pkg, raw) => {
+            let host = "";
+            try {
+              host = new URL(raw).hostname.toLowerCase();
+            } catch {
+              bad.push(`${pkg}: ${raw}`);
+              return;
+            }
+            if (!ALLOWED.has(host)) bad.push(`${pkg}: ${raw}`);
+          };
+          for (const [pkg, entry] of Object.entries(lock?.packages ?? {})) {
+            if (!Array.isArray(entry)) continue;
+            if (typeof entry[1] === "string" && entry[1] !== "") checkUrl(pkg, entry[1]);
+            if (typeof entry[0] === "string") {
+              for (const m of entry[0].matchAll(/(?:https?|ssh|git(?:\+ssh|\+https)?):\/\/[^\s"'<>]+/g)) {
+                checkUrl(pkg, m[0]);
+              }
+            }
+          }
+          if (bad.length > 0) {
+            console.error("::error file=bun.lock::public repository bun.lock contains non-public registry URL(s)");
+            for (const line of bad.slice(0, 20)) console.error(`::error file=bun.lock::${line}`);
+            process.exit(1);
+          }
+          EOF
+
       - name: bun install
         if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
         env:

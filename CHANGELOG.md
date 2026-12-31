@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## v1.15.0 - 2027-01-01
+
+`actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.2, `effect-ts` 38.0.1, `rust` 11.0.0, `stack-standard`
+11.0.0 and `writing` 3.1.5. Four packs move to a new major (`cli-design` 4 to 5, `effect-ts` 34 to 38, `rust` 9 to 11,
+`stack-standard` 9 to 11): write the new versions in `.agent-packs.yaml` in the pull request that moves the action to
+this release, or those checks stop with exit 2. `docs` and `writing` keep their major.
 
 ### Added
 
+- `ts.yml`: checks `bun.lock` on public repositories (`github.event.repository.private == false`) before `bun install`
+  and fails when any locked package references a non-public registry host (only empty default registry or public hosts
+  such as `registry.npmjs.org`, `npm.pkg.github.com`, `jsr.io`, and GitHub are allowed).
 - Renovate preset (`renovate/default.json`): five regex `customManagers` track Bun (`ARG BUN_VERSION` in `Dockerfile` /
   `*.Dockerfile` / `Dockerfile.<variant>`, `bun = "..."` in non-standard `*-mise.toml` / `mise-*.toml`, and
   `bun_version = "..."` in `*.pkrvars.hcl`) and Rust (`ARG RUST_VERSION` / `ARG RUST_TOOLCHAIN` in Dockerfiles and
@@ -11,6 +19,21 @@
 
 ### Changed
 
+- `actions/pack-check` updates all six vendored packs:
+  - `cli-design` 4.1.0 to 5.0.2: drops `verb-set` and its `verbs` / `verbExempt` config keys (remove them from
+    `.agent-packs.yaml` when upgrading to 5.x).
+  - `docs` 14.1.0 to 14.5.2: makes `design` `areas[].decisionIds` optional, extends vocabulary schema fields, and adds
+    optional `data.skipped` in `--json` output.
+  - `effect-ts` 34.4.0 to 38.0.1: adds frontend Effect rules (`no-isolated-atom-registry`,
+    `no-use-sync-external-store`, `no-manual-live-flag`), cross-file Bun toolchain check
+    (`stack-toolchain-consistency`), `lint-scope` (`vp lint` / `oxlint` coverage, stripping agent-mode env vars when
+    spawning linters), `scopes.browserEffect` with bounded `browserEffectDefer`, `schemaClassMissingBrand: "error"`,
+    and drops `multipleEffectProvide` entry/test exemptions.
+  - `rust` 9.1.0 to 11.0.0: adds cross-file Rust/Bun toolchain check (`stack-toolchain-consistency`, Rust 1.101.0)
+    including Dockerfile `ARG <IMAGE>=rust:...` and `COPY --from=rust:...`.
+  - `stack-standard` 9.2.0 to 11.0.0: adds warning-only `stack-agents-md-lines` and blocking
+    `stack-toolchain-consistency` (Bun 1.5.0 / Rust 1.101.0), and refreshes `stack-matrix.json`.
+  - `writing` 3.1.0 to 3.1.5: updates bundled shared check runtime (`data.skipped` and toolchain checks).
 - Renovate preset (`renovate/default.json`):
   - Sets top-level `schedule` to `["* 1-6 * * *"]` (`Asia/Seoul`, 01:00–06:59 KST) and `lockFileMaintenance` to
     `["* 1-6 * * 1"]` (Mondays 01:00–06:59 KST) so dependency PRs only open once a day in off-hours and do not queue

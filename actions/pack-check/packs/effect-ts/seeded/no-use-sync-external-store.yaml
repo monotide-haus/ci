@@ -1,0 +1,26 @@
+{
+  "check": "no-use-sync-external-store",
+  "rules": [
+    "FE-3"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_lynx_react_use_sync_external_store.ts",
+      "content": "import \"@lynx-js/react\";\nimport { useSyncExternalStore } from \"react\";\nexport const read = (subscribe: () => () => void, snap: () => number) =>\n  useSyncExternalStore(subscribe, snap);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_lynx_atom_react.ts",
+      "content": "import \"@lynx-js/react\";\nimport { useAtomValue } from \"@effect/atom-react\";\nexport const read = useAtomValue;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_lynx_own_use_sync_external_store.ts",
+      "content": "import { useSyncExternalStore } from \"@lynx-js/react\";\nexport const read = (subscribe: () => () => void, snap: () => number) =>\n  useSyncExternalStore(subscribe, snap);\n",
+      "expect": "pass"
+    }
+  ]
+}

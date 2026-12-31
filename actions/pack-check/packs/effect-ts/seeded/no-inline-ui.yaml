@@ -39,6 +39,12 @@
       "file": "__seeded_inline_ui_passthrough.ts",
       "content": "export const serve = (bytes: Uint8Array, contentType: string): Response => new Response(bytes, { headers: { \"content-type\": contentType } });\n",
       "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_inline_ui_mime_lookup.ts",
+      "content": "export const isHtml = (ct: string): boolean => ct === \"text/html\" || ct.startsWith(\"text/html\");\nexport const MIME_BY_EXT: Record<string, string> = { html: \"text/html\", txt: \"text/plain\" };\n",
+      "expect": "pass"
     }
   ]
 }

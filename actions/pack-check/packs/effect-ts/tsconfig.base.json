@@ -52,9 +52,10 @@
           // Schema.Number admits NaN and ±Infinity, which no wire number may be: Schema.Finite (or Int)
           "schemaNumber": "error",
           "preferTypedSchemaDecoder": "error",
-          // every flagged class is a Schema.TaggedError, nominal by its unique literal _tag (the pack's tagged-error-tags)
-          "schemaClassMissingBrand": "off"
+          // enforce nominal brand on untagged Schema.Class, Schema.Error and Schema.Opaque (TaggedClass/TaggedError are nominal by _tag)
+          "schemaClassMissingBrand": "error"
         },
+        "brandedSchemaClasses": ["Class", "Error", "Opaque"],
         // the experimental modules used all the same
         "allowedExperimentalApis": [
           "effect/ai/AgUi",
@@ -143,13 +144,23 @@
             }
           },
           {
-            // composition roots and tests provide layers by hand
+            // composition roots provide layers by hand
             "include": [
               "${configDir}/apps/*/src/main.ts",
               "${configDir}/apps/*/src/**/app-layer.ts",
-              "${configDir}/**/test/**/*.ts",
               "${configDir}/../../apps/*/src/main.ts",
-              "${configDir}/../../apps/*/src/**/app-layer.ts",
+              "${configDir}/../../apps/*/src/**/app-layer.ts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "strictEffectProvide": "off"
+              }
+            }
+          },
+          {
+            // tests provide layers by hand and decode test fixtures
+            "include": [
+              "${configDir}/**/test/**/*.ts",
               "${configDir}/../../modules/**/test/**/*.ts",
               "${configDir}/../../packages/**/test/**/*.ts",
               "${configDir}/../../apps/**/test/**/*.ts"
@@ -157,7 +168,6 @@
             "options": {
               "diagnosticSeverity": {
                 "strictEffectProvide": "off",
-                "multipleEffectProvide": "off",
                 "preferTypedSchemaDecoder": "off"
               }
             }

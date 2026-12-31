@@ -6330,6 +6330,10 @@ function statSync(path, options) {
   const found = stats.ask(path, () => diskStat(path, { throwIfNoEntry: false }));
   return found === undefined && options === undefined ? diskStat(path) : found;
 }
+function lstatSync(path, options) {
+  const found = links.ask(path, () => diskLstat(path, { throwIfNoEntry: false }));
+  return found === undefined && options === undefined ? diskLstat(path) : found;
+}
 function readdirSync(path, options) {
   return options === undefined ? names.ask(path, () => diskReaddir(path)).slice() : entries.ask(path, () => diskReaddir(path, options)).slice();
 }
@@ -6670,7 +6674,8 @@ async function runNegativeControls(packName, definition, config, context, resolv
   const probeContext = {
     decisions: undefined,
     skillDir: context.skillDir,
-    ...context.today !== undefined ? { today: context.today } : {}
+    ...context.today !== undefined ? { today: context.today } : {},
+    ...context.hostRoot !== undefined ? { hostRoot: context.hostRoot } : {}
   };
   for (const probe of probes) {
     if (off.has(probe.check)) {
@@ -7327,8 +7332,14 @@ function naming(run, check, rules, path, output) {
 function judge(run, check, seed, rules, path, { exitCode, output }) {
   const named = naming(run, check, rules, path, output);
   const warned = seed.expect === "warn" && exitCode === 1 && named.length > 0 && named.every((line) => line.startsWith("warning: "));
-  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught: warned || seedCaught(seed.expect, exitCode, named.length > 0), exitCode };
-  return outcome.caught ? outcome : { ...outcome, blockers: blockersOn(run.pack, path, output) };
+  const own = `pack-${run.pack}: `;
+  const stopped = output.split(`
+`).find((line) => line.startsWith(own) && /^[A-Z][A-Z_]+: /.test(line.slice(own.length)));
+  const caught = warned || seedCaught(seed.expect, exitCode, named.length > 0) && !(seed.expect === "pass" && stopped !== undefined);
+  const outcome = { check, scope: seed.scope, path, expect: seed.expect, caught, exitCode };
+  if (caught)
+    return outcome;
+  return { ...outcome, blockers: blockersOn(run.pack, path, output), ...stopped === undefined ? {} : { stopped } };
 }
 function blockersOn(pack, path, output) {
   return output.split(`
@@ -7602,7 +7613,8 @@ function emitCheckOutput(pack, options, config, params) {
       ...probes !== undefined ? { probes } : {},
       analysed,
       ...params.marked !== undefined ? { marked: params.marked } : {},
-      ...params.read !== undefined ? { read: params.read } : {}
+      ...params.read !== undefined ? { read: params.read } : {},
+      ...params.skipped !== undefined ? { skipped: params.skipped } : {}
     };
     const body = ok ? { data } : {
       data,
@@ -7690,7 +7702,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
   const runContext = {
     decisions,
     skillDir: skillDir(pack.definition.packageRoot, pack.definition.skill),
-    today
+    today,
+    hostRoot: options.root
   };
   let probes;
   if (pack.definition.negativeControls !== undefined && pack.definition.negativeControls.length > 0) {
@@ -7779,7 +7792,8 @@ async function check(pack, options, { today, env, rulings, only: asked }) {
     probes,
     analysed: result.analysed,
     marked: result.marked,
-    read: result.read
+    read: result.read,
+    skipped: result.skipped
   });
 }
 async function checkHere(definition, root, runtime) {
@@ -7882,6 +7896,8 @@ async function seed(pack, options, runtime) {
   } else {
     for (const o of outcomes)
       console.log(`${o.caught ? "ok  " : "MISS"} ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (exit ${o.exitCode})`);
+    for (const why of new Set(missed.flatMap((one) => one.stopped === undefined ? [] : [one.stopped])))
+      console.error(`the check could not run: ${why}`);
     for (const o of skipped)
       console.log(`skip ${pack.name}/${o.check} ${o.expect} ${o.scope} ${o.path} (${o.reason})`);
     const off = skipped.filter((one) => one.need === undefined).length;
@@ -8607,7 +8623,7 @@ var DEFAULT_STACK_POLICY = {
   }
 };
 // tools/kit/src/stack-scans.ts
-import { join as join12 } from "path";
+import { join as join13 } from "path";
 
 // tools/kit/src/manifests.ts
 import { basename as basename2, join as join10, relative as relative4, sep as sep4 } from "path";
@@ -8886,6 +8902,447 @@ function createWaiverAuditSession(root, packName, config, today) {
   };
 }
 
+// tools/kit/src/stack-toolchain.ts
+import { join as join12 } from "path";
+var EXACT_SEMVER = /^(\d+\.\d+\.\d+)$/;
+var EXACT_SEMVER_OPTIONAL_V = /^v?(\d+\.\d+\.\d+)$/;
+var PINNED_ENGINE_SEMVER = /^[=^~]?v?(\d+\.\d+\.\d+)(?:[-+].+)?$/;
+var BUN_PACKAGE_MANAGER = /^bun@v?(\d+\.\d+\.\d+)(?:[-+].+)?$/;
+var EXCLUDED_DOCKERFILE_EXTS = [
+  ".md",
+  ".txt",
+  ".tpl",
+  ".dockerignore",
+  ".json",
+  ".yml",
+  ".yaml"
+];
+var COMPOSE_FILE = /^(?:docker-)?compose[^/]*\.ya?ml$/i;
+var WORKFLOW_PATH = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+var DOCKER_ARG_BUN = /^\s*ARG\s+BUN_VERSION\s*=\s*["']?v?(\d+\.\d+\.\d+)(?:[-+][^\s"']*)?["']?(?:\s*(?:#.*)?$)/;
+var DOCKER_ARG_BUN_IMAGE = /^\s*ARG\s+([A-Z0-9_]+)\s*=\s*["']?(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s"']*)?["']?(?:\s*(?:#.*)?$)/i;
+var DOCKER_FROM_BUN = /^\s*FROM\s+(?:--\S+\s+)*(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var DOCKER_COPY_FROM_BUN = /^\s*COPY\s+(?:--(?!from=)[a-z-]+(?:=\S+)?\s+)*--from=(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var DOCKER_ARG_RUST = /^\s*ARG\s+(RUST_VERSION|RUST_TOOLCHAIN)\s*=\s*["']?v?(\d+\.\d+\.\d+)(?:[-+][^\s"']*)?["']?(?:\s*(?:#.*)?$)/;
+var DOCKER_ARG_RUST_IMAGE = /^\s*ARG\s+([A-Z0-9_]+)\s*=\s*["']?(?:[a-z0-9._-]+(?::\d+)?\/)*rust:v?(\d+\.\d+\.\d+)(?:[-@][^\s"']*)?["']?(?:\s*(?:#.*)?$)/i;
+var DOCKER_FROM_RUST = /^\s*FROM\s+(?:--\S+\s+)*(?:[a-z0-9._-]+(?::\d+)?\/)*rust:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var DOCKER_COPY_FROM_RUST = /^\s*COPY\s+(?:--(?!from=)[a-z-]+(?:=\S+)?\s+)*--from=(?:[a-z0-9._-]+(?::\d+)?\/)*rust:v?(\d+\.\d+\.\d+)(?:[-@][^\s]*)?(?:\s|$)/i;
+var PKRVARS_BUN = /^\s*bun_version\s*=\s*["']v?(\d+\.\d+\.\d+)["']/;
+var TOOL_VERSIONS_LINE = /^\s*(bun|rust)\s+v?(\d+\.\d+\.\d+)(?:\s|#|$)/;
+var WORKFLOW_BUN_VERSION = /^\s*bun-version\s*:\s*["']?v?(\d+\.\d+\.\d+)["']?(?:\s*(?:#.*)?$)/;
+var COMPOSE_OVEN_BUN = /(?:[a-z0-9._-]+(?::\d+)?\/)*oven\/bun:v?(\d+\.\d+\.\d+)(?:[-@][^\s"']*)?(?=[\s"']|$)/i;
+var CANONICAL_TOOLCHAIN_VERSIONS = {
+  bun: "1.5.0",
+  rust: "1.101.0"
+};
+function standardToolchainVersions() {
+  return CANONICAL_TOOLCHAIN_VERSIONS;
+}
+function isDockerfileName(baseName) {
+  const lower = baseName.toLowerCase();
+  if (EXCLUDED_DOCKERFILE_EXTS.some((ext) => lower.endsWith(ext)))
+    return false;
+  return baseName === "Dockerfile" || baseName.endsWith(".Dockerfile") && baseName.length > ".Dockerfile".length || baseName.startsWith("Dockerfile.");
+}
+function isMiseFileName(baseName) {
+  return baseName === "mise.toml" || baseName === ".mise.toml" || baseName.endsWith("-mise.toml") || baseName.startsWith("mise-") && baseName.endsWith(".toml");
+}
+function isComposeFileName(baseName) {
+  return COMPOSE_FILE.test(baseName);
+}
+function isWorkflowPath(relPath) {
+  return WORKFLOW_PATH.test(relPath);
+}
+function isToolchainCandidateFile(relPath) {
+  const base = relPath.split("/").pop() ?? relPath;
+  return base === "package.json" || base === "rust-toolchain.toml" || base === "Cargo.toml" || base === ".bun-version" || base === ".tool-versions" || base.endsWith(".pkrvars.hcl") || isDockerfileName(base) || isMiseFileName(base) || isComposeFileName(base) || isWorkflowPath(relPath);
+}
+function extractFromPackageJson(file, text, out) {
+  const parsed = Bun.YAML.parse(text);
+  if (!isRecord(parsed))
+    return;
+  const pm = parsed["packageManager"];
+  if (typeof pm === "string") {
+    const match = BUN_PACKAGE_MANAGER.exec(pm.trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: lineMatching(text, /"packageManager"\s*:\s*"/),
+        source: "packageManager",
+        version: match[1]
+      });
+    }
+  }
+  const devEngines = parsed["devEngines"];
+  if (!isRecord(devEngines))
+    return;
+  const devPm = devEngines["packageManager"];
+  const items = Array.isArray(devPm) ? devPm : devPm !== undefined ? [devPm] : [];
+  for (const item of items) {
+    if (!isRecord(item) || item["name"] !== "bun" || typeof item["version"] !== "string") {
+      continue;
+    }
+    const match = PINNED_ENGINE_SEMVER.exec(item["version"].trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: lineMatching(text, /"devEngines"\s*:/),
+        source: "devEngines.packageManager",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromDockerfile(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#"))
+      continue;
+    const bunArg = DOCKER_ARG_BUN.exec(raw);
+    if (bunArg?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "ARG BUN_VERSION",
+        version: bunArg[1]
+      });
+      continue;
+    }
+    const bunImageArg = DOCKER_ARG_BUN_IMAGE.exec(raw);
+    if (bunImageArg?.[1] !== undefined && bunImageArg[2] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: `ARG ${bunImageArg[1]}`,
+        version: bunImageArg[2]
+      });
+      continue;
+    }
+    const bunFrom = DOCKER_FROM_BUN.exec(raw);
+    if (bunFrom?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "FROM oven/bun",
+        version: bunFrom[1]
+      });
+      continue;
+    }
+    const bunCopyFrom = DOCKER_COPY_FROM_BUN.exec(raw);
+    if (bunCopyFrom?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "COPY --from=oven/bun",
+        version: bunCopyFrom[1]
+      });
+      continue;
+    }
+    const rustArg = DOCKER_ARG_RUST.exec(raw);
+    if (rustArg?.[1] !== undefined && rustArg[2] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: `ARG ${rustArg[1]}`,
+        version: rustArg[2]
+      });
+      continue;
+    }
+    const rustImageArg = DOCKER_ARG_RUST_IMAGE.exec(raw);
+    if (rustImageArg?.[1] !== undefined && rustImageArg[2] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: `ARG ${rustImageArg[1]}`,
+        version: rustImageArg[2]
+      });
+      continue;
+    }
+    const rustFrom = DOCKER_FROM_RUST.exec(raw);
+    if (rustFrom?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: "FROM rust",
+        version: rustFrom[1]
+      });
+      continue;
+    }
+    const rustCopyFrom = DOCKER_COPY_FROM_RUST.exec(raw);
+    if (rustCopyFrom?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: i + 1,
+        source: "COPY --from=rust",
+        version: rustCopyFrom[1]
+      });
+    }
+  }
+}
+function miseEntryVersion(entry) {
+  if (typeof entry === "string") {
+    return EXACT_SEMVER_OPTIONAL_V.exec(entry.trim())?.[1];
+  }
+  if (isRecord(entry) && typeof entry["version"] === "string") {
+    return EXACT_SEMVER_OPTIONAL_V.exec(entry["version"].trim())?.[1];
+  }
+  return;
+}
+function extractFromMise(file, text, out) {
+  let parsed;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch {
+    const lines = text.split(`
+`);
+    for (let i = 0;i < lines.length; i += 1) {
+      const raw = lines[i] ?? "";
+      const trimmed = raw.trim();
+      if (trimmed === "" || trimmed.startsWith("#"))
+        continue;
+      const m = /^\s*(?:"(bun|rust)"|'(bun|rust)'|(bun|rust))\s*=\s*["']v?(\d+\.\d+\.\d+)["']/.exec(raw);
+      const matchedTool = m?.[1] ?? m?.[2] ?? m?.[3];
+      if ((matchedTool === "bun" || matchedTool === "rust") && m?.[4] !== undefined) {
+        out.push({
+          tool: matchedTool,
+          file,
+          line: i + 1,
+          source: `mise.${matchedTool}`,
+          version: m[4]
+        });
+      }
+    }
+    return;
+  }
+  if (!isRecord(parsed))
+    return;
+  const toolsTable = isRecord(parsed["tools"]) ? parsed["tools"] : undefined;
+  for (const tool of ["bun", "rust"]) {
+    const entry = toolsTable !== undefined ? toolsTable[tool] : parsed[tool];
+    const version = miseEntryVersion(entry);
+    if (version !== undefined) {
+      out.push({
+        tool,
+        file,
+        line: lineMatching(text, new RegExp(`^\\s*(?:"${tool}"|'${tool}'|${tool})\\s*=`)),
+        source: `mise.${tool}`,
+        version
+      });
+    }
+  }
+}
+function extractFromPkrvars(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith("//"))
+      continue;
+    const match = PKRVARS_BUN.exec(raw);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "bun_version",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromBunVersion(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const trimmed = (lines[i] ?? "").trim();
+    if (trimmed === "" || trimmed.startsWith("#"))
+      continue;
+    const match = EXACT_SEMVER_OPTIONAL_V.exec(trimmed);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: ".bun-version",
+        version: match[1]
+      });
+    }
+    break;
+  }
+}
+function extractFromToolVersions(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#"))
+      continue;
+    const match = TOOL_VERSIONS_LINE.exec(raw);
+    if (match?.[1] !== undefined && match[2] !== undefined) {
+      const tool = match[1] === "rust" ? "rust" : "bun";
+      out.push({
+        tool,
+        file,
+        line: i + 1,
+        source: ".tool-versions",
+        version: match[2]
+      });
+    }
+  }
+}
+function extractFromWorkflow(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#") || raw.includes("${{"))
+      continue;
+    const match = WORKFLOW_BUN_VERSION.exec(raw);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "bun-version",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromCompose(file, text, out) {
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i += 1) {
+    const raw = lines[i] ?? "";
+    const withoutComment = raw.replace(/(?:^|\s)#.*$/, "");
+    const trimmed = withoutComment.trim();
+    if (trimmed === "" || withoutComment.includes("${"))
+      continue;
+    const match = COMPOSE_OVEN_BUN.exec(withoutComment);
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "bun",
+        file,
+        line: i + 1,
+        source: "oven/bun",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromRustToolchain(file, text, out) {
+  let parsed;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch {
+    return;
+  }
+  if (!isRecord(parsed))
+    return;
+  const toolchain = isRecord(parsed["toolchain"]) ? parsed["toolchain"] : parsed;
+  const channel = toolchain["channel"];
+  if (typeof channel === "string") {
+    const match = EXACT_SEMVER.exec(channel.trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: lineMatching(text, /^\s*channel\s*=/),
+        source: "toolchain.channel",
+        version: match[1]
+      });
+    }
+  }
+}
+function extractFromCargoToml(file, text, out) {
+  let parsed;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch {
+    return;
+  }
+  if (!isRecord(parsed))
+    return;
+  const sections = [
+    [
+      "workspace.package.rust-version",
+      isRecord(parsed["workspace"]) && isRecord(parsed["workspace"]["package"]) ? parsed["workspace"]["package"]["rust-version"] : undefined
+    ],
+    [
+      "package.rust-version",
+      isRecord(parsed["package"]) ? parsed["package"]["rust-version"] : undefined
+    ]
+  ];
+  for (const [source, value] of sections) {
+    if (typeof value !== "string")
+      continue;
+    const match = EXACT_SEMVER.exec(value.trim());
+    if (match?.[1] !== undefined) {
+      out.push({
+        tool: "rust",
+        file,
+        line: lineMatching(text, /^\s*rust-version\s*=/),
+        source,
+        version: match[1]
+      });
+    }
+  }
+}
+function extractToolchainDeclarationsFromFile(relPath, text) {
+  const base = relPath.split("/").pop() ?? relPath;
+  const out = [];
+  if (base === "package.json") {
+    extractFromPackageJson(relPath, text, out);
+  } else if (base === "rust-toolchain.toml") {
+    extractFromRustToolchain(relPath, text, out);
+  } else if (base === "Cargo.toml") {
+    extractFromCargoToml(relPath, text, out);
+  } else if (base === ".bun-version") {
+    extractFromBunVersion(relPath, text, out);
+  } else if (base === ".tool-versions") {
+    extractFromToolVersions(relPath, text, out);
+  } else if (base.endsWith(".pkrvars.hcl")) {
+    extractFromPkrvars(relPath, text, out);
+  } else if (isDockerfileName(base)) {
+    extractFromDockerfile(relPath, text, out);
+  } else if (isMiseFileName(base)) {
+    extractFromMise(relPath, text, out);
+  } else if (isComposeFileName(base)) {
+    extractFromCompose(relPath, text, out);
+  } else if (isWorkflowPath(relPath)) {
+    extractFromWorkflow(relPath, text, out);
+  }
+  return out;
+}
+var TOOLCHAIN_DEFAULT_EXCLUDES = ["legacy/**", "**/legacy/**"];
+function collectToolchainDeclarations(root, exclude = []) {
+  const effectiveExclude = [...TOOLCHAIN_DEFAULT_EXCLUDES, ...exclude];
+  const files = walkFirstPartyFiles(root, (name) => name === "package.json" || name === "rust-toolchain.toml" || name === "Cargo.toml" || name === ".bun-version" || name === ".tool-versions" || name.endsWith(".pkrvars.hcl") || isDockerfileName(name) || isMiseFileName(name) || isComposeFileName(name) || name.endsWith(".yml") || name.endsWith(".yaml"), effectiveExclude).filter(isToolchainCandidateFile);
+  const declarations = [];
+  for (const file of files) {
+    const base = file.split("/").pop() ?? file;
+    const text = base === "package.json" || base === "Cargo.toml" ? readManifest(root, file) : readFileSync2(join12(root, file), "utf8");
+    declarations.push(...extractToolchainDeclarationsFromFile(file, text));
+  }
+  return { examinedFiles: files.length, declarations };
+}
+
 // tools/kit/src/stack-scans.ts
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -9104,7 +9561,7 @@ function scanNoDeprecatedScope(root, collected, exclude, policy, session) {
     });
   }
   let miseCount = 0;
-  const misePath = join12(root, "mise.toml");
+  const misePath = join13(root, "mise.toml");
   if (existsSync2(misePath) && !matchesExclude("mise.toml", exclude)) {
     miseCount = 1;
     const text = readFileSync2(misePath, "utf8");
@@ -9175,12 +9632,55 @@ function scanRustBannedCrates(root, exclude, policy, session) {
   }
   return cargoFiles.length;
 }
+function preferredAnchor(tool, decls, standard) {
+  const ssotFile = tool === "bun" ? "package.json" : "rust-toolchain.toml";
+  return decls.find((d) => d.file === ssotFile && d.version === standard) ?? decls.find((d) => d.version === standard) ?? decls.find((d) => d.file === ssotFile) ?? decls[0];
+}
+function toolsForPack(packName) {
+  if (packName === "effect-ts")
+    return ["bun"];
+  if (packName === "rust")
+    return ["rust"];
+  return ["bun", "rust"];
+}
+function scanToolchainConsistency(root, exclude, session, tools = ["bun", "rust"], standards = standardToolchainVersions()) {
+  const collected = collectToolchainDeclarations(root, exclude);
+  const seen = new Set;
+  for (const tool of tools) {
+    const decls = collected.declarations.filter((d) => d.tool === tool);
+    const anchor = preferredAnchor(tool, decls, standards[tool]);
+    if (anchor === undefined)
+      continue;
+    const standard = standards[tool];
+    const uniqueVersions = new Set(decls.map((d) => d.version));
+    const hasMismatch = uniqueVersions.size > 1;
+    for (const decl of decls) {
+      if (decl.version === standard)
+        continue;
+      const conflictsAnchor = hasMismatch && decl.version !== anchor.version;
+      const codeKind = conflictsAnchor ? "toolchain-mismatch" : "toolchain-version-drift";
+      const key = `${formatObservedEntry("stack-toolchain-consistency", decl.file, decl.source, tool, codeKind)}|${decl.version}|${decl.line}`;
+      if (seen.has(key))
+        continue;
+      seen.add(key);
+      const message = conflictsAnchor ? `${tool} toolchain mismatch: ${decl.file} (${decl.source}) declares ${decl.version}, conflicting with ${anchor.file} (${anchor.version}) and stack-matrix standard ${standard}. hint: align ${tool} to ${standard} across all toolchain files` : `${tool} toolchain version ${decl.version} in ${decl.file} (${decl.source}) differs from stack-matrix standard ${standard}. hint: update ${tool} to ${standard}`;
+      session.record("stack-toolchain-consistency", decl.file, decl.source, tool, codeKind, {
+        check: "stack-toolchain-consistency",
+        path: decl.file,
+        line: decl.line,
+        message
+      });
+    }
+  }
+  return collected.examinedFiles;
+}
 var STACK_POLICY_SCANS = {
   "stack-banned-packages": ({ manifests, policy, session }) => scanBannedPackages(manifests(), policy, session),
   "stack-single-schema": ({ manifests, policy, session }) => scanSingleSchemaTool(manifests(), policy, session),
   "stack-no-second-lint": ({ root, manifests, exclude, policy, session }) => scanNoSecondLintTool(root, manifests(), exclude, policy, session),
   "stack-no-deprecated-scope": ({ root, manifests, exclude, policy, session }) => scanNoDeprecatedScope(root, manifests(), exclude, policy, session),
-  "stack-banned-crates": ({ root, exclude, policy, session }) => scanRustBannedCrates(root, exclude, policy, session)
+  "stack-banned-crates": ({ root, exclude, policy, session }) => scanRustBannedCrates(root, exclude, policy, session),
+  "stack-toolchain-consistency": ({ root, packName, exclude, session }) => scanToolchainConsistency(root, exclude, session, toolsForPack(packName))
 };
 var isStackPolicyCheck = (check) => Object.hasOwn(STACK_POLICY_SCANS, check);
 
@@ -9191,6 +9691,7 @@ function runStackPolicyChecks(root, packName, config, options) {
   let collected;
   const input = {
     root,
+    packName,
     exclude,
     policy: options.policy ?? DEFAULT_STACK_POLICY,
     session,
@@ -9343,6 +9844,95 @@ function tsStackPolicyNegativeControls() {
     }
   ];
 }
+function toolchainConsistencyNegativeControls(expectedRule, stacks = ["bun", "rust"]) {
+  const { bun, rust } = standardToolchainVersions();
+  const probes = [];
+  if (stacks.includes("bun")) {
+    probes.push({
+      id: "toolchain-consistency-bun-mismatch-must-fail",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-fail",
+      expectedMessage: /bun toolchain mismatch: mise\.toml/,
+      files: {
+        "package.json": JSON.stringify({
+          name: "probe-bun-mismatch",
+          private: true,
+          packageManager: `bun@${bun}`
+        }),
+        "mise.toml": `[tools]
+bun = "1.4.5"
+`
+      }
+    }, {
+      id: "toolchain-consistency-bun-aligned-must-pass",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-pass",
+      files: {
+        "package.json": JSON.stringify({
+          name: "probe-bun-clean",
+          private: true,
+          packageManager: `bun@${bun}`
+        }),
+        "mise.toml": `[tools]
+bun = "${bun}"
+`,
+        "Dockerfile.md": `# docs only
+FROM oven/bun:1.2.0
+`,
+        ".github/workflows/ci.yml": `jobs:
+  test:
+    steps:
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: \${{ steps.bun.outputs.version }}
+`
+      }
+    });
+  }
+  if (stacks.includes("rust")) {
+    probes.push({
+      id: "toolchain-consistency-rust-mismatch-must-fail",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-fail",
+      expectedMessage: /rust toolchain mismatch: Dockerfile/,
+      files: {
+        "Cargo.toml": `[package]
+name = "probe-rust-mismatch"
+version = "0.1.0"
+`,
+        "rust-toolchain.toml": `[toolchain]
+channel = "${rust}"
+`,
+        Dockerfile: `FROM rust:1.100.0-slim
+`
+      }
+    }, {
+      id: "toolchain-consistency-rust-aligned-must-pass",
+      check: "stack-toolchain-consistency",
+      expectedRule,
+      kind: "must-pass",
+      files: {
+        "rust-toolchain.toml": `[toolchain]
+channel = "${rust}"
+`,
+        "Cargo.toml": `[package]
+name = "probe-rust"
+version = "0.1.0"
+rust-version = "1.99"
+`,
+        Dockerfile: `FROM rust:${rust}-slim
+`,
+        "Dockerfile.md": `# docs only
+FROM rust:1.95.0
+`
+      }
+    });
+  }
+  return probes;
+}
 // tools/kit/src/test-path.ts
 var TEST_PATH = /(?:^|\/)(?:tests?|__tests__|fixtures|__fixtures__)\/|\.test\.[^/]+$/;
 var isTestPath = (path) => TEST_PATH.test(path);
@@ -9373,17 +9963,17 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/effect-ts/checks/src/pack.ts
-import { join as join30, posix as posix14 } from "path";
+import { join as join34, posix as posix16 } from "path";
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "34.4.0",
+  version: "38.0.1",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
   dependencies: {
     "pack-kit": "workspace:*",
-    "oxc-parser": "0.164.0"
+    "oxc-parser": "0.165.1"
   },
   pack: { external: ["oxc-parser"], ship: ["tsconfig.compiler.json", "tsconfig.base.json", "vite-preset.js", "vite-preset.d.ts", "oxlint-restricted-imports.gen.json"] }
 };
@@ -9392,6 +9982,14 @@ var package_default = {
 var INTERNAL_LINT_CONFIG = {};
 
 // packs/effect-ts/checks/src/config.ts
+var BROWSER_EFFECT_DEFERRABLE_RULES = [
+  "effect-run-only-at-entry",
+  "env-only-at-entry",
+  "silent-drop",
+  "no-ambient-time",
+  "numeric-duration",
+  "hand-retry"
+];
 var MAX_FILE_LINES_DEFAULT = 900;
 var MAX_FILE_LINES_WARN = 600;
 var DEFAULT_GENERATED_EXEMPT = ["**/generated/**", "**/*.gen.ts", "**/*.gen.tsx"];
@@ -9420,6 +10018,26 @@ var REQUIRED_IMPORTS_CONFIG_SCHEMA = array(strictObject({
   importNames: array(string2().min(1)).min(1).optional(),
   source: string2().trim().min(1)
 })).default([]);
+var LINT_SCOPE_CONFIG_SCHEMA = strictObject({
+  excludes: array(strictObject({
+    path: string2().trim().min(1),
+    kind: _enum(["generated", "approved"]).optional(),
+    reason: string2().trim().min(1),
+    generator: string2().trim().min(1).optional(),
+    approval: string2().trim().min(1).optional(),
+    expires: string2().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    issue: string2().trim().min(1).optional()
+  })).optional(),
+  command: array(string2().min(1)).min(1).optional(),
+  requireReactPlugin: boolean2().optional()
+});
+var BROWSER_EFFECT_DEFER_SCHEMA = array(strictObject({
+  rule: _enum(BROWSER_EFFECT_DEFERRABLE_RULES),
+  paths: array(string2().min(1)).min(1),
+  until: string2().regex(/^\d{4}-\d{2}-\d{2}$/, "until must be YYYY-MM-DD").refine(isValidIsoDate, "until must be a valid ISO calendar date"),
+  ticket: string2().regex(/^GT-[1-9][0-9]*$/, "ticket must be an approved decision reference (GT-<number>)"),
+  reason: string2().trim().min(1)
+})).default([]);
 var CONFIG_SCHEMA = strictObject({
   ...KIT_CONFIG_PROPERTIES,
   ...STD_CONFIG_PROPERTIES,
@@ -9443,8 +10061,10 @@ var CONFIG_SCHEMA = strictObject({
     entry: array(string2().min(1)).default(() => DEFAULT_ENTRY),
     backend: array(string2().min(1)).default(() => DEFAULT_BACKEND),
     portImplementations: array(string2().min(1)).default(() => DEFAULT_PORT_IMPLEMENTATIONS),
-    browser: globs2([])
+    browser: globs2([]),
+    browserEffect: globs2([])
   }).prefault({}),
+  browserEffectDefer: BROWSER_EFFECT_DEFER_SCHEMA,
   testGlobals: globs2(["globalThis", "global", "window", "lynx", "NativeModules"]),
   maxFileLines: createMaxFileLinesSchema(MAX_FILE_LINES_DEFAULT, DEFAULT_GENERATED_EXEMPT, true),
   layers: EFFECT_LAYERS_CONFIG_SCHEMA,
@@ -9467,17 +10087,18 @@ var CONFIG_SCHEMA = strictObject({
   ...INTERNAL_LINT_CONFIG,
   minFiles: number2().int().min(1).optional(),
   tsconfigs: globs2(["tsconfig.json"]),
-  stackPolicy: STACK_POLICY_CONFIG_SCHEMA
+  stackPolicy: STACK_POLICY_CONFIG_SCHEMA,
+  lintScope: LINT_SCOPE_CONFIG_SCHEMA.optional()
 });
 
 // packs/effect-ts/checks/src/install.ts
 import { existsSync as existsSync8, globSync, readFileSync as readFileSync9, realpathSync as realpathSync2 } from "fs";
-import { dirname as dirname3, join as join14, matchesGlob } from "path";
+import { dirname as dirname3, join as join15, matchesGlob } from "path";
 
 // packs/effect-ts/checks/src/tsconfig.ts
 import { existsSync as existsSync7, readFileSync as readFileSync8, statSync as statSync3 } from "fs";
 import { createRequire } from "module";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join13, posix as posix4, resolve as resolve2 } from "path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join14, posix as posix4, resolve as resolve2 } from "path";
 var field = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
 var isFile = (path) => existsSync7(path) && statSync3(path).isFile();
 function parseJsonc(text) {
@@ -9680,7 +10301,7 @@ function parseJsonc(text) {
 function holdsPackage(dir, spec) {
   const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
   for (let current = resolve2(dir);; current = dirname2(current)) {
-    if (isFile(join13(current, "node_modules", name, "package.json")))
+    if (isFile(join14(current, "node_modules", name, "package.json")))
       return true;
     if (dirname2(current) === current)
       return false;
@@ -9688,11 +10309,11 @@ function holdsPackage(dir, spec) {
 }
 var isPath = (spec) => spec.startsWith(".") || isAbsolute2(spec);
 function resolveExtends(dir, spec, fromFile) {
-  const within = (base) => [base, `${base}.json`, join13(base, "tsconfig.json")].find(isFile);
+  const within = (base) => [base, `${base}.json`, join14(base, "tsconfig.json")].find(isFile);
   if (isPath(spec))
     return within(resolve2(dir, spec));
   for (let current = resolve2(dir);; current = dirname2(current)) {
-    const found = within(join13(current, "node_modules", spec));
+    const found = within(join14(current, "node_modules", spec));
     if (found !== undefined)
       return found;
     if (dirname2(current) === current)
@@ -9916,11 +10537,11 @@ function readLinks(path, options, seen = new Set) {
 // packs/effect-ts/checks/src/install.ts
 var record2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
 function read(root, path) {
-  const text = readFileSync9(join14(root, path), "utf8");
+  const text = readFileSync9(join15(root, path), "utf8");
   return { path, text, json: record2(parseJsonc(text)) };
 }
 function manifests(root) {
-  if (!existsSync8(join14(root, "package.json")))
+  if (!existsSync8(join15(root, "package.json")))
     return [];
   const top = read(root, "package.json");
   const declared = top.json["workspaces"];
@@ -9942,7 +10563,7 @@ function membersOf(root, globs) {
   return [...members].sort((a, b) => a < b ? -1 : 1).map((path) => read(root, path));
 }
 function pnpmMembers(root) {
-  const path = join14(root, "pnpm-workspace.yaml");
+  const path = join15(root, "pnpm-workspace.yaml");
   if (!existsSync8(path))
     return [];
   const globs = record2(Bun.YAML.parse(readFileSync9(path, "utf8")))["packages"];
@@ -9972,8 +10593,8 @@ var turnsOn = (args, flag) => new RegExp(`(?<!\\S)--${flag}(?![\\w-])(?![= ]fals
 var turnsOff = (args, flag) => new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
 function installed(from, name) {
   for (let dir = from;; dir = dirname3(dir)) {
-    const folder = join14(dir, "node_modules", name);
-    if (existsSync8(join14(folder, "package.json"))) {
+    const folder = join15(dir, "node_modules", name);
+    if (existsSync8(join15(folder, "package.json"))) {
       const { version } = read(folder, "package.json").json;
       return { dir: realpathSync2(folder), version: typeof version === "string" ? version : "" };
     }
@@ -9987,12 +10608,12 @@ function lintScopes(cwd) {
 }
 
 // packs/effect-ts/checks/src/source.ts
-import { join as join15, relative as relative5, sep as sep5 } from "path";
+import { join as join16, relative as relative5, sep as sep5 } from "path";
 
-// node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/index.js
+// node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/index.js
 import { createRequire as createRequire3 } from "module";
 
-// node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/bindings.js
+// node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/bindings.js
 import { createRequire as createRequire2 } from "module";
 var require2 = createRequire2(import.meta.url);
 var { readFileSync: readFileSync10 } = require2("fs");
@@ -10065,8 +10686,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-android-arm64");
         const bindingPackageVersion = require2("@oxc-parser/binding-android-arm64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10081,8 +10702,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-android-arm-eabi");
         const bindingPackageVersion = require2("@oxc-parser/binding-android-arm-eabi/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10102,8 +10723,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-win32-x64-gnu");
           const bindingPackageVersion = require2("@oxc-parser/binding-win32-x64-gnu/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10118,8 +10739,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-win32-x64-msvc");
           const bindingPackageVersion = require2("@oxc-parser/binding-win32-x64-msvc/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10135,8 +10756,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-win32-ia32-msvc");
         const bindingPackageVersion = require2("@oxc-parser/binding-win32-ia32-msvc/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10151,8 +10772,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-win32-arm64-msvc");
         const bindingPackageVersion = require2("@oxc-parser/binding-win32-arm64-msvc/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10170,8 +10791,8 @@ function requireNative() {
     try {
       const binding = require2("@oxc-parser/binding-darwin-universal");
       const bindingPackageVersion = require2("@oxc-parser/binding-darwin-universal/package.json").version;
-      if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-        throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+      if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+        throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
       }
       return binding;
     } catch (e) {
@@ -10186,8 +10807,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-darwin-x64");
         const bindingPackageVersion = require2("@oxc-parser/binding-darwin-x64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10202,8 +10823,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-darwin-arm64");
         const bindingPackageVersion = require2("@oxc-parser/binding-darwin-arm64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10222,8 +10843,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-freebsd-x64");
         const bindingPackageVersion = require2("@oxc-parser/binding-freebsd-x64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10238,8 +10859,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-freebsd-arm64");
         const bindingPackageVersion = require2("@oxc-parser/binding-freebsd-arm64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10259,8 +10880,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-x64-musl");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-x64-musl/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10275,8 +10896,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-x64-gnu");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-x64-gnu/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10293,8 +10914,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-arm64-musl");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-arm64-musl/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10309,8 +10930,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-arm64-gnu");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-arm64-gnu/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10327,8 +10948,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-arm-musleabihf");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-arm-musleabihf/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10343,8 +10964,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-arm-gnueabihf");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-arm-gnueabihf/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10361,8 +10982,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-loong64-musl");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-loong64-musl/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10377,8 +10998,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-loong64-gnu");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-loong64-gnu/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10395,8 +11016,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-riscv64-musl");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-riscv64-musl/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10411,8 +11032,8 @@ function requireNative() {
         try {
           const binding = require2("@oxc-parser/binding-linux-riscv64-gnu");
           const bindingPackageVersion = require2("@oxc-parser/binding-linux-riscv64-gnu/package.json").version;
-          if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-            throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+            throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
           return binding;
         } catch (e) {
@@ -10428,8 +11049,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-linux-ppc64-gnu");
         const bindingPackageVersion = require2("@oxc-parser/binding-linux-ppc64-gnu/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10444,8 +11065,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-linux-s390x-gnu");
         const bindingPackageVersion = require2("@oxc-parser/binding-linux-s390x-gnu/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10464,8 +11085,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-openharmony-arm64");
         const bindingPackageVersion = require2("@oxc-parser/binding-openharmony-arm64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10480,8 +11101,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-openharmony-x64");
         const bindingPackageVersion = require2("@oxc-parser/binding-openharmony-x64/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10496,8 +11117,8 @@ function requireNative() {
       try {
         const binding = require2("@oxc-parser/binding-openharmony-arm");
         const bindingPackageVersion = require2("@oxc-parser/binding-openharmony-arm/package.json").version;
-        if (bindingPackageVersion !== "0.164.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
-          throw new Error(`Native binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+        if (bindingPackageVersion !== "0.165.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
+          throw new Error(`Native binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
         }
         return binding;
       } catch (e) {
@@ -10626,8 +11247,8 @@ if (!nativeBinding || forceWasi) {
       if (!candidateFailed) {
         if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
           const bindingPackageVersion = require2("@oxc-parser/binding-wasm32-wasi/package.json").version;
-          if (bindingPackageVersion !== "0.164.0") {
-            throw new Error(`WASI binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1") {
+            throw new Error(`WASI binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
         }
         wasiBinding = require2("@oxc-parser/binding-wasm32-wasi");
@@ -10653,8 +11274,8 @@ if (!nativeBinding || forceWasi) {
       if (!candidateFailed) {
         if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
           const bindingPackageVersion = require2("@oxc-parser/binding-wasm32-wasip1/package.json").version;
-          if (bindingPackageVersion !== "0.164.0") {
-            throw new Error(`WASI binding package version mismatch, expected 0.164.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+          if (bindingPackageVersion !== "0.165.1") {
+            throw new Error(`WASI binding package version mismatch, expected 0.165.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
           }
         }
         wasiBinding = require2("@oxc-parser/binding-wasm32-wasip1");
@@ -10698,7 +11319,7 @@ if (!nativeBinding) {
 var { Severity, ParseResult, ExportExportNameKind, ExportImportNameKind, ExportLocalNameKind, ImportNameKind, parse: parse4, parseSync, rawTransferSupported } = nativeBinding;
 var { commitBuffer, createBuffer, parseRaw, parseRawSync } = nativeBinding;
 
-// node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/wrap.js
+// node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/wrap.js
 function wrap(result) {
   const { module, comments, errors } = result;
   let programJson = result.program, program;
@@ -10736,7 +11357,7 @@ function applyFix(program, fixPath) {
   }
 }
 
-// node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/generated/visit/keys.js
+// node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/generated/visit/keys.js
 var { freeze } = Object;
 var $EMPTY = freeze([]);
 var DECORATORS__KEY__TYPE_ANNOTATION__VALUE = freeze([
@@ -10948,7 +11569,7 @@ var keys_default = freeze({
   TSUnionType: TYPES
 });
 
-// node_modules/.bun/oxc-parser@0.164.0/node_modules/oxc-parser/src-js/index.js
+// node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/index.js
 var require3 = createRequire3(import.meta.url);
 var experimentalRawTransferOptionWarningEmitted = false;
 var parseSyncRaw = null;
@@ -11107,7 +11728,7 @@ var TEST_GLOBS = [
   "**/*.stack.tsx"
 ];
 var NEVER_ENTERED = { ".git": true, node_modules: true };
-var isCargoOutput = (parent, name) => name === "target" && (existsSync2(join15(parent, "Cargo.toml")) || existsSync2(join15(parent, name, "CACHEDIR.TAG")));
+var isCargoOutput = (parent, name) => name === "target" && (existsSync2(join16(parent, "Cargo.toml")) || existsSync2(join16(parent, name, "CACHEDIR.TAG")));
 function unlessGone(read, fallback, also = []) {
   try {
     return read();
@@ -11121,7 +11742,7 @@ function listEntries(dir) {
   return unlessGone(() => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     if (!entry.isSymbolicLink())
       return [{ name: entry.name, isDirectory: entry.isDirectory() }];
-    const target = statSync(join15(dir, entry.name), { throwIfNoEntry: false });
+    const target = statSync(join16(dir, entry.name), { throwIfNoEntry: false });
     return target === undefined ? [] : [{ name: entry.name, isDirectory: target.isDirectory() }];
   }).sort((a, b) => a.name < b.name ? -1 : 1);
 }
@@ -11129,7 +11750,7 @@ var relativePath = (root, full) => relative5(root, full).split(sep5).join("/");
 var isTypeScript = (path) => /\.tsx?$/.test(path);
 function collect(root, dir, exclude, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
-    const full = join15(dir, name);
+    const full = join16(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (NEVER_ENTERED[name] !== true && !isCargoOutput(dir, name) && !inScope(`${path}/`, exclude))
@@ -11140,7 +11761,7 @@ function collect(root, dir, exclude, out) {
 }
 function sourcePaths(root, dir, exclude) {
   const out = new Set;
-  collect(root, join15(root, dir), exclude, out);
+  collect(root, join16(root, dir), exclude, out);
   return [...out].filter((path) => !path.endsWith(".d.ts"));
 }
 function parseSource(path, text) {
@@ -11163,13 +11784,13 @@ function parse5(path, text) {
   return { path, text, program, comments: parsed.comments.map(({ value, start }) => ({ text: value, start: start + 2 })) };
 }
 function readSource(root, path) {
-  const text = unlessGone(() => readFileSync2(join15(root, path), "utf8"), undefined);
+  const text = unlessGone(() => readFileSync2(join16(root, path), "utf8"), undefined);
   return text === undefined ? undefined : parseSource(path, text);
 }
 function loadSources(root, roots, exclude) {
   const paths = new Set;
   for (const one of roots) {
-    const full = join15(root, one);
+    const full = join16(root, one);
     const found = statSync(full, { throwIfNoEntry: false });
     if (found === undefined)
       continue;
@@ -11194,7 +11815,7 @@ var MATCH_SKIP_DIRS = {
 function scanRootsForGlobs(root, roots, globs) {
   const dirs = new Set;
   for (const dir of roots) {
-    if (existsSync2(join15(root, dir)))
+    if (existsSync2(join16(root, dir)))
       dirs.add(dir);
   }
   for (const pattern of globs) {
@@ -11207,7 +11828,7 @@ function scanRootsForGlobs(root, roots, globs) {
     }
     if (prefix.length > 0) {
       const candidate = prefix.join("/");
-      if (existsSync2(join15(root, candidate)))
+      if (existsSync2(join16(root, candidate)))
         dirs.add(candidate);
     }
   }
@@ -11217,7 +11838,7 @@ function collectMatching(root, dir, includeGlobs, excludeGlobs, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
     if (MATCH_SKIP_DIRS[name] === true)
       continue;
-    const full = join15(dir, name);
+    const full = join16(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (!isCargoOutput(dir, name) && !inScope(`${path}/`, excludeGlobs))
@@ -11241,7 +11862,7 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
     return [];
   const paths = new Set;
   for (const dir of scanRootsForGlobs(root, roots, includeGlobs)) {
-    const full = join15(root, dir);
+    const full = join16(root, dir);
     if (statSync(full).isFile()) {
       const rel = relativePath(root, full);
       if (isTypeScript(rel) && !rel.endsWith(".d.ts") && !inScope(rel, excludeGlobs) && inScope(rel, includeGlobs)) {
@@ -11262,7 +11883,7 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
 
 // packs/effect-ts/checks/src/rules/imports.ts
 import { builtinModules } from "module";
-import { join as join16, posix as posix5 } from "path";
+import { join as join17, posix as posix5 } from "path";
 var BUILTINS = new Set(builtinModules);
 var EXTENSIONS = [
   "",
@@ -11365,7 +11986,7 @@ function resolveTsPath(root, candidateBase) {
     return;
   const stem = base.replace(/\.(m|c)?jsx?$/, "");
   for (const candidate of [base, ...EXTENSIONS.map((ext) => `${stem}${ext}`)]) {
-    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync2(join16(root, candidate))) {
+    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync2(join17(root, candidate))) {
       return posix5.normalize(candidate);
     }
   }
@@ -11394,7 +12015,7 @@ function importResolver(root) {
       return scopes.get(dir);
     let scope;
     const at = dir === "." ? "" : dir;
-    if (existsSync2(join16(root, at, "package.json"))) {
+    if (existsSync2(join17(root, at, "package.json"))) {
       const imports = workspaceManifest(root, at, [])?.imports;
       scope = {
         dir: at,
@@ -11465,7 +12086,7 @@ function packageNameOf(root, path, cache) {
   const dir = posix5.dirname(path);
   if (cache.has(dir))
     return cache.get(dir);
-  const manifest = join16(root, dir, "package.json");
+  const manifest = join17(root, dir, "package.json");
   let found;
   if (existsSync2(manifest)) {
     const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync2(manifest, "utf8")));
@@ -11558,7 +12179,7 @@ function leftOut(dir, exclude) {
 function workspaceManifest(root, dir, exclude) {
   const file = posix5.join(dir, "package.json");
   try {
-    const text = unlessGone(() => readFileSync2(join16(root, file), "utf8"), undefined, ["ENOTDIR"]);
+    const text = unlessGone(() => readFileSync2(join17(root, file), "utf8"), undefined, ["ENOTDIR"]);
     if (text === undefined)
       return;
     const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(text));
@@ -11587,19 +12208,19 @@ function discoverWorkspaceDirs(root, exclude) {
     const parts = clean.split("/");
     const walkDirs = (currentRel, index) => {
       if (index === parts.length) {
-        if (existsSync2(join16(root, currentRel, "package.json")))
+        if (existsSync2(join17(root, currentRel, "package.json")))
           dirs.add(currentRel);
         return;
       }
       const seg = parts[index];
       if (seg === undefined)
         return;
-      const fullCurrent = currentRel === "" ? root : join16(root, currentRel);
+      const fullCurrent = currentRel === "" ? root : join17(root, currentRel);
       if (!existsSync2(fullCurrent))
         return;
       if (!seg.includes("*")) {
         const nextRel = currentRel === "" ? seg : `${currentRel}/${seg}`;
-        if (existsSync2(join16(root, nextRel)) && statSync(join16(root, nextRel)).isDirectory()) {
+        if (existsSync2(join17(root, nextRel)) && statSync(join17(root, nextRel)).isDirectory()) {
           walkDirs(nextRel, index + 1);
         }
         return;
@@ -11608,7 +12229,7 @@ function discoverWorkspaceDirs(root, exclude) {
       for (const entry of readdirSync(fullCurrent).sort()) {
         if (entry === "node_modules" || entry === ".git" || entry === "dist")
           continue;
-        const entryFull = join16(fullCurrent, entry);
+        const entryFull = join17(fullCurrent, entry);
         if (!statSync(entryFull).isDirectory())
           continue;
         if (glob.match(entry)) {
@@ -11663,41 +12284,8 @@ function loadWorkspacePackages(root, exclude) {
   };
 }
 
-// packs/effect-ts/checks/src/rules/rule.ts
-var ownFile = () => null;
-var everySource = (_config, _root, sources) => sources.length;
-var violation = (check, file, node, message) => ({
-  check,
-  path: file.path,
-  line: lineOf(file.text, node.start),
-  message
-});
-var judged = new WeakMap;
-function runRule(rule, sources, config, root) {
-  if (!("perFile" in rule) || rule.perFile === undefined || !treeHeld())
-    return rule.run(sources, config, root);
-  const settings = JSON.stringify([config, rule.perFile(config, root)]);
-  let known = judged.get(rule);
-  if (known?.settings !== settings)
-    judged.set(rule, known = { settings, byFile: new WeakMap });
-  const { byFile } = known;
-  const fresh = sources.filter((file) => !byFile.has(file));
-  if (fresh.length > 0) {
-    const found = new Map(fresh.map((file) => [file.path, []]));
-    for (const one of rule.run(fresh, config, root)) {
-      const list = found.get(one.path);
-      if (list === undefined)
-        throw new Unavailable("INTERNAL", `${rule.info.id} is declared per-file and reports ${one.path}, which it was not asked about`);
-      list.push(one);
-    }
-    for (const file of fresh)
-      byFile.set(file, found.get(file.path) ?? []);
-  }
-  return sources.flatMap((file) => byFile.get(file) ?? []);
-}
-
 // packs/effect-ts/checks/src/rules/workspace.ts
-import { dirname as dirname4, join as join17 } from "path";
+import { dirname as dirname4, join as join18 } from "path";
 
 // packs/effect-ts/checks/src/vite-lint.ts
 import { posix as posix7 } from "path";
@@ -12596,7 +13184,7 @@ var linters = (cwd, packages) => lintScopes(cwd).flatMap((from) => packages.flat
   return found === undefined ? [] : [`${name}@${found.version}`];
 }));
 function unpatchedLinters(root, all) {
-  const folders = all.map((manifest) => ({ manifest, cwd: realpathSync(join17(root, dirname4(manifest.path))) }));
+  const folders = all.map((manifest) => ({ manifest, cwd: realpathSync(join18(root, dirname4(manifest.path))) }));
   const patches = folders.flatMap((folder) => patchScripts(folder.manifest).filter((patch) => patch.onInstall).map(({ script, runs }) => ({ ...folder, script, runs })));
   if (patches.length === 0)
     return [];
@@ -12693,7 +13281,7 @@ var patchTrustedDependencies = {
     summary: "`effect-tsgo patch`\uAC00 \uD30C\uC77C\uC744 \uBC14\uAFB8\uB294 \uC124\uCE58\uB41C \uD328\uD0A4\uC9C0\uAC00 \uB8E8\uD2B8 `trustedDependencies`\uC5D0 \uC5C6\uC74C"
   },
   run: (_sources, _config, root) => {
-    const bunfig = join17(root, "bunfig.toml");
+    const bunfig = join18(root, "bunfig.toml");
     if (existsSync2(bunfig) && record2(record2(Bun.TOML.parse(readFileSync2(bunfig, "utf8")))["install"])["globalStore"] === false)
       return [];
     const all = manifests(root);
@@ -12702,7 +13290,7 @@ var patchTrustedDependencies = {
     return all.flatMap((manifest) => patchScripts(manifest).flatMap(({ script, runs, onInstall }) => {
       if (!onInstall)
         return [];
-      const cwd = realpathSync(join17(root, dirname4(manifest.path)));
+      const cwd = realpathSync(join18(root, dirname4(manifest.path)));
       const missing = [...new Set(runs.flatMap((args) => patchedPackages(cwd, args)))].filter((name) => !trusted.has(name));
       if (missing.length === 0)
         return [];
@@ -12721,16 +13309,145 @@ var patchTrustedDependencies = {
 };
 var GATE_PLUGINS = `compilerOptions.plugins [{"name":"@effect/language-service","diagnosticSeverity":{${REQUIRED_BLOCKING_DIAGNOSTICS.map((name) => `"${name}":"error"`).join(",")}}}]`;
 
+// packs/effect-ts/checks/src/rules/browser-effect.ts
+var BROWSER_SKIPPED_RULES = [
+  "effect-run-only-at-entry",
+  "env-only-at-entry",
+  "silent-drop",
+  "no-ambient-time",
+  "no-inline-ui",
+  "no-sync-fs-outside-try",
+  "sql-row-type",
+  "numeric-duration",
+  "hand-retry"
+];
+var isBrowserEffect = (path, config) => inScope(path, config.scopes.browserEffect);
+var isPlainBrowser = (path, config) => inScope(path, config.scopes.browser) && !isBrowserEffect(path, config);
+var isServerBackend = (path, config) => inScope(path, config.scopes.backend) && !inScope(path, config.scopes.browser) && !isBrowserEffect(path, config);
+function isDeferredBrowserEffect(path, rule, config, today = isoToday()) {
+  if (!isBrowserEffect(path, config))
+    return false;
+  return config.browserEffectDefer.some((entry) => entry.rule === rule && today <= entry.until && inScope(path, entry.paths));
+}
+function expiredBrowserEffectDefers(config, today = isoToday()) {
+  return config.browserEffectDefer.filter((entry) => today > entry.until);
+}
+var FUNCTION_NODES = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression"
+]);
+var stringLiteralValue = (node) => {
+  if (node?.type !== "Literal")
+    return;
+  const value = Reflect.get(node, "value");
+  return typeof value === "string" ? value : undefined;
+};
+function hasMainThreadPrologue(statements) {
+  for (const stmt of statements) {
+    if (stmt.type !== "ExpressionStatement")
+      break;
+    const directive = Reflect.get(stmt, "directive");
+    if (directive === "main thread")
+      return true;
+    const text = stringLiteralValue(child(stmt, "expression"));
+    if (text === undefined)
+      break;
+    if (text === "main thread")
+      return true;
+  }
+  return false;
+}
+function hasTopLevelMainThreadDirective(file) {
+  if (!file.text.includes("main thread"))
+    return false;
+  return hasMainThreadPrologue(children(file.program, "body"));
+}
+function isInsideMainThreadFunction(ancestors) {
+  for (const node of ancestors) {
+    if (!FUNCTION_NODES.has(node.type))
+      continue;
+    const body = child(node, "body");
+    if (body?.type === "BlockStatement" && hasMainThreadPrologue(children(body, "body"))) {
+      return true;
+    }
+  }
+  return false;
+}
+function hasMainThreadDirective(file) {
+  if (hasTopLevelMainThreadDirective(file))
+    return true;
+  if (!file.text.includes("main thread"))
+    return false;
+  for (const node of walk(file.program)) {
+    if (!FUNCTION_NODES.has(node.type))
+      continue;
+    const body = child(node, "body");
+    if (body?.type === "BlockStatement" && hasMainThreadPrologue(children(body, "body"))) {
+      return true;
+    }
+  }
+  return false;
+}
+var importsEffect = (file) => specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
+function numericDurationBrowserEffectDeclSkip(file, config) {
+  if (!isBrowserEffect(file.path, config))
+    return;
+  if (importsEffect(file))
+    return;
+  if (hasTopLevelMainThreadDirective(file))
+    return "main-thread";
+  if (file.path.endsWith(".tsx"))
+    return "pure-tsx";
+  if (hasMainThreadDirective(file))
+    return "main-thread-fn";
+  return;
+}
+
+// packs/effect-ts/checks/src/rules/rule.ts
+var ownFile = () => null;
+var everySource = (_config, _root, sources) => sources.length;
+var violation = (check, file, node, message) => ({
+  check,
+  path: file.path,
+  line: lineOf(file.text, node.start),
+  message
+});
+var judged = new WeakMap;
+function runRule(rule, sources, config, root, today, hostRoot) {
+  if (!("perFile" in rule) || rule.perFile === undefined || !treeHeld())
+    return rule.run(sources, config, root, today, hostRoot);
+  const settings = JSON.stringify([config, rule.perFile(config, root), today ?? null]);
+  let known = judged.get(rule);
+  if (known?.settings !== settings)
+    judged.set(rule, known = { settings, byFile: new WeakMap });
+  const { byFile } = known;
+  const fresh = sources.filter((file) => !byFile.has(file));
+  if (fresh.length > 0) {
+    const found = new Map(fresh.map((file) => [file.path, []]));
+    for (const one of rule.run(fresh, config, root, today, hostRoot)) {
+      const list = found.get(one.path);
+      if (list === undefined)
+        throw new Unavailable("INTERNAL", `${rule.info.id} is declared per-file and reports ${one.path}, which it was not asked about`);
+      list.push(one);
+    }
+    for (const file of fresh)
+      byFile.set(file, found.get(file.path) ?? []);
+  }
+  return sources.flatMap((file) => byFile.get(file) ?? []);
+}
+
 // packs/effect-ts/checks/src/rules/boundaries.ts
-var backendBody = (file, config) => inScope(file.path, config.scopes.backend) && !inScope(file.path, config.scopes.entry) && !inScope(file.path, config.scopes.browser);
+var backendBody = (file, config) => isServerBackend(file.path, config) && !inScope(file.path, config.scopes.entry);
 var backendBodies = (sources, config) => sources.filter((file) => backendBody(file, config));
+var ambientTimeTargets = (sources, config, today) => sources.filter((file) => !inScope(file.path, config.scopes.entry) && (isServerBackend(file.path, config) || isBrowserEffect(file.path, config) && !isDeferredBrowserEffect(file.path, "no-ambient-time", config, today)));
 var AMBIENT_MARKER = "ambient-time:";
 var AMBIENT_MEMBERS = ["Date.now", "Bun.sleep", "performance.now"];
 var AMBIENT_GLOBALS = ["setTimeout", "setInterval"];
 var noAmbientTime = {
   perFile: ownFile,
-  info: { id: "no-ambient-time", rules: ["SCHED-1"], summary: "\uBC31\uC5D4\uB4DC \uCF54\uB4DC\uC758 Date.now\xB7new Date()\xB7setTimeout \uB4F1 \uC8FC\uBCC0 \uC2DC\uAC04 \uC0AC\uC6A9" },
-  run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walk(file.program)].flatMap((node) => {
+  info: { id: "no-ambient-time", rules: ["SCHED-1"], summary: "\uBC31\uC5D4\uB4DC\xB7browserEffect \uCF54\uB4DC\uC758 Date.now\xB7new Date()\xB7setTimeout \uB4F1 \uC8FC\uBCC0 \uC2DC\uAC04 \uC0AC\uC6A9" },
+  run: (sources, config, _root, today) => ambientTimeTargets(sources, config, today).flatMap((file) => [...walk(file.program)].flatMap((node) => {
     let what;
     if (node.type === "MemberExpression") {
       const member = `${name(child(node, "object")) ?? ""}.${name(child(node, "property")) ?? ""}`;
@@ -12748,7 +13465,7 @@ var noAmbientTime = {
       violation("no-ambient-time", file, node, `${what} is ambient time: use Clock/DateTime.now, Effect.sleep/Schedule and timeoutOrElse (or \`// ${AMBIENT_MARKER} <why>\`)`)
     ];
   })),
-  examined: (config, _root, sources) => backendBodies(sources, config).length
+  examined: (config, _root, sources, today) => ambientTimeTargets(sources, config, today).length
 };
 var noEffectPromise = {
   perFile: ownFile,
@@ -12998,20 +13715,116 @@ var helperName = (node) => {
   const property = name(child(tag, "property"));
   return object === undefined || property === undefined ? undefined : `${object}.${property}`;
 };
+var COMPARISON_OPS = new Set(["===", "!==", "==", "!="]);
+var COMPARISON_METHODS = new Set([
+  "startsWith",
+  "includes",
+  "endsWith",
+  "indexOf",
+  "lastIndexOf",
+  "has"
+]);
+var HTML_EXTENSION_KEY = /^\.?html?$/i;
+var NON_HTML_EXTENSION_KEY = /^\.?(?:css|js|mjs|cjs|ts|json|md|markdown|txt|csv|xml|svg|png|jpe?g|gif|webp|avif|ico|pdf|wasm|woff2?|ttf|otf|mp3|mp4|webm|ogg|wav|zip|gz|tar|ics|rtf|yaml|yml|toml)$/i;
+var MIME_TYPE_KEY = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;.*)?$/i;
+var propertyKeyText = (prop) => {
+  const key = child(prop, "key");
+  if (key === undefined)
+    return;
+  if (Reflect.get(prop, "computed") !== true && key.type === "Identifier")
+    return name(key);
+  if (key.type === "Literal") {
+    const value = Reflect.get(key, "value");
+    return typeof value === "string" ? value : undefined;
+  }
+  return;
+};
+function isMimeComparisonOrLookupTable(file, node, text, ancestors) {
+  let target = node;
+  let parentIndex = ancestors.length - 1;
+  while (parentIndex >= 0) {
+    const ancestor = ancestors[parentIndex];
+    if (ancestor === undefined || !TYPE_ONLY.has(ancestor.type))
+      break;
+    target = ancestor;
+    parentIndex -= 1;
+  }
+  const parent = parentIndex >= 0 ? ancestors[parentIndex] : undefined;
+  if (parent === undefined)
+    return false;
+  if (parent.type === "BinaryExpression") {
+    const operator = Reflect.get(parent, "operator");
+    return typeof operator === "string" && COMPARISON_OPS.has(operator);
+  }
+  if (parent.type === "SwitchCase") {
+    return child(parent, "test") === target;
+  }
+  if (parent.type === "CallExpression") {
+    if (!children(parent, "arguments").includes(target))
+      return false;
+    const callee = unwrap(child(parent, "callee"));
+    if (callee?.type !== "MemberExpression")
+      return false;
+    const method = name(child(callee, "property"));
+    return method !== undefined && COMPARISON_METHODS.has(method);
+  }
+  if (parent.type === "Property") {
+    const container = parentIndex > 0 ? ancestors[parentIndex - 1] : undefined;
+    if (container?.type !== "ObjectExpression")
+      return false;
+    const props = children(container, "properties").filter((one) => one.type === "Property");
+    if (child(parent, "key") === target) {
+      if (!/^text\/html(?:\s*;|$)/i.test(text.trim()))
+        return false;
+      const valNode = child(parent, "value");
+      const valText = valNode === undefined ? undefined : literalText(file, valNode);
+      if (valText === undefined || !HTML_EXTENSION_KEY.test(valText.trim()))
+        return false;
+      return props.some((other) => {
+        if (other === parent)
+          return false;
+        const otherKey = propertyKeyText(other);
+        if (otherKey === undefined || !MIME_TYPE_KEY.test(otherKey.trim()) || /^text\/html(?:\s*;|$)/i.test(otherKey.trim()))
+          return false;
+        const otherValNode = child(other, "value");
+        const otherValText = otherValNode === undefined ? undefined : literalText(file, otherValNode);
+        return otherValText !== undefined && NON_HTML_EXTENSION_KEY.test(otherValText.trim());
+      });
+    }
+    if (child(parent, "value") === target) {
+      if (!/^text\/html(?:\s*;|$)/i.test(text.trim()))
+        return false;
+      const ownKey = propertyKeyText(parent);
+      if (ownKey === undefined || !HTML_EXTENSION_KEY.test(ownKey.trim()))
+        return false;
+      return props.some((other) => {
+        if (other === parent)
+          return false;
+        const otherKey = propertyKeyText(other);
+        if (otherKey === undefined || !NON_HTML_EXTENSION_KEY.test(otherKey.trim()))
+          return false;
+        const otherValNode = child(other, "value");
+        const otherValText = otherValNode === undefined ? undefined : literalText(file, otherValNode);
+        return otherValText !== undefined && MIME_TYPE_KEY.test(otherValText.trim()) && !/^text\/html(?:\s*;|$)/i.test(otherValText.trim());
+      });
+    }
+  }
+  return false;
+}
 var noInlineUi = {
   perFile: ownFile,
   info: { id: "no-inline-ui", rules: ["architecture-review/api-no-inline-ui"], summary: "\uBC31\uC5D4\uB4DC \uCF54\uB4DC\uC758 text/html \uC751\uB2F5\uACFC HTML \uD654\uBA74 \uBB38\uC790\uC5F4" },
-  run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walk(file.program)].flatMap((node) => {
+  run: (sources, config) => backendBodies(sources, config).flatMap((file) => [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
     let what;
     const helper = helperName(node);
     if (helper !== undefined && HTML_RESPONSE_HELPERS.includes(helper))
       what = `${helper}(\u2026)`;
     else {
       const text = literalText(file, node);
-      if (text !== undefined && HTML_CONTENT_TYPE.test(text))
-        what = "a text/html content type";
-      else if (text !== undefined && HTML_MARKUP.test(text))
+      if (text !== undefined && HTML_MARKUP.test(text))
         what = "an HTML document or interactive element in a string";
+      else if (text !== undefined && HTML_CONTENT_TYPE.test(text) && !isMimeComparisonOrLookupTable(file, node, text, ancestors))
+        what = "a text/html content type";
     }
     return what === undefined || marked(file, node, INLINE_UI_MARKER) ? [] : [
       violation("no-inline-ui", file, node, `${what} renders a screen in backend code: screens live in the UI apps, the server sends data (or \`// ${INLINE_UI_MARKER} <why>\`)`)
@@ -13158,11 +13971,11 @@ var effectFnPortMethods = {
 };
 
 // packs/effect-ts/checks/src/rules/language-service.ts
-import { dirname as dirname6, join as join20, posix as posix10, resolve as resolve4 } from "path";
+import { dirname as dirname6, join as join21, posix as posix10, resolve as resolve4 } from "path";
 
 // packs/effect-ts/checks/src/effect-tsgo-rules.ts
 import { existsSync as existsSync9, readFileSync as readFileSync11, statSync as statSync4 } from "fs";
-import { dirname as dirname5, join as join18, resolve as resolve3 } from "path";
+import { dirname as dirname5, join as join19, resolve as resolve3 } from "path";
 import { fileURLToPath } from "url";
 var VALID_EFFECT_SEVERITIES = {
   error: "error",
@@ -13189,12 +14002,12 @@ function parseEffectSeverity(diagnosticKey, severity) {
 function resolveEffectTsgoSchemaPath(fromFile) {
   const files = [
     ...fromFile !== undefined ? [resolve3(fromFile)] : [],
-    join18(process.cwd(), "package.json"),
+    join19(process.cwd(), "package.json"),
     fileURLToPath(import.meta.url)
   ];
   for (const file of files) {
     const tsgo = installed(dirname5(file), "@effect/tsgo");
-    const schemaPath = tsgo === undefined ? undefined : join18(tsgo.dir, "schema.json");
+    const schemaPath = tsgo === undefined ? undefined : join19(tsgo.dir, "schema.json");
     if (schemaPath !== undefined && isFile2(schemaPath))
       return schemaPath;
   }
@@ -13215,7 +14028,7 @@ function loadEffectTsgoSchemaDefaults(fromFile) {
 }
 
 // packs/effect-ts/checks/src/rules/typecheck.ts
-import { join as join19, posix as posix9 } from "path";
+import { join as join20, posix as posix9 } from "path";
 
 // packs/effect-ts/checks/src/typecheck-commands.ts
 import { posix as posix8 } from "path";
@@ -13924,7 +14737,7 @@ function scan(root, check) {
   const names = ["tsc", "tsgo", "--parallel", ...scripted];
   const folders = packages.map((one) => posix9.dirname(one.path)).sort((a, b) => b.length - a.length);
   const tools = toolScripts(root, packages).flatMap((path) => {
-    const text = readFileSync2(join19(root, path), "utf8");
+    const text = readFileSync2(join20(root, path), "utf8");
     if (!names.some((name) => text.includes(name)))
       return [];
     const from = [folders.find((folder) => path.startsWith(`${folder}/`)) ?? ".", "."];
@@ -13948,18 +14761,18 @@ function scan(root, check) {
   const workflows = scanFiles(root, WORKFLOWS, []).map((path) => ({
     path,
     from: ["."],
-    scan: workflowScan(path, readFileSync2(join19(root, path), "utf8"), commands)
+    scan: workflowScan(path, readFileSync2(join20(root, path), "utf8"), commands)
   }));
   return [...scripts, ...tools, ...workflows];
 }
 function projectFile(root, target) {
-  const found = statSync(join19(root, target), { throwIfNoEntry: false });
+  const found = statSync(join20(root, target), { throwIfNoEntry: false });
   if (found === undefined || target.startsWith(".."))
     return;
   if (!found.isDirectory())
     return target;
   const inside = posix9.join(target, "tsconfig.json");
-  return statSync(join19(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
+  return statSync(join20(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
 }
 function namedProjects(root, exclude) {
   const named = new Map;
@@ -14031,7 +14844,7 @@ var ROOT_TSCONFIG = "tsconfig.json";
 var at = (path, message) => ({ check: CHECK, path, line: 0, message });
 function ownKeys(root, path) {
   try {
-    return record2(parseJsonc(readFileSync2(join20(root, path), "utf8")));
+    return record2(parseJsonc(readFileSync2(join21(root, path), "utf8")));
   } catch {
     return {};
   }
@@ -14045,7 +14858,7 @@ function solutionProjects(root, path) {
     if (typeof to !== "string")
       return [];
     const target = posix10.join(posix10.dirname(path), to);
-    return [existsSync2(join20(root, target)) && statSync(join20(root, target)).isDirectory() ? posix10.join(target, ROOT_TSCONFIG) : target];
+    return [existsSync2(join21(root, target)) && statSync(join21(root, target)).isDirectory() ? posix10.join(target, ROOT_TSCONFIG) : target];
   });
 }
 function toolConfigsOnly(root, path) {
@@ -14090,7 +14903,7 @@ function commandedProjects(config, root, ungated = ungatedIn(root)) {
 function targets(config, root) {
   const named = new Set;
   const missing = [];
-  const exists = (path) => existsSync2(join20(root, path));
+  const exists = (path) => existsSync2(join21(root, path));
   for (const pattern of config.tsconfigs) {
     if (/[*?[{]/.test(pattern))
       for (const path of [...scanSync(pattern, { cwd: root })].sort())
@@ -14135,7 +14948,7 @@ var typeCheckedBy = (violation, commands) => {
 function judge2(root, path, unresolved = []) {
   let chain;
   try {
-    chain = readChain(join20(root, path));
+    chain = readChain(join21(root, path));
   } catch (error) {
     return [at(path, `not readable as JSONC: ${String(error)}`)];
   }
@@ -14240,12 +15053,12 @@ function schemaDefaults(from) {
 function weakerThanRoot(config, root) {
   const { paths: judged, commands } = targets(config, root);
   const paths = [...judged].filter((path) => path !== ROOT_TSCONFIG);
-  if (paths.length === 0 || !existsSync2(join20(root, ROOT_TSCONFIG)))
+  if (paths.length === 0 || !existsSync2(join21(root, ROOT_TSCONFIG)))
     return [];
   const onRoot = (message) => ({ check: PACKAGE_CHECK, path: ROOT_TSCONFIG, line: 0, message });
   let chain;
   try {
-    chain = readChain(join20(root, ROOT_TSCONFIG));
+    chain = readChain(join21(root, ROOT_TSCONFIG));
   } catch (error) {
     return [onRoot(`not readable as JSONC with its extends, so no package is held to it: ${String(error)}`)];
   }
@@ -14261,7 +15074,7 @@ function weakerThanRoot(config, root) {
   const defaults = schemaDefaults(resolve4(root, ROOT_TSCONFIG));
   const top = levels(rootPlugin, defaults);
   const found = paths.flatMap((path) => {
-    const plugin = judge2(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join20(root, path)).plugins);
+    const plugin = judge2(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join21(root, path)).plugins);
     if (plugin === undefined)
       return [];
     const own = levels(plugin, defaults);
@@ -14300,7 +15113,7 @@ function weakerThanRoot(config, root) {
 }
 var packageRulesAsRoot = {
   info: { id: PACKAGE_CHECK, rules: ["ENF-1", "ENF-13"], summary: "Effect \uD328\uD0A4\uC9C0\uC758 tsconfig\uAC00 \uB8E8\uD2B8 tsconfig.json\uBCF4\uB2E4 Effect \uC9C4\uB2E8\uC744 \uC57D\uD558\uAC8C \uB460" },
-  examined: (config, root) => existsSync2(join20(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
+  examined: (config, root) => existsSync2(join21(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
   run: (_sources, config, root) => weakerThanRoot(config, root)
 };
 
@@ -14795,7 +15608,7 @@ function listenerSets(file) {
   });
 }
 var UI_LIBRARY = /^(?:react|react-dom|react-native|@lynx-js\/react)(?:\/|$)/;
-var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
+var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || isBrowserEffect(file.path, config) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
 var listenerSet = handmade("listener-set", "\uBD80\uB974\uB294 \uCABD\uC774 \uB9E1\uAE34 \uD568\uC218\uB97C `Set`\xB7\uBC30\uC5F4\uC5D0 \uBAA8\uC544 \uB450\uB294 \uC190 \uAD6C\uB3C5\uACFC \uB300\uAE30 \uBAA9\uB85D (config.listenerSet)", (file) => listenerSets(file).map(({ node, waiters }) => ({
   node,
   message: (config) => {
@@ -14877,7 +15690,7 @@ var HANDMADE_CHECKS = [
 ];
 
 // packs/effect-ts/checks/src/rules/reach.ts
-import { join as join21, posix as posix12 } from "path";
+import { join as join22, posix as posix12 } from "path";
 function resolverOf(root, workspace) {
   const resolve = importResolver(root);
   const targets = new Map;
@@ -14907,7 +15720,7 @@ function getOrParse(root, path, cache) {
   const cached = cache.get(path);
   if (cached !== undefined)
     return cached;
-  const full = join21(root, path);
+  const full = join22(root, path);
   if (!existsSync2(full))
     return;
   const parsed = parseSource(path, readFileSync2(full, "utf8"));
@@ -15052,7 +15865,8 @@ var layerReach = {
 };
 
 // packs/effect-ts/checks/src/rules/habits.ts
-var backend = (sources, config) => sources.filter((file) => inScope(file.path, config.scopes.backend) && !inScope(file.path, config.scopes.browser));
+var backend = (sources, config) => sources.filter((file) => isServerBackend(file.path, config));
+var effectTimedTarget = (sources, config, rule, today) => sources.filter((file) => (isServerBackend(file.path, config) || isBrowserEffect(file.path, config)) && !isDeferredBrowserEffect(file.path, rule, config, today));
 var EFFECT_MODULE = /^(?:effect(?:\/|$)|@effect\/)/;
 var OTHER_SQL = /^(?:postgres|pg|bun:sqlite|slonik|mysql2|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/;
 var SQL_CLIENT = /(?:^|\.)(?:SqlClient|PgClient|SqliteClient|MysqlClient|MssqlClient|ClickhouseClient|LibsqlClient|D1Client)$/;
@@ -15169,7 +15983,9 @@ function declared(node) {
   const literal = key?.type === "Literal" ? Reflect.get(key, "value") : undefined;
   return [typeof literal === "string" ? literal : name(key), child(node, "value")];
 }
-function numericDurations(file) {
+function numericDurations(file, declSkip) {
+  const skipAllDeclarations = declSkip === "main-thread" || declSkip === "pure-tsx";
+  const skipMainThreadFn = declSkip === "main-thread-fn";
   const found = [];
   for (const { node, ancestors } of walkWithAncestors(file.program)) {
     if (node.type === "CallExpression") {
@@ -15179,6 +15995,10 @@ function numericDurations(file) {
         found.push({ node: length, what: `the number given to ${callee}` });
       continue;
     }
+    if (skipAllDeclarations)
+      continue;
+    if (skipMainThreadFn && isInsideMainThreadFunction(ancestors))
+      continue;
     const [id, value] = declared(node);
     if (id === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id) || (numberOf(value) ?? 0) <= 0)
       continue;
@@ -15193,10 +16013,10 @@ var numericDuration = {
   info: {
     id: "numeric-duration",
     rules: ["SCHED-10"],
-    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790\uC640 `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790 (config.numericDuration). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
+    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790\uC640 `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790 (config.numericDuration). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
   },
-  run: (sources, config) => backend(sources, config).flatMap((file) => numericDurations(file).map(({ node, what }) => violation("numeric-duration", file, node, `${what} is a length of time written as a number: write it as a Duration (\`Duration.seconds(30)\`), and Duration.toMillis where an API takes a number`))),
-  examined: (config, _root, sources) => backend(sources, config).length
+  run: (sources, config, _root, today) => effectTimedTarget(sources, config, "numeric-duration", today).flatMap((file) => numericDurations(file, numericDurationBrowserEffectDeclSkip(file, config)).map(({ node, what }) => violation("numeric-duration", file, node, `${what} is a length of time written as a number: write it as a Duration (\`Duration.seconds(30)\`), and Duration.toMillis where an API takes a number`))),
+  examined: (config, _root, sources, today) => effectTimedTarget(sources, config, "numeric-duration", today).length
 };
 var ATTEMPTS2 = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
 var LOOPS2 = new Set([
@@ -15254,10 +16074,10 @@ var handRetry = {
   info: {
     id: "hand-retry",
     rules: ["SCHED-3"],
-    summary: "\uD69F\uC218(`attempt`\xB7`tries`\xB7`retries`)\uB97C \uC190\uC73C\uB85C \uC138\uBA70 Effect\uB97C \uB418\uD480\uC774\uD558\uB294 \uBC18\uBCF5\uBB38 (config.handRetry). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
+    summary: "\uD69F\uC218(`attempt`\xB7`tries`\xB7`retries`)\uB97C \uC190\uC73C\uB85C \uC138\uBA70 Effect\uB97C \uB418\uD480\uC774\uD558\uB294 \uBC18\uBCF5\uBB38 (config.handRetry). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
   },
-  run: (sources, config) => backend(sources, config).flatMap((file) => handRetries(file).map((node) => violation("hand-retry", file, node, "this loop counts attempts around an effect: Effect.retry or Effect.retryOrElse with a Schedule (`Effect.retry({ times, while })`)"))),
-  examined: (config, _root, sources) => backend(sources, config).length
+  run: (sources, config, _root, today) => effectTimedTarget(sources, config, "hand-retry", today).flatMap((file) => handRetries(file).map((node) => violation("hand-retry", file, node, "this loop counts attempts around an effect: Effect.retry or Effect.retryOrElse with a Schedule (`Effect.retry({ times, while })`)"))),
+  examined: (config, _root, sources, today) => effectTimedTarget(sources, config, "hand-retry", today).length
 };
 var HABIT_CHECKS = [
   [sqlRowType, "sqlRowType"],
@@ -15392,7 +16212,7 @@ var requiredImports = {
 };
 
 // packs/effect-ts/checks/src/rules/scopes.ts
-import { join as join22 } from "path";
+import { join as join23 } from "path";
 var ID2 = "scope-reads-nothing";
 var CODE = /\.[cm]?[jt]sx?$/;
 var KEY = "packs.effect-ts.config";
@@ -15408,12 +16228,13 @@ var among = (paths) => (glob) => paths.some((path) => glob.match(path));
 var above = (paths) => (glob) => paths.some((path) => path.split("/").slice(0, -1).some((_, at, parts) => glob.match(parts.slice(0, at + 1).join("/"))));
 function scopes(sources, config) {
   const paths = sources.map((file) => file.path);
-  const backend = paths.some((path) => inScope(path, config.scopes.backend) && !inScope(path, config.scopes.browser));
+  const backend = paths.some((path) => isServerBackend(path, config));
   const lists = [
     ["entry", config.scopes.entry, DEFAULT_ENTRY],
     ["backend", config.scopes.backend, DEFAULT_BACKEND],
     ["portImplementations", config.scopes.portImplementations, DEFAULT_PORT_IMPLEMENTATIONS],
-    ["browser", config.scopes.browser, undefined]
+    ["browser", config.scopes.browser, undefined],
+    ["browserEffect", config.scopes.browserEffect, undefined]
   ];
   return lists.flatMap(([scope, patterns, defaults]) => {
     if (patterns !== defaults)
@@ -15424,6 +16245,18 @@ function scopes(sources, config) {
       finding(`${KEY}.scopes.${scope} is left to its default (${patterns.join(", ")}), which matches no file while scopes.backend does: name the folder that holds it, or write \`scopes.${scope}: []\``)
     ];
   });
+}
+function browserEffectDefers(sources, config, today) {
+  if (config.browserEffectDefer.length === 0)
+    return [];
+  const browserEffectPaths = sources.filter((file) => isBrowserEffect(file.path, config)).map((file) => file.path);
+  const expired = new Set(expiredBrowserEffectDefers(config, today));
+  return config.browserEffectDefer.flatMap((entry, index) => [
+    ...unmatched(`browserEffectDefer[${index}].paths`, entry.paths, among(browserEffectPaths), "under scopes.browserEffect"),
+    ...expired.has(entry) ? [
+      finding(`${KEY}.browserEffectDefer[${index}] (${entry.rule}, ${entry.ticket}) expired on ${entry.until}: fix remaining findings and remove this defer entry`)
+    ] : []
+  ]);
 }
 function layerLists(sources, config, root) {
   const include = config.layerInclude ?? [];
@@ -15463,7 +16296,7 @@ function areas(sources, config, root) {
 function fileLists(config, root) {
   const onDisk = (glob) => [...new Bun.Glob(glob).scanSync({ cwd: root })].length > 0;
   const tsconfigs = config.tsconfigs.filter((pattern) => /[*?[{]/.test(pattern));
-  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join22(root, pattern)));
+  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join23(root, pattern)));
   const tests = config.testNames;
   const workflows = config.ciWorkflow?.workflows ?? [];
   const someWorkflow = workflows.join(" ") !== DEFAULT_WORKFLOWS && scanFiles(root, workflows, []).length > 0;
@@ -15473,24 +16306,25 @@ function fileLists(config, root) {
     ...someWorkflow ? workflows.filter((pattern) => scanFiles(root, [pattern], []).length === 0).map((pattern) => finding(`${KEY}.ciWorkflow.workflows: \`${pattern}\` matches no file: point it at the workflows or take it out`)) : []
   ];
 }
-var unjudged = (sources, config, root) => UNTIL_NAMED.filter(({ rule, key }) => config[key] !== undefined && rule.examined(config, root, sources) === 0).map(({ rule, key, looksAt, ifNone }) => finding(`${KEY}.${key}: ${rule.info.id} looked at no file (0 of ${sources.length} files ${looksAt}), so nothing was judged: ${ifNone}`));
+var unjudged = (sources, config, root, today) => UNTIL_NAMED.filter(({ rule, key }) => config[key] !== undefined && rule.examined(config, root, sources, today) === 0).map(({ rule, key, looksAt, ifNone }) => finding(`${KEY}.${key}: ${rule.info.id} looked at no file (0 of ${sources.length} files ${looksAt}), so nothing was judged: ${ifNone}`));
 var scopeReadsNothing = {
   info: {
     id: ID2,
     rules: ["ENF-5"],
-    summary: "\uC544\uBB34 \uD30C\uC77C\uB3C4 \uB9DE\uC9C0 \uC54A\uB294 \uC124\uC815\uC758 glob, \uCF30\uB294\uB370 \uBCF8 \uD30C\uC77C\uC774 0\uAC1C\uC778 \uC190\uBC84\uB987 \uAC80\uC0AC: \uAC80\uC0AC\uAC00 \uB9D0\uC5C6\uC774 \uBE44\uC5B4 \uC9C0\uB098\uAC04\uB2E4"
+    summary: "\uC544\uBB34 \uD30C\uC77C\uB3C4 \uB9DE\uC9C0 \uC54A\uB294 \uC124\uC815\uC758 glob, \uCF30\uB294\uB370 \uBCF8 \uD30C\uC77C\uC774 0\uAC1C\uC778 \uC190\uBC84\uB987 \uAC80\uC0AC, \uB9CC\uB8CC\uB41C browserEffectDefer: \uAC80\uC0AC\uAC00 \uB9D0\uC5C6\uC774 \uBE44\uC5B4 \uC9C0\uB098\uAC04\uB2E4"
   },
-  run: (sources, config, root) => {
+  run: (sources, config, root, today) => {
     const paths = sources.map((file) => file.path);
-    const server = sources.filter((file) => !inScope(file.path, config.scopes.browser)).map((file) => file.path);
+    const server = sources.filter((file) => !isPlainBrowser(file.path, config)).map((file) => file.path);
     return [
       ...scopes(sources, config),
+      ...browserEffectDefers(sources, config, today),
       ...layerLists(sources, config, root),
       ...areas(sources, config, root),
       ...unmatched("silentDrop.strict", config.silentDrop?.strict ?? [], among(server)),
       ...unmatched("sensitiveLog.client", config.sensitiveLog?.client ?? [], among(paths)),
       ...fileLists(config, root),
-      ...unjudged(sources, config, root)
+      ...unjudged(sources, config, root, today)
     ];
   },
   examined: everySource
@@ -15643,13 +16477,12 @@ var taggedErrorTags = {
   },
   examined: everySource
 };
-var insideTheProgram = (file, config) => !inScope(file.path, config.scopes.entry) && !inScope(file.path, config.scopes.browser);
-var programFiles = (sources, config) => sources.filter((file) => insideTheProgram(file, config));
+var programFiles = (sources, config, rule, today) => sources.filter((file) => !inScope(file.path, config.scopes.entry) && !isPlainBrowser(file.path, config) && !isDeferredBrowserEffect(file.path, rule, config, today));
 var RUN = /^run(Promise|Fork|Sync|Callback)(Exit|With)?$|^runMain$/;
 var runOnlyAtEntry = {
   perFile: ownFile,
   info: { id: "effect-run-only-at-entry", rules: ["RUN-1", "LAY-7"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C Effect\uB97C \uC2E4\uD589\uD558\uB294 run*\xB7ManagedRuntime.make" },
-  run: (sources, config) => programFiles(sources, config).flatMap((file) => [...walk(file.program)].filter((node) => {
+  run: (sources, config, _root, today) => programFiles(sources, config, "effect-run-only-at-entry", today).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type === "MemberExpression") {
       const object = name(child(node, "object"));
       const property = name(child(node, "property"));
@@ -15659,18 +16492,18 @@ var runOnlyAtEntry = {
       return children(node, "properties").some((property) => RUN.test(name(child(property, "key")) ?? ""));
     return false;
   }).map((node) => violation("effect-run-only-at-entry", file, node, "Effects run only at the entry: return the Effect instead"))),
-  examined: (config, _root, sources) => programFiles(sources, config).length
+  examined: (config, _root, sources, today) => programFiles(sources, config, "effect-run-only-at-entry", today).length
 };
 var envOnlyAtEntry = {
   perFile: ownFile,
   info: { id: "env-only-at-entry", rules: ["CFG-1"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C process.env\xB7Bun.env \uC9C1\uC811 \uC77D\uAE30" },
-  run: (sources, config) => programFiles(sources, config).flatMap((file) => [...walk(file.program)].filter((node) => {
+  run: (sources, config, _root, today) => programFiles(sources, config, "env-only-at-entry", today).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type !== "MemberExpression" || name(child(node, "property")) !== "env")
       return false;
     const object = name(child(node, "object"));
     return object === "process" || object === "Bun";
   }).map((node) => violation("env-only-at-entry", file, node, "the environment is read through Config (or by the entry), never directly"))),
-  examined: (config, _root, sources) => programFiles(sources, config).length
+  examined: (config, _root, sources, today) => programFiles(sources, config, "env-only-at-entry", today).length
 };
 var sized = (sources, config) => sources.flatMap((file) => {
   const limit = inScope(file.path, TEST_GLOBS) ? undefined : resolveFileLineLimit(file.path, config.maxFileLines);
@@ -16252,7 +17085,7 @@ function dropsOf(file, strict) {
   }
   return found;
 }
-var serverFiles = (sources, config) => sources.filter((file) => !inScope(file.path, config.scopes.browser));
+var silentDropFiles = (sources, config, today) => sources.filter((file) => !isPlainBrowser(file.path, config) && !isDeferredBrowserEffect(file.path, "silent-drop", config, today));
 var silentDrop = {
   perFile: ownFile,
   info: {
@@ -16260,11 +17093,11 @@ var silentDrop = {
     rules: ["ERR-9", "OBS-8"],
     summary: "\uC0AC\uC720 \uC8FC\uC11D\uC774 \uC788\uC5B4\uB3C4 \uC2E4\uD328\uB97C \uB0A8\uAE30\uB294 \uAC83 \uC5C6\uC774 \uD1B5\uC9F8\uB85C \uBC84\uB9AC\uB294 \uC790\uB9AC (config.silentDrop)"
   },
-  run: (sources, config, root) => {
+  run: (sources, config, root, today) => {
     const on = config.silentDrop;
     if (on === undefined)
       return [];
-    return serverFiles(sources, config).flatMap((file) => {
+    return silentDropFiles(sources, config, today).flatMap((file) => {
       const found = dropsOf(file, inScope(file.path, on.strict));
       if (found.length === 0)
         return [];
@@ -16272,7 +17105,7 @@ var silentDrop = {
       return found.map((drop) => violation("silent-drop", file, drop.node, `${drop.what} with no log, metric or rethrow: record the cause (a failure-policy comment does not excuse this check)`)).filter((one) => !swallowed.has(one.line));
     });
   },
-  examined: (config, _root, sources) => config.silentDrop === undefined ? 0 : serverFiles(sources, config).length
+  examined: (config, _root, sources, today) => config.silentDrop === undefined ? 0 : silentDropFiles(sources, config, today).length
 };
 var isText = (node) => node?.type === "TemplateLiteral" || stringOf(node) !== undefined;
 var ANNOTATE = new Set([
@@ -16361,7 +17194,7 @@ var sensitiveLog = {
 };
 
 // packs/effect-ts/checks/src/rules/repo.ts
-import { join as join23 } from "path";
+import { join as join24 } from "path";
 var LOCKFILE = "bun.lock";
 var BUN_VERSION = /^bun@\d+\.\d+\.\d+(?:[-+].+)?$/;
 function ignoredAt(text, name) {
@@ -16377,7 +17210,7 @@ function ignoredAt(text, name) {
   }
   return at;
 }
-var examined2 = (root) => existsSync2(join23(root, "package.json")) ? 1 : 0;
+var examined2 = (root) => existsSync2(join24(root, "package.json")) ? 1 : 0;
 var lockfileRule = {
   info: {
     id: "lockfile",
@@ -16388,7 +17221,7 @@ var lockfileRule = {
   run: (_sources, _config, root) => {
     if (examined2(root) === 0)
       return [];
-    const gitignore = join23(root, ".gitignore");
+    const gitignore = join24(root, ".gitignore");
     const line = existsSync2(gitignore) ? ignoredAt(readFileSync2(gitignore, "utf8"), LOCKFILE) : 0;
     if (line > 0)
       return [
@@ -16399,7 +17232,7 @@ var lockfileRule = {
           message: `.gitignore ignores ${LOCKFILE}: remove the line and commit the lockfile`
         }
       ];
-    if (existsSync2(join23(root, LOCKFILE)))
+    if (existsSync2(join24(root, LOCKFILE)))
       return [];
     return [
       {
@@ -16440,7 +17273,7 @@ var toolchainPinnedRule = {
 };
 
 // packs/effect-ts/checks/src/rules/std.ts
-import { join as join24 } from "path";
+import { join as join25 } from "path";
 var COMMANDS = ["bun run check", "vp lint", "pack-effect-ts check"];
 var TEST_FILES = ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/test/**/*.ts", "**/tests/**/*.ts"];
 var ciWorkflowRule = {
@@ -16451,7 +17284,7 @@ var ciWorkflowRule = {
 var renovatePresetRule = {
   info: stdCheckInfo("renovate-preset", ["ENF-14"]),
   run: (_sources, config, root) => config.renovatePreset === undefined ? [] : renovatePreset(root, config.renovatePreset),
-  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join24(root, file))) === true ? 1 : 0
+  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join25(root, file))) === true ? 1 : 0
 };
 var testNamesRule = {
   info: stdCheckInfo("test-names", ["TST-13"]),
@@ -16478,11 +17311,16 @@ var STACK_POLICY_CHECKS = [
     id: "stack-no-deprecated-scope",
     rules: ["dependencies/no-deprecated-scope"],
     summary: "\uC774\uC804 \uC644\uB8CC\uB41C \uAD6C \uC2A4\uCF54\uD504(@journeykit/*) \uC758\uC874\uC131\uACFC mise.toml \uCC38\uC870 \uCC28\uB2E8"
+  },
+  {
+    id: "stack-toolchain-consistency",
+    rules: ["ENF-15"],
+    summary: "\uC800\uC7A5\uC18C \uB0B4 Bun \uD234\uCCB4\uC778 \uC120\uC5B8 \uD30C\uC77C \uAC04 \uBC84\uC804 \uBD88\uC77C\uCE58 \uBC0F stack-matrix \uD45C\uC900 \uBC84\uC804 \uC774\uD0C8 \uCC28\uB2E8"
   }
 ];
 
 // packs/effect-ts/checks/src/rules/tsconfig-base.ts
-import { join as join25 } from "path";
+import { join as join26 } from "path";
 // packs/effect-ts/checks/tsconfig.compiler.json
 var tsconfig_compiler_default = {
   compilerOptions: {
@@ -16509,7 +17347,7 @@ var MODULE_PAIRS = [
   [module, moduleResolution],
   ["NodeNext", "NodeNext"]
 ];
-var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join25(root, file)));
+var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join26(root, file)));
 var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
 var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
 var SHIPPED = new Set(["noEmit", "target"]);
@@ -16537,7 +17375,7 @@ function difference(chain) {
 }
 function heldMessage(root, path) {
   try {
-    return difference(readLinks(join25(root, path), { strictExtends: true }));
+    return difference(readLinks(join26(root, path), { strictExtends: true }));
   } catch (error) {
     return `not readable as JSONC with its extends: ${String(error)}`;
   }
@@ -16876,10 +17714,10 @@ var repeatedElement = {
 };
 
 // packs/effect-ts/checks/src/rules/test-globals.ts
-import { join as join27 } from "path";
+import { join as join28 } from "path";
 
 // packs/effect-ts/checks/src/rules/test-source.ts
-import { join as join26 } from "path";
+import { join as join27 } from "path";
 var TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 var SKIPPED2 = {
   ".git": true,
@@ -16920,7 +17758,7 @@ function readThere(path, read, none) {
   }
 }
 function testFiles(root, exclude, under = "") {
-  const dir = join26(root, under);
+  const dir = join27(root, under);
   return readThere(under, () => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     const path = under === "" ? entry.name : `${under}/${entry.name}`;
     if (entry.isDirectory())
@@ -17291,7 +18129,7 @@ var testReadsSourceRule = {
     severity: "warning"
   },
   run: (_sources, config, root) => testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-    const text = readThere(path, () => readFileSync2(join26(root, path), "utf8"), "");
+    const text = readThere(path, () => readFileSync2(join27(root, path), "utf8"), "");
     const file = MAY_READ.test(text) ? parseTest(path, text) : undefined;
     if (file === undefined)
       return [];
@@ -17513,7 +18351,7 @@ var helper = (root, base, read) => {
   for (const path of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
     if (!/\.tsx?$/.test(path))
       continue;
-    const text = readThere(path, () => readFileSync2(join27(root, path), "utf8"), undefined);
+    const text = readThere(path, () => readFileSync2(join28(root, path), "utf8"), undefined);
     if (text === undefined)
       continue;
     found = parseTest(path, text);
@@ -17614,7 +18452,7 @@ var leftIn = (root, file, globals, unparsed, helpers) => {
   return [...found].map(([path, line]) => ({ line, path }));
 };
 var isolates = (root) => {
-  const text = readThere("package.json", () => readFileSync2(join27(root, "package.json"), "utf8"), "{}");
+  const text = readThere("package.json", () => readFileSync2(join28(root, "package.json"), "utf8"), "{}");
   let script;
   try {
     const manifest = Bun.JSONC.parse(text);
@@ -17645,7 +18483,7 @@ var testGlobalLeft = {
       message
     });
     const found = testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-      const text = readThere(path, () => readFileSync2(join27(root, path), "utf8"), "");
+      const text = readThere(path, () => readFileSync2(join28(root, path), "utf8"), "");
       const file = MAY_WRITE.test(text) ? parseTest(path, text) : undefined;
       if (file === undefined)
         return [];
@@ -17830,16 +18668,381 @@ var noUncheckedCasts = {
   examined: everySource
 };
 
-// packs/effect-ts/checks/src/rules/union-split.ts
+// packs/effect-ts/checks/src/rules/frontend.ts
 import { join as join29, posix as posix13 } from "path";
+var unwrap2 = (node) => {
+  let current = node;
+  while (current !== undefined && (current.type === "ParenthesizedExpression" || current.type === "TSAsExpression" || current.type === "TSSatisfiesExpression" || current.type === "TSNonNullExpression" || current.type === "TSTypeAssertion")) {
+    current = child(current, "expression");
+  }
+  return current;
+};
+var stringLiteral = (node) => {
+  const inner = unwrap2(node);
+  if (inner?.type !== "Literal")
+    return;
+  const value = Reflect.get(inner, "value");
+  return typeof value === "string" ? value : undefined;
+};
+var booleanLiteral = (node) => {
+  const inner = unwrap2(node);
+  if (inner?.type !== "Literal")
+    return;
+  const value = Reflect.get(inner, "value");
+  return typeof value === "boolean" ? value : undefined;
+};
+var memberProperty = (node) => {
+  const property = child(node, "property");
+  return Reflect.get(node, "computed") === true ? stringLiteral(property) : name(property);
+};
+var propertyKey = (node) => {
+  const key = child(node, "key");
+  if (Reflect.get(node, "computed") === true)
+    return stringLiteral(key);
+  return key?.type === "Identifier" ? name(key) : stringLiteral(key);
+};
+var importedName = (specifier, field) => {
+  const target = child(specifier, field);
+  return name(target) ?? stringLiteral(target);
+};
+var ROOT_ENTRY = /(?:^|\/)[^/]+\.root\.tsx?$/;
+var REACTIVITY_INDEX = /^(?:effect\/(?:unstable\/)?reactivity|@effect\/atom)(?:\/index)?(?:\.[cm]?[jt]s)?$/;
+var ATOM_REGISTRY_MODULE = /^(?:effect\/(?:unstable\/)?reactivity\/AtomRegistry|@effect\/atom\/Registry)(?:\.[cm]?[jt]s)?$/;
+var isRegistryAllowed = (file, config) => inScope(file.path, config.scopes.entry) || ROOT_ENTRY.test(file.path) || inScope(file.path, TEST_GLOBS);
+var nonEntrySources = (sources, config) => sources.filter((file) => !isRegistryAllowed(file, config));
+function isolatedAtomRegistries(file) {
+  const registryObjects = new Set(["AtomRegistry"]);
+  const reactivityNamespaces = new Set;
+  const directMakes = new Set;
+  const nodes = walk(file.program);
+  for (const node of nodes) {
+    if (node.type !== "ImportDeclaration" || Reflect.get(node, "importKind") === "type")
+      continue;
+    const source = stringLiteral(child(node, "source"));
+    if (source === undefined)
+      continue;
+    if (REACTIVITY_INDEX.test(source)) {
+      for (const specifier of children(node, "specifiers")) {
+        const local = name(child(specifier, "local"));
+        if (local === undefined)
+          continue;
+        if (specifier.type === "ImportNamespaceSpecifier") {
+          reactivityNamespaces.add(local);
+        } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
+          const imported = importedName(specifier, "imported");
+          if (imported === "AtomRegistry" || imported === "Registry")
+            registryObjects.add(local);
+        }
+      }
+    } else if (ATOM_REGISTRY_MODULE.test(source)) {
+      for (const specifier of children(node, "specifiers")) {
+        const local = name(child(specifier, "local"));
+        if (local === undefined)
+          continue;
+        if (specifier.type === "ImportNamespaceSpecifier" || specifier.type === "ImportDefaultSpecifier") {
+          registryObjects.add(local);
+        } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
+          if (importedName(specifier, "imported") === "make")
+            directMakes.add(local);
+        }
+      }
+    }
+  }
+  const out = [];
+  for (const node of nodes) {
+    if (node.type !== "CallExpression")
+      continue;
+    const callee = unwrap2(child(node, "callee"));
+    const calleeObj = callee?.type === "MemberExpression" ? unwrap2(child(callee, "object")) : undefined;
+    const isDirectRegistryMake = callee?.type === "MemberExpression" && memberProperty(callee) === "make" && registryObjects.has(name(calleeObj) ?? "");
+    const isNamespaceRegistryMake = callee?.type === "MemberExpression" && memberProperty(callee) === "make" && calleeObj?.type === "MemberExpression" && reactivityNamespaces.has(name(unwrap2(child(calleeObj, "object"))) ?? "") && (memberProperty(calleeObj) === "AtomRegistry" || memberProperty(calleeObj) === "Registry");
+    const isMemberMake = isDirectRegistryMake || isNamespaceRegistryMake;
+    const isDirectMake = callee?.type === "Identifier" && directMakes.has(name(callee) ?? "");
+    if (!isMemberMake && !isDirectMake)
+      continue;
+    out.push(violation("no-isolated-atom-registry", file, node, "AtomRegistry.make() creates an isolated registry outside the root: share one AtomRegistry from the app root Layer (AtomRegistry.layer) or *.root.ts(x)"));
+  }
+  return out;
+}
+var noIsolatedAtomRegistry = {
+  perFile: ownFile,
+  info: {
+    id: "no-isolated-atom-registry",
+    rules: ["FE-2"],
+    summary: "\uC9C4\uC785\uC810\xB7\uB8E8\uD2B8(*.root.ts(x))\xB7\uD14C\uC2A4\uD2B8 \uBC16\uC5D0\uC11C AtomRegistry.make()\uB85C \uACE0\uB9BD\uB41C \uB808\uC9C0\uC2A4\uD2B8\uB9AC\uB97C \uC0DD\uC131"
+  },
+  run: (sources, config) => nonEntrySources(sources, config).flatMap(isolatedAtomRegistries),
+  examined: (config, _root, sources) => nonEntrySources(sources, config).length
+};
+var LYNX_DEP_FIELDS = [
+  "dependencies",
+  "peerDependencies",
+  "devDependencies",
+  "optionalDependencies"
+];
+var isLynxSpecifier = (value) => value.startsWith("@lynx-js/") || value === "reactlynx" || value.startsWith("reactlynx/");
+var isReactPackage = (source) => source === "react";
+var isAtomReactPackage = (source) => source === "@effect/atom-react" || source.startsWith("@effect/atom-react/");
+function hasLynxDependency(manifestPath) {
+  const text = unlessGone(() => readFileSync2(manifestPath, "utf8"), undefined);
+  if (text === undefined)
+    return false;
+  const json = record2(parseJsonc(text));
+  return LYNX_DEP_FIELDS.some((field) => Object.keys(record2(json[field])).some(isLynxSpecifier));
+}
+function isInLynxPackage(root, path, cache) {
+  const dir = posix13.dirname(path);
+  const cached = cache.get(dir);
+  if (cached !== undefined)
+    return cached;
+  const manifest = join29(root, dir, "package.json");
+  let found = false;
+  if (existsSync2(manifest)) {
+    found = hasLynxDependency(manifest);
+  } else if (dir !== "." && dir !== "/" && dir !== "") {
+    found = isInLynxPackage(root, dir, cache);
+  }
+  cache.set(dir, found);
+  return found;
+}
+var isLynxFile = (file, root, cache) => isInLynxPackage(root, file.path, cache) || specifiers(file).some(({ value }) => isLynxSpecifier(value));
+var lynxFiles = (sources, root) => {
+  const cache = new Map;
+  return sources.filter((file) => isLynxFile(file, root, cache));
+};
+var REACT_USESYNC_MSG = `useSyncExternalStore from "react" conflicts with ReactLynx hook slots: use "@lynx-js/react"'s useSyncExternalStore or subscribe to the shared AtomRegistry`;
+var ATOM_REACT_MSG = `@effect/atom-react relies on "react"'s useSyncExternalStore and conflicts with ReactLynx hook slots: use a thin adapter over the shared AtomRegistry`;
+function bannedLynxStoreHooks(file) {
+  const nodes = walk(file.program);
+  const reactNamespaces = new Set;
+  const out = [];
+  for (const node of nodes) {
+    if (node.type === "ImportDeclaration") {
+      const source = stringLiteral(child(node, "source"));
+      if (source === undefined)
+        continue;
+      if (isAtomReactPackage(source)) {
+        out.push(violation("no-use-sync-external-store", file, node, ATOM_REACT_MSG));
+      } else if (isReactPackage(source) && Reflect.get(node, "importKind") !== "type") {
+        for (const specifier of children(node, "specifiers")) {
+          const local = name(child(specifier, "local"));
+          if (specifier.type === "ImportDefaultSpecifier" || specifier.type === "ImportNamespaceSpecifier") {
+            if (local !== undefined)
+              reactNamespaces.add(local);
+          } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
+            if (importedName(specifier, "imported") === "useSyncExternalStore") {
+              out.push(violation("no-use-sync-external-store", file, specifier, REACT_USESYNC_MSG));
+            }
+          }
+        }
+      }
+      continue;
+    }
+    if (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") {
+      const source = stringLiteral(child(node, "source"));
+      if (source === undefined)
+        continue;
+      if (isAtomReactPackage(source)) {
+        out.push(violation("no-use-sync-external-store", file, node, ATOM_REACT_MSG));
+      } else if (node.type === "ExportNamedDeclaration" && isReactPackage(source) && Reflect.get(node, "exportKind") !== "type") {
+        for (const specifier of children(node, "specifiers")) {
+          if (Reflect.get(specifier, "exportKind") !== "type" && importedName(specifier, "local") === "useSyncExternalStore") {
+            out.push(violation("no-use-sync-external-store", file, specifier, REACT_USESYNC_MSG));
+          }
+        }
+      }
+      continue;
+    }
+    if (node.type === "ImportExpression") {
+      const source = stringLiteral(child(node, "source"));
+      if (source !== undefined && isAtomReactPackage(source)) {
+        out.push(violation("no-use-sync-external-store", file, node, ATOM_REACT_MSG));
+      }
+      continue;
+    }
+    if (node.type === "TSImportEqualsDeclaration") {
+      const modRef = child(node, "moduleReference");
+      if (modRef?.type !== "TSExternalModuleReference")
+        continue;
+      const source = stringLiteral(child(modRef, "expression"));
+      if (source === undefined)
+        continue;
+      if (isAtomReactPackage(source)) {
+        out.push(violation("no-use-sync-external-store", file, node, ATOM_REACT_MSG));
+      } else if (isReactPackage(source) && Reflect.get(node, "importKind") !== "type") {
+        const local = name(child(node, "id"));
+        if (local !== undefined)
+          reactNamespaces.add(local);
+      }
+    }
+  }
+  if (reactNamespaces.size === 0)
+    return out;
+  for (const node of nodes) {
+    if (node.type === "MemberExpression") {
+      const object = name(unwrap2(child(node, "object")));
+      if (object !== undefined && reactNamespaces.has(object) && memberProperty(node) === "useSyncExternalStore") {
+        out.push(violation("no-use-sync-external-store", file, node, REACT_USESYNC_MSG));
+      }
+    } else if (node.type === "VariableDeclarator") {
+      const init = unwrap2(child(node, "init"));
+      const id = child(node, "id");
+      if (init?.type !== "Identifier" || !reactNamespaces.has(name(init) ?? "") || id?.type !== "ObjectPattern")
+        continue;
+      for (const prop of children(id, "properties")) {
+        if (prop.type === "Property" && propertyKey(prop) === "useSyncExternalStore") {
+          out.push(violation("no-use-sync-external-store", file, prop, REACT_USESYNC_MSG));
+        }
+      }
+    }
+  }
+  return out;
+}
+var noUseSyncExternalStore = {
+  info: {
+    id: "no-use-sync-external-store",
+    rules: ["FE-3"],
+    summary: 'Lynx \uD328\uD0A4\uC9C0\uC5D0\uC11C "react"\uC758 useSyncExternalStore \uB610\uB294 @effect/atom-react \uC0AC\uC6A9 ("@lynx-js/react"\uB294 \uD5C8\uC6A9)'
+  },
+  run: (sources, _config, root) => lynxFiles(sources, root).flatMap(bannedLynxStoreHooks),
+  examined: (_config, root, sources) => lynxFiles(sources, root).length
+};
+var EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect"]);
+var FUNCTION_TYPES = new Set([
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "FunctionDeclaration"
+]);
+var LIVE_FLAG_NAME = /^(?:is_?)?(?:live|active|mounted|alive|cancelled|canceled|aborted|disposed|unmounted)$/i;
+var effectHookName = (call) => {
+  const callee = unwrap2(child(call, "callee"));
+  if (callee?.type === "Identifier") {
+    const id = name(callee);
+    return id !== undefined && EFFECT_HOOKS.has(id) ? id : undefined;
+  }
+  if (callee?.type === "MemberExpression") {
+    const prop = memberProperty(callee);
+    return prop !== undefined && EFFECT_HOOKS.has(prop) ? prop : undefined;
+  }
+  return;
+};
+var patternBindsName = (pattern, flagName) => {
+  if (pattern === undefined)
+    return false;
+  switch (pattern.type) {
+    case "Identifier":
+      return name(pattern) === flagName;
+    case "AssignmentPattern":
+      return patternBindsName(child(pattern, "left"), flagName);
+    case "RestElement":
+      return patternBindsName(child(pattern, "argument"), flagName);
+    case "TSParameterProperty":
+      return patternBindsName(child(pattern, "parameter"), flagName);
+    case "ArrayPattern":
+      return children(pattern, "elements").some((el) => patternBindsName(el, flagName));
+    case "ObjectPattern":
+      return children(pattern, "properties").some((prop) => prop.type === "RestElement" ? patternBindsName(child(prop, "argument"), flagName) : patternBindsName(child(prop, "value"), flagName));
+    default:
+      return false;
+  }
+};
+var declaresName = (scope, flagName, exclude) => {
+  for (const param of children(scope, "params")) {
+    if (patternBindsName(param, flagName))
+      return true;
+  }
+  const body = scope.type === "BlockStatement" ? scope : child(scope, "body");
+  if (body?.type !== "BlockStatement")
+    return false;
+  for (const statement of children(body, "body")) {
+    if (statement.type !== "VariableDeclaration")
+      continue;
+    for (const decl of children(statement, "declarations")) {
+      if (decl !== exclude && patternBindsName(child(decl, "id"), flagName))
+        return true;
+    }
+  }
+  return false;
+};
+function hasOppositeReassignment(body, flagName, initialValue, declarator) {
+  for (const { node, ancestors } of walkWithAncestors(body)) {
+    if (node.type !== "AssignmentExpression" || Reflect.get(node, "operator") !== "=")
+      continue;
+    if (!ancestors.some((ancestor) => FUNCTION_TYPES.has(ancestor.type)))
+      continue;
+    const left = child(node, "left");
+    if (left?.type !== "Identifier" || name(left) !== flagName)
+      continue;
+    const assigned = booleanLiteral(child(node, "right"));
+    if (assigned !== !initialValue)
+      continue;
+    const shadowed = ancestors.some((ancestor) => (FUNCTION_TYPES.has(ancestor.type) || ancestor.type === "BlockStatement") && ancestor !== body && declaresName(ancestor, flagName, declarator));
+    if (!shadowed)
+      return true;
+  }
+  return false;
+}
+function manualLiveFlags(file) {
+  const out = [];
+  for (const node of walk(file.program)) {
+    if (node.type !== "CallExpression")
+      continue;
+    const hookName = effectHookName(node);
+    if (hookName === undefined)
+      continue;
+    const callback = unwrap2(children(node, "arguments")[0]);
+    if (callback === undefined || callback.type !== "ArrowFunctionExpression" && callback.type !== "FunctionExpression")
+      continue;
+    const body = child(callback, "body");
+    if (body?.type !== "BlockStatement")
+      continue;
+    for (const { node: inner, ancestors } of walkWithAncestors(body)) {
+      if (inner.type !== "VariableDeclaration")
+        continue;
+      const kind = Reflect.get(inner, "kind");
+      if (kind !== "let" && kind !== "var")
+        continue;
+      if (ancestors.some((ancestor) => FUNCTION_TYPES.has(ancestor.type)))
+        continue;
+      const searchScope = kind === "let" ? [...ancestors].reverse().find((ancestor) => ancestor.type === "BlockStatement") ?? body : body;
+      for (const declarator of children(inner, "declarations")) {
+        const id = child(declarator, "id");
+        const flagName = id?.type === "Identifier" ? name(id) : undefined;
+        if (flagName === undefined || !LIVE_FLAG_NAME.test(flagName))
+          continue;
+        const initialValue = booleanLiteral(child(declarator, "init"));
+        if (initialValue === undefined)
+          continue;
+        if (!hasOppositeReassignment(searchScope, flagName, initialValue, declarator))
+          continue;
+        out.push(violation("no-manual-live-flag", file, declarator, `manual boolean flag \`${flagName}\` in ${hookName} tracks cancellation by hand: bind work to a mount Scope (Effect.forkIn(scope)) and close the Scope on unmount`));
+      }
+    }
+  }
+  return out;
+}
+var nonTestSources = (sources) => sources.filter((file) => !inScope(file.path, TEST_GLOBS));
+var noManualLiveFlag = {
+  perFile: ownFile,
+  info: {
+    id: "no-manual-live-flag",
+    rules: ["FE-6"],
+    summary: "useEffect \uC548\uC5D0\uC11C let live/cancelled/mounted \uB4F1 \uC218\uB3D9 \uBD88\uB9AC\uC5B8 \uD50C\uB798\uADF8\uB85C \uCDE8\uC18C\uB97C \uCD94\uC801"
+  },
+  run: (sources) => nonTestSources(sources).flatMap(manualLiveFlags),
+  examined: (_config, _root, sources) => nonTestSources(sources).length
+};
+
+// packs/effect-ts/checks/src/rules/union-split.ts
+import { join as join31, posix as posix14 } from "path";
 
 // packs/effect-ts/checks/src/rules/union-types.ts
 import { createRequire as createRequire4 } from "module";
-import { join as join28, resolve as resolve5 } from "path";
+import { join as join30, resolve as resolve5 } from "path";
 async function load(root) {
   const typescript = installed(resolve5(root), "typescript");
   if (typescript !== undefined) {
-    const require2 = createRequire4(join28(resolve5(root), "package.json"));
+    const require2 = createRequire4(join30(resolve5(root), "package.json"));
     for (const specifier of ["typescript/async", "typescript/unstable/async"]) {
       let resolved;
       try {
@@ -17853,7 +19056,7 @@ async function load(root) {
   }
   throw new Unavailable("TYPES_UNAVAILABLE", `unguarded-union-split reads types with the repository's TypeScript, 7 or later, and ${typescript === undefined ? `none resolves from ${root}: install its dependencies` : `typescript ${typescript.version} is installed`}`);
 }
-var TRIVIA = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|(?:export|default|async)\b)*$/;
+var TRIVIA = /^(?:\s|\/\/[^\n]*\n|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|(?:export|default|async)\b)*$/;
 function nodeAt(text, node, start, end, innermost = false) {
   const here = node.end === end && node.pos <= start && TRIVIA.test(text.slice(node.pos, start));
   if (here && !innermost)
@@ -18099,7 +19302,7 @@ var listed2 = (files) => files.length <= 3 ? files.join(", ") : `${files.slice(0
 async function answers(typescript, api, root, probes, about) {
   const files = [...new Set(probes.map((probe) => probe.file))];
   about(listed2(files));
-  const openFiles = files.map((file) => join28(root, file));
+  const openFiles = files.map((file) => join30(root, file));
   const snapshot = await (api.createSnapshot ?? api.updateSnapshot)?.call(api, { openFiles });
   if (snapshot === undefined)
     throw new Unavailable("TYPES_UNAVAILABLE", `${root}: this TypeScript has no snapshot API the pack knows`);
@@ -18110,7 +19313,7 @@ async function answers(typescript, api, root, probes, about) {
   const byProject = new Map;
   for (const [index, probe] of probes.entries()) {
     about(probe.file);
-    const file = join28(root, probe.file);
+    const file = join30(root, probe.file);
     const project = await snapshot.getDefaultProjectForFile(file);
     const source = await project?.program.getSourceFile(file);
     const node = source === undefined ? undefined : nodeAt(source.text, source, probe.start, probe.end);
@@ -18168,7 +19371,7 @@ async function answers(typescript, api, root, probes, about) {
 }
 
 // packs/effect-ts/checks/src/rules/union-split/syntax.ts
-var unwrap2 = (node) => node.type === "ChainExpression" || node.type === "TSNonNullExpression" ? unwrap2(child(node, "expression") ?? node) : node;
+var unwrap3 = (node) => node.type === "ChainExpression" || node.type === "TSNonNullExpression" ? unwrap3(child(node, "expression") ?? node) : node;
 var textOf2 = (file, node) => file.text.slice(node.start, node.end).replace(/\?\./g, ".").replace(/[\s!]/g, "");
 var baseOf = (subject) => {
   const dot = subject.lastIndexOf(".");
@@ -18272,7 +19475,7 @@ function endsFunction(node, up) {
 
 // packs/effect-ts/checks/src/rules/union-split/condition.ts
 function compared(file, test, out, holds = true, joined = false) {
-  const node = unwrap2(test);
+  const node = unwrap3(test);
   const add = (subject, value, probe, sign = holds) => {
     const both = joined && !sign;
     const seen = out.get(subject);
@@ -18304,10 +19507,10 @@ function compared(file, test, out, holds = true, joined = false) {
       [left, right],
       [right, left]
     ]) {
-      const asked = unwrap2(subject);
+      const asked = unwrap3(subject);
       if (asked.type === "UnaryExpression" || fixedValue(file, asked) !== undefined)
         continue;
-      const value = fixedValue(file, unwrap2(other));
+      const value = fixedValue(file, unwrap3(other));
       if (value !== undefined)
         return add(textOf2(file, asked), value, { start: subject.start, end: subject.end, ...objectOf(asked) }, holds !== String(Reflect.get(node, "operator")).startsWith("!"));
     }
@@ -18334,7 +19537,7 @@ function mentions(file, node, object) {
   return false;
 }
 function exempted(file, test, subject) {
-  const condition = unwrap2(test);
+  const condition = unwrap3(test);
   if (condition.type !== "LogicalExpression" || Reflect.get(condition, "operator") !== "&&")
     return false;
   const object = baseOf(subject);
@@ -18350,7 +19553,7 @@ function exempted(file, test, subject) {
   });
 }
 function narrows(file, test, subject, object) {
-  const asks = (node, ...texts) => node !== undefined && texts.includes(textOf2(file, unwrap2(node)));
+  const asks = (node, ...texts) => node !== undefined && texts.includes(textOf2(file, unwrap3(node)));
   for (const one of walk(test)) {
     if (one.type === "BinaryExpression") {
       const operator = String(Reflect.get(one, "operator"));
@@ -18381,7 +19584,7 @@ function constantsOf(fn) {
 }
 function forNewCase(asked, test, depth = 0) {
   const { file, subject } = asked;
-  const node = unwrap2(test);
+  const node = unwrap3(test);
   const of = (key) => {
     const operand = child(node, key);
     return operand === undefined ? undefined : forNewCase(asked, operand, depth);
@@ -18413,7 +19616,7 @@ function forNewCase(asked, test, depth = 0) {
     if (left === undefined || right === undefined)
       return;
     if (operator === "in" || operator === "instanceof") {
-      const narrowed = textOf2(file, unwrap2(operator === "in" ? right : left));
+      const narrowed = textOf2(file, unwrap3(operator === "in" ? right : left));
       if (narrowed !== subject && narrowed !== object)
         return;
       return operator === "in" && object !== undefined && literalString(left) === subject.slice(object.length + 1);
@@ -18422,13 +19625,13 @@ function forNewCase(asked, test, depth = 0) {
       return;
     const negated = operator.startsWith("!");
     for (const [side, other] of [
-      [unwrap2(left), unwrap2(right)],
-      [unwrap2(right), unwrap2(left)]
+      [unwrap3(left), unwrap3(right)],
+      [unwrap3(right), unwrap3(left)]
     ]) {
       if (side.type === "UnaryExpression" && Reflect.get(side, "operator") === "typeof") {
         const argument = child(side, "argument");
         const kind = literalString(other);
-        if (argument !== undefined && kind !== undefined && textOf2(file, unwrap2(argument)) === subject)
+        if (argument !== undefined && kind !== undefined && textOf2(file, unwrap3(argument)) === subject)
           return kind === "string" !== negated;
       }
       if (textOf2(file, side) !== subject)
@@ -18447,7 +19650,7 @@ function forNewCase(asked, test, depth = 0) {
       return value !== undefined && tag !== undefined && fixedValue(file, tag) !== undefined && `${textOf2(file, value)}._tag` === subject ? false : undefined;
     }
     for (const [at, argument] of args.entries()) {
-      const handed = textOf2(file, unwrap2(argument));
+      const handed = textOf2(file, unwrap3(argument));
       if (handed !== subject && handed !== object)
         continue;
       asked.calls.set(node.start, {
@@ -18500,7 +19703,7 @@ function leaves(asked, node, breaks = true) {
     }
     case "SwitchStatement": {
       const discriminant = child(node, "discriminant");
-      if (discriminant === undefined || textOf2(asked.file, unwrap2(discriminant)) !== asked.subject)
+      if (discriminant === undefined || textOf2(asked.file, unwrap3(discriminant)) !== asked.subject)
         return false;
       for (const one of fromDefault(node).flatMap((each) => children(each, "consequent"))) {
         if (one.type === "BreakStatement")
@@ -18554,7 +19757,7 @@ function* reached(asked, node, ancestors = []) {
     }
     case "SwitchStatement": {
       const discriminant = child(node, "discriminant");
-      if (discriminant === undefined || textOf2(asked.file, unwrap2(discriminant)) !== asked.subject)
+      if (discriminant === undefined || textOf2(asked.file, unwrap3(discriminant)) !== asked.subject)
         break;
       yield* visit(discriminant);
       for (const one of fromDefault(node)) {
@@ -18580,7 +19783,7 @@ function certain(asked, above, node) {
   if (above.type === "SwitchCase")
     return true;
   const discriminant = above.type === "SwitchStatement" ? child(above, "discriminant") : undefined;
-  return discriminant !== undefined && textOf2(asked.file, unwrap2(discriminant)) === asked.subject;
+  return discriminant !== undefined && textOf2(asked.file, unwrap3(discriminant)) === asked.subject;
 }
 
 // packs/effect-ts/checks/src/rules/union-split/evidence.ts
@@ -18623,7 +19826,7 @@ var asksType = (file, nodes, subject) => nodes.some((root) => [...walk(root)].so
   if (one.type !== "UnaryExpression" || Reflect.get(one, "operator") !== "typeof")
     return false;
   const argument = child(one, "argument");
-  return argument !== undefined && textOf2(file, unwrap2(argument)) === subject;
+  return argument !== undefined && textOf2(file, unwrap3(argument)) === subject;
 }));
 function handedTo(node, ancestors, around) {
   let value = node;
@@ -18657,7 +19860,7 @@ function evidenceOf(asked, lists, around) {
   const satisfied = [];
   let touched = Number.POSITIVE_INFINITY;
   const takenFrom = (text) => text === subject ? members : text !== undefined && text === object ? reads : undefined;
-  const textOfValue = (node) => node === undefined ? undefined : textOf2(file, unwrap2(node));
+  const textOfValue = (node) => node === undefined ? undefined : textOf2(file, unwrap3(node));
   const plainly = { ...asked, guards: NO_GUARDS, calls: new Map };
   const collect = ({ node, ancestors }) => {
     const read = node.type === "Identifier" || node.type === "MemberExpression" ? textOf2(file, node) : undefined;
@@ -18757,7 +19960,7 @@ function restUses(file, lists, subject, fn, around) {
 function isValue(node) {
   if (node === undefined)
     return false;
-  const one = unwrap2(node);
+  const one = unwrap3(node);
   switch (one.type) {
     case "Literal":
     case "Identifier":
@@ -18789,7 +19992,7 @@ function readsOtherMember(file, node, object, subject) {
     if (one.type !== "MemberExpression")
       continue;
     const of = child(one, "object");
-    if (of !== undefined && textOf2(file, unwrap2(of)) === object && textOf2(file, one) !== subject)
+    if (of !== undefined && textOf2(file, unwrap3(of)) === object && textOf2(file, one) !== subject)
       return true;
   }
   return false;
@@ -18804,7 +20007,7 @@ function judgesTwoFields(file, subject, arms) {
   for (const { test } of arms) {
     if (test === undefined)
       continue;
-    const condition = unwrap2(test);
+    const condition = unwrap3(test);
     if (condition.type !== "LogicalExpression")
       continue;
     if (!readsOtherMember(file, condition, object, subject))
@@ -18829,7 +20032,7 @@ function refused(file, fn) {
         operand = child(node, "init");
     }
     if (operand !== undefined)
-      out.push(textOf2(file, unwrap2(operand)));
+      out.push(textOf2(file, unwrap3(operand)));
   }
   return out;
 }
@@ -19092,7 +20295,7 @@ function switchSplit(file, node, scope, following, up) {
   const discriminant = child(node, "discriminant");
   if (discriminant === undefined)
     return;
-  const subject = textOf2(file, unwrap2(discriminant));
+  const subject = textOf2(file, unwrap3(discriminant));
   const probe = { start: discriminant.start, end: discriminant.end };
   const arms = [];
   let grouped = [];
@@ -19102,7 +20305,7 @@ function switchSplit(file, node, scope, following, up) {
     if (test === undefined)
       remainder = true;
     else {
-      const value = fixedValue(file, unwrap2(test));
+      const value = fixedValue(file, unwrap3(test));
       if (value === undefined)
         return;
       grouped.push(value);
@@ -19157,7 +20360,7 @@ function switchSplit(file, node, scope, following, up) {
     instead: insteadOf(file, subject, arms),
     probe: {
       ...probe,
-      ...objectOf(unwrap2(discriminant)),
+      ...objectOf(unwrap3(discriminant)),
       ...read,
       ...ends === undefined ? {} : { ends },
       ...assigned === undefined ? {} : { assigns: { start: assigned.start, end: assigned.end } }
@@ -19338,11 +20541,11 @@ var ID4 = "unguarded-union-split";
 var GUIDE = "effect-dev-guide reference/style.md STY-14";
 var DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies"];
 function usesEffect2(root, path, cache) {
-  const dir = posix13.dirname(path);
+  const dir = posix14.dirname(path);
   const known = cache.get(dir);
   if (known !== undefined)
     return known;
-  const manifest = join29(root, dir, "package.json");
+  const manifest = join31(root, dir, "package.json");
   let uses = false;
   if (existsSync2(manifest)) {
     const parsed = Bun.JSONC.parse(readFileSync2(manifest, "utf8"));
@@ -19439,12 +20642,1039 @@ var unguardedUnionSplit = {
       check: ID4,
       path: finding.path,
       line: finding.split.line,
-      key: posix13.dirname(finding.path),
+      key: posix14.dirname(finding.path),
       message: message(finding)
     }));
   },
   examined: (_config, root, sources) => judged5(sources, root, new Map).length
 };
+
+// packs/effect-ts/checks/src/rules/oxlint-scope.ts
+import { dirname as dirname7, join as join33, posix as posix15, resolve as resolve6 } from "path";
+
+// packs/effect-ts/checks/src/rules/oxlint-scope-config.ts
+import { join as join32 } from "path";
+var ID5 = "lint-scope";
+var CONFIG_KEY2 = "packs.effect-ts.config.lintScope.excludes";
+var REACT_PACKAGES = new Set(["react", "react-dom", "@lynx-js/react"]);
+var TEST_PATTERN_RE = /(?:^|\/)(?:test|tests|__tests__|e2e)(?:\/|$)|\.(?:test|spec|e2e)\./;
+var LOCKED_RULES = new Set([
+  "typescript/no-explicit-any",
+  "react-hooks/exhaustive-deps"
+]);
+var PRESET_SPECIFIER_RE = /(?:^|\/)pack-effect-ts\/vite-preset(?:\.js)?$/;
+function stringLiteralValue2(node) {
+  if (node.type !== "Literal")
+    return;
+  const value = Reflect.get(node, "value");
+  return typeof value === "string" ? value : undefined;
+}
+function booleanLiteralValue(node) {
+  if (node.type !== "Literal")
+    return;
+  const value = Reflect.get(node, "value");
+  return typeof value === "boolean" ? value : undefined;
+}
+function numberLiteralValue(node) {
+  if (node.type !== "Literal")
+    return;
+  const value = Reflect.get(node, "value");
+  return typeof value === "number" ? value : undefined;
+}
+function propertyKeyName(prop) {
+  const key = child(prop, "key");
+  if (key === undefined)
+    return;
+  return name(key) ?? stringLiteralValue2(key);
+}
+function arrayElements(node) {
+  if (node === undefined || node.type !== "ArrayExpression")
+    return [];
+  const raw = Reflect.get(node, "elements");
+  if (!Array.isArray(raw))
+    return [];
+  return raw.filter((item) => item !== null && typeof item === "object");
+}
+function objectProperties(node) {
+  if (node === undefined || node.type !== "ObjectExpression")
+    return [];
+  const raw = Reflect.get(node, "properties");
+  if (!Array.isArray(raw))
+    return [];
+  return raw.filter((item) => item !== null && typeof item === "object" && item.type === "Property");
+}
+function collectStringLiterals(node, out, sourceText) {
+  if (node === undefined)
+    return;
+  for (const cur of walk(node)) {
+    const val = stringLiteralValue2(cur);
+    if (val !== undefined)
+      out.push({ value: val, line: lineOf(sourceText, cur.start) });
+  }
+}
+function isLoweredRuleLevel(level) {
+  if (level === "off" || level === "allow" || level === "warn" || level === 0 || level === 1) {
+    return true;
+  }
+  if (Array.isArray(level) && level.length > 0) {
+    return isLoweredRuleLevel(level[0]);
+  }
+  return false;
+}
+function astRuleLevel(node) {
+  const str = stringLiteralValue2(node);
+  if (str !== undefined)
+    return str;
+  const num = numberLiteralValue(node);
+  if (num !== undefined)
+    return num;
+  if (node.type === "ArrayExpression") {
+    const first = arrayElements(node)[0];
+    return first === undefined ? undefined : astRuleLevel(first);
+  }
+  return;
+}
+function checkRulesObjectAst(rulesNode, filePath, text, violations) {
+  for (const prop of objectProperties(rulesNode)) {
+    const key = propertyKeyName(prop);
+    const val = child(prop, "value");
+    if (key === undefined || val === undefined || !LOCKED_RULES.has(key))
+      continue;
+    const level = astRuleLevel(val);
+    if (isLoweredRuleLevel(level)) {
+      violations.push({
+        check: ID5,
+        path: filePath,
+        line: lineOf(text, prop.start),
+        message: `${filePath} lowers required preset rule "${key}" to ${JSON.stringify(level)}: remove the override so "${key}" stays "error"`
+      });
+    }
+  }
+}
+function checkRulesObjectJson(rulesObj, filePath, violations) {
+  for (const [key, level] of Object.entries(record2(rulesObj))) {
+    if (!LOCKED_RULES.has(key))
+      continue;
+    if (isLoweredRuleLevel(level)) {
+      violations.push({
+        check: ID5,
+        path: filePath,
+        line: 1,
+        message: `${filePath} lowers required preset rule "${key}" to ${JSON.stringify(level)}: remove the override so "${key}" stays "error"`
+      });
+    }
+  }
+}
+function repoUsesReact(allManifests) {
+  for (const manifest of allManifests) {
+    for (const dep of deps(manifest)) {
+      if (REACT_PACKAGES.has(dep.name))
+        return true;
+    }
+    const checkCatalog = (obj) => {
+      for (const pkg of Object.keys(record2(obj))) {
+        if (REACT_PACKAGES.has(pkg))
+          return true;
+      }
+      return false;
+    };
+    if (checkCatalog(manifest.json["catalog"]))
+      return true;
+    for (const group of Object.values(record2(manifest.json["catalogs"]))) {
+      if (checkCatalog(group))
+        return true;
+    }
+    const workspaces = record2(manifest.json["workspaces"]);
+    if (checkCatalog(workspaces["catalog"]))
+      return true;
+    for (const group of Object.values(record2(workspaces["catalogs"]))) {
+      if (checkCatalog(group))
+        return true;
+    }
+  }
+  return false;
+}
+function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLinted, matcherOf, violations) {
+  const text = readFileSync2(join32(root, vitePath), "utf8");
+  const parsed = parseSource(vitePath, text);
+  const definePresetNames = new Set(["definePreset"]);
+  const defaultPresetNames = new Set;
+  for (const node of walk(parsed.program)) {
+    if (node.type !== "ImportDeclaration")
+      continue;
+    const source = child(node, "source");
+    const spec = source === undefined ? undefined : stringLiteralValue2(source);
+    if (spec === undefined || !PRESET_SPECIFIER_RE.test(spec))
+      continue;
+    const specs = Reflect.get(node, "specifiers");
+    if (!Array.isArray(specs))
+      continue;
+    for (const one of specs) {
+      if (one === null || typeof one !== "object")
+        continue;
+      const local = child(one, "local");
+      const localName = local === undefined ? undefined : name(local);
+      if (localName === undefined)
+        continue;
+      if (one.type === "ImportDefaultSpecifier")
+        defaultPresetNames.add(localName);
+      if (one.type === "ImportSpecifier") {
+        const imported = child(one, "imported");
+        const importedName = imported === undefined ? undefined : name(imported) ?? stringLiteralValue2(imported);
+        if (importedName === "definePreset")
+          definePresetNames.add(localName);
+      }
+    }
+  }
+  let usesPreset = false;
+  let hasReactOptionTrue = false;
+  let hasReactPlugin = false;
+  for (const node of walk(parsed.program)) {
+    if (node.type === "CallExpression") {
+      const callee = child(node, "callee");
+      const calleeName = callee === undefined ? undefined : name(callee);
+      if (calleeName !== undefined && definePresetNames.has(calleeName)) {
+        usesPreset = true;
+        const argsRaw = Reflect.get(node, "arguments");
+        const firstArg = Array.isArray(argsRaw) ? argsRaw[0] : undefined;
+        if (firstArg !== undefined && firstArg !== null && typeof firstArg === "object") {
+          for (const prop of objectProperties(firstArg)) {
+            const propKey = propertyKeyName(prop);
+            const propVal = child(prop, "value");
+            if (propKey === "react" && propVal !== undefined && booleanLiteralValue(propVal) === true) {
+              hasReactOptionTrue = true;
+            }
+          }
+        }
+      }
+    }
+    if (node.type === "SpreadElement") {
+      const arg = child(node, "argument");
+      const argName = arg === undefined ? undefined : name(arg);
+      if (argName !== undefined && defaultPresetNames.has(argName))
+        usesPreset = true;
+    }
+    if (node.type !== "Property")
+      continue;
+    const key = propertyKeyName(node);
+    const val = child(node, "value");
+    if (val === undefined)
+      continue;
+    if (key === "lint" && val.type === "ObjectExpression") {
+      for (const lintProp of objectProperties(val)) {
+        const lintKey = propertyKeyName(lintProp);
+        const lintVal = child(lintProp, "value");
+        if (lintVal === undefined)
+          continue;
+        if (lintKey === "plugins" && lintVal.type === "ArrayExpression") {
+          for (const el of arrayElements(lintVal)) {
+            if (stringLiteralValue2(el) === "react")
+              hasReactPlugin = true;
+          }
+        }
+        if (lintKey === "rules")
+          checkRulesObjectAst(lintVal, vitePath, text, violations);
+        if (lintKey === "overrides" && lintVal.type === "ArrayExpression") {
+          for (const ov of arrayElements(lintVal)) {
+            for (const ovProp of objectProperties(ov)) {
+              if (propertyKeyName(ovProp) === "rules") {
+                const ovRules = child(ovProp, "value");
+                if (ovRules !== undefined)
+                  checkRulesObjectAst(ovRules, vitePath, text, violations);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (key === "ignore" || key === "lintIgnore" || key === "ignorePatterns") {
+      const lits = [];
+      collectStringLiterals(val, lits, text);
+      for (const lit of lits) {
+        if (!TEST_PATTERN_RE.test(lit.value))
+          continue;
+        const matchedUnverified = expectedLinted.filter(matcherOf(lit.value));
+        if (matchedUnverified.length > 0) {
+          violations.push({
+            check: ID5,
+            path: vitePath,
+            line: lit.line,
+            message: `${vitePath} excludes ${matchedUnverified.length} test file(s) via "${lit.value}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY2}`
+          });
+        }
+      }
+    }
+  }
+  if (config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests) && usesPreset && !hasReactOptionTrue && !hasReactPlugin) {
+    violations.push({
+      check: ID5,
+      path: vitePath,
+      line: 1,
+      message: `${vitePath} uses the pack-effect-ts vite preset in a React repository without enabling the react plugin: pass \`react: true\` to definePreset() (or include "react" in lint.plugins) so react-hooks/exhaustive-deps runs`
+    });
+  }
+}
+function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConfig, expectedLinted, matcherOf, violations, checkNonTestIgnores = false) {
+  try {
+    const parsed = record2(parseJsonc(readFileSync2(join32(root, jsonPath), "utf8")));
+    const ignores = parsed["ignorePatterns"];
+    if (Array.isArray(ignores)) {
+      for (const pat of ignores) {
+        if (typeof pat !== "string")
+          continue;
+        const isTest = TEST_PATTERN_RE.test(pat);
+        if (!isTest && !checkNonTestIgnores)
+          continue;
+        const matchedUnverified = expectedLinted.filter(matcherOf(pat));
+        if (matchedUnverified.length > 0) {
+          violations.push({
+            check: ID5,
+            path: jsonPath,
+            line: 1,
+            message: isTest ? `${jsonPath} excludes ${matchedUnverified.length} test file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY2}` : `${jsonPath} ignorePatterns excludes ${matchedUnverified.length} unapproved code file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove ignorePatterns or declare a verified generated/approved entry in ${CONFIG_KEY2}`
+          });
+        }
+      }
+    }
+    checkRulesObjectJson(parsed["rules"], jsonPath, violations);
+    const overrides = parsed["overrides"];
+    if (Array.isArray(overrides)) {
+      for (const ov of overrides)
+        checkRulesObjectJson(record2(ov)["rules"], jsonPath, violations);
+    }
+    if (!hasViteConfig && config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests)) {
+      const plugins = parsed["plugins"];
+      const hasReact = Array.isArray(plugins) && plugins.includes("react");
+      if (!hasReact) {
+        violations.push({
+          check: ID5,
+          path: jsonPath,
+          line: 1,
+          message: `${jsonPath} configures oxlint in a React repository without enabling the "react" plugin: add "react" to plugins so react-hooks/exhaustive-deps runs`
+        });
+      }
+    }
+  } catch (error) {
+    violations.push({
+      check: ID5,
+      path: jsonPath,
+      line: 1,
+      message: `${jsonPath} is not valid JSONC: ${String(error)}`
+    });
+  }
+}
+
+// packs/effect-ts/checks/src/rules/oxlint-scope.ts
+var ID6 = "lint-scope";
+var CONFIG_KEY3 = "packs.effect-ts.config.lintScope.excludes";
+var VITE_CONFIGS2 = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `vite.config.${ext}`);
+var OXLINT_JSON_CONFIGS = [".oxlintrc.json", "oxlint.json"];
+var OXLINT_JS_CONFIGS = [
+  "oxlint.config.ts",
+  "oxlint.config.mts",
+  "oxlint.config.mjs",
+  "oxlint.config.js"
+];
+var CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+var BUILTIN_NON_SOURCE = /(?:^|\/)(?:node_modules|dist|\.git|\.canon|\.omp|\.agent-packs\.seeds)\/|^repos\//;
+var GENERATED_SUFFIX = /\.(?:gen|generated)\.[cm]?[jt]sx?$/;
+var COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
+var GENERATED_MARKER = /@generated\b|DO NOT EDIT|AUTO-?GENERATED|Code generated by\b|Generated by\b|This file is (?:auto-)?generated\b/i;
+var APPROVAL_REF = /^(?:GT-[1-9]\d*|dir_(?!0+$)[0-9a-f]{8,})$/;
+var WHOLE_REPO_PATTERN = /^(?:\.?\/?|\*{1,2}(?:\/\*{1,2})?)$/;
+var OBSERVED_FILES_RE = /Finished in [^\n]+ on (\d+) files? with \d+ rules?\b/g;
+var PRIMARY_LINT_SCRIPTS = new Set(["lint", "check", "lint:all", "ci"]);
+var GENERIC_GENERATOR_SCRIPTS = new Set([
+  "build",
+  "test",
+  "lint",
+  "check",
+  "fmt",
+  "format",
+  "typecheck",
+  "prepare",
+  "dev",
+  "start",
+  "ci",
+  "clean",
+  "install"
+]);
+var BEFORE_LINTER = /^(?:[A-Za-z_]\w*=.*|-.*|\d+[smhd]?|bun|bunx|npx|npm|pnpm|yarn|exec|x|dlx|effect-tsgo|timeout|env|nice|time|nohup|command)$/s;
+var SHELL2 = /^(?:ba|z|da)?sh$/;
+var FLAGS_WITH_VALUE = new Set([
+  "-c",
+  "--config",
+  "-f",
+  "--format",
+  "--threads",
+  "--max-warnings",
+  "--tsconfig",
+  "--ignore-path",
+  "--ignore-pattern",
+  "--import-plugin",
+  "-A",
+  "--allow",
+  "-D",
+  "--deny",
+  "-W",
+  "--warn",
+  "-F",
+  "--fix-type",
+  "--report-unused-disable-directives-severity"
+]);
+function repoCodeFiles(root) {
+  let raw;
+  if (existsSync2(join33(root, ".git"))) {
+    const listed = Bun.spawnSync([
+      "git",
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      "*.ts",
+      "*.tsx",
+      "*.mts",
+      "*.cts",
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs"
+    ], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    raw = listed.success ? listed.stdout.toString().split("\x00").filter((one) => one.length > 0) : scanFiles(root, ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], ["**/node_modules/**"]);
+  } else {
+    raw = scanFiles(root, ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], ["**/node_modules/**"]);
+  }
+  const out = [];
+  for (const rel of raw) {
+    const norm = rel.replaceAll("\\", "/");
+    if (!CODE_EXT.test(norm) || BUILTIN_NON_SOURCE.test(norm))
+      continue;
+    if (lstatSync(join33(root, norm), { throwIfNoEntry: false })?.isFile())
+      out.push(norm);
+  }
+  return out.toSorted();
+}
+function matcherOf(pattern) {
+  const raw = pattern.replaceAll("\\", "/");
+  const trailingSlash = raw.endsWith("/");
+  const norm = posix15.normalize(raw).replace(/\/+$/, "");
+  if (!/[*?[\]{}]/.test(norm)) {
+    if (trailingSlash && !norm.includes("/")) {
+      return (file) => file.startsWith(`${norm}/`) || file.includes(`/${norm}/`);
+    }
+    return (file) => file === norm || file.startsWith(`${norm}/`);
+  }
+  const glob = new Bun.Glob(norm);
+  return (file) => glob.match(file);
+}
+function hasGeneratedHeader(root, relPath) {
+  if (GENERATED_SUFFIX.test(relPath))
+    return true;
+  const full = join33(root, relPath);
+  if (!existsSync2(full))
+    return false;
+  const lines = readFileSync2(full, "utf8").split(`
+`, 25);
+  return lines.some((line) => COMMENT_LINE.test(line) && GENERATED_MARKER.test(line));
+}
+function generatorExists(root, generator, allManifests) {
+  for (const manifest of allManifests) {
+    const scripts = record2(manifest.json["scripts"]);
+    if (typeof scripts[generator] === "string")
+      return true;
+  }
+  return lstatSync(join33(root, generator), { throwIfNoEntry: false })?.isFile() === true;
+}
+function validateExcludes(root, expectedFiles, excludes, allManifests, today, violations) {
+  const verified = new Set;
+  for (const entry of excludes) {
+    const normPath = entry.path.replaceAll("\\", "/").trim();
+    if (WHOLE_REPO_PATTERN.test(normPath)) {
+      violations.push({
+        check: ID6,
+        path: ".agent-packs.yaml",
+        line: 0,
+        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+        message: `${CONFIG_KEY3} entry "${entry.path}" excludes the entire repository: narrow it to the specific generated or approved path`
+      });
+      continue;
+    }
+    const matched = expectedFiles.filter(matcherOf(entry.path));
+    if (matched.length === 0) {
+      violations.push({
+        check: ID6,
+        path: ".agent-packs.yaml",
+        line: 0,
+        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+        message: `${CONFIG_KEY3} entry "${entry.path}" matches 0 code files: remove the stale exclusion`
+      });
+      continue;
+    }
+    if (expectedFiles.length > 1 && matched.length === expectedFiles.length && /[*?[\]{}]/.test(normPath)) {
+      violations.push({
+        check: ID6,
+        path: ".agent-packs.yaml",
+        line: 0,
+        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+        message: `${CONFIG_KEY3} entry "${entry.path}" matches all ${expectedFiles.length} code files in the repository: narrow it to the specific generated or approved path`
+      });
+      continue;
+    }
+    if (entry.kind === "generated") {
+      if (entry.generator !== undefined) {
+        if (GENERIC_GENERATOR_SCRIPTS.has(entry.generator)) {
+          violations.push({
+            check: ID6,
+            path: ".agent-packs.yaml",
+            line: 0,
+            key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+            message: `${CONFIG_KEY3} entry "${entry.path}" names generic script "${entry.generator}" as generator: name a dedicated codegen script or file`
+          });
+          continue;
+        }
+        if (!generatorExists(root, entry.generator, allManifests)) {
+          violations.push({
+            check: ID6,
+            path: ".agent-packs.yaml",
+            line: 0,
+            key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+            message: `${CONFIG_KEY3} entry "${entry.path}" names generator "${entry.generator}", which is neither a package.json script nor an existing file in the repository`
+          });
+          continue;
+        }
+      }
+      const unverified = matched.filter((file) => !hasGeneratedHeader(root, file));
+      if (unverified.length > 0) {
+        violations.push({
+          check: ID6,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY3} entry "${entry.path}" claims kind: "generated", but ${unverified.length} of ${matched.length} file(s) lack a generated comment header (@generated / DO NOT EDIT / Code generated by) or .gen.* suffix (first: ${unverified[0]})`
+        });
+        continue;
+      }
+      for (const file of matched)
+        verified.add(file);
+      continue;
+    }
+    if (entry.kind === "approved") {
+      if (entry.approval === undefined || !APPROVAL_REF.test(entry.approval.trim())) {
+        violations.push({
+          check: ID6,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY3} entry "${entry.path}" is non-generated and requires an approval reference (GT-<num> or dir_<hex>); prose reason alone ("${entry.reason}") is not accepted`
+        });
+        continue;
+      }
+      if (entry.expires !== undefined && entry.expires < today) {
+        violations.push({
+          check: ID6,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY3} entry "${entry.path}" (${entry.approval}) expired on ${entry.expires}: fix and remove the exclusion or renew approval`
+        });
+        continue;
+      }
+      for (const file of matched)
+        verified.add(file);
+      continue;
+    }
+    violations.push({
+      check: ID6,
+      path: ".agent-packs.yaml",
+      line: 0,
+      key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+      message: `${CONFIG_KEY3} entry "${entry.path}" has no kind: set kind: "generated" (verified by generated comment header or .gen.* suffix) or kind: "approved" (with GT-<num> or dir_<hex> approval); prose reason alone ("${entry.reason}") is not accepted`
+    });
+  }
+  return verified;
+}
+function parseLintInvocation(words, dir, path, line, by) {
+  const idx = words.findIndex((word) => {
+    const base = posix15.basename(word);
+    return base === "vp" || base === "oxlint";
+  });
+  if (idx === -1)
+    return;
+  const bin = posix15.basename(words[idx] ?? "");
+  if (!words.slice(0, idx).every((word) => BEFORE_LINTER.test(word) || BEFORE_LINTER.test(posix15.basename(word)))) {
+    return;
+  }
+  const rest = words.slice(idx + 1);
+  if (rest.includes("--help") || rest.includes("-h") || rest.includes("--version")) {
+    return;
+  }
+  let tool;
+  let subcommand;
+  let args;
+  if (bin === "vp") {
+    const subIdx = rest.findIndex((arg) => !arg.startsWith("-"));
+    const sub = subIdx === -1 ? undefined : rest[subIdx];
+    if (sub !== "lint" && sub !== "check")
+      return;
+    if (sub === "check" && rest.includes("--no-lint"))
+      return;
+    tool = "vp";
+    subcommand = sub;
+    args = rest.slice(subIdx + 1);
+  } else {
+    tool = "oxlint";
+    args = rest;
+  }
+  const targets = [];
+  let configPath;
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg === undefined)
+      continue;
+    if (arg === "--") {
+      targets.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg === "-c" || arg === "--config") {
+      const next = args[i + 1];
+      if (next !== undefined)
+        configPath = posix15.join(dir, next);
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--config=")) {
+      configPath = posix15.join(dir, arg.slice("--config=".length));
+      continue;
+    }
+    if (FLAGS_WITH_VALUE.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("-"))
+      continue;
+    targets.push(arg);
+  }
+  return { tool, subcommand, dir, targets, config: configPath, rawArgs: args, path, line, by };
+}
+function commandsInJobs(jobs, dir, path, line, by, referencedScripts) {
+  const found = [];
+  let at = dir;
+  for (const step of jobs.flatMap((job) => job.steps)) {
+    if (step.kind === "group") {
+      found.push(...commandsInJobs(step.body, at, path, line, by, referencedScripts));
+      continue;
+    }
+    for (const sub of step.substitutions) {
+      found.push(...commandsInJobs(parseShell({ text: sub.text, line }), at, path, line, by, referencedScripts));
+    }
+    const { words } = step;
+    if (words[0] === "cd") {
+      const to = words[1];
+      if (to !== undefined && !/[$~`]|^[-/]/.test(to))
+        at = posix15.join(at, to);
+      continue;
+    }
+    if ((words[0] === "bun" || words[0] === "npm" || words[0] === "pnpm" || words[0] === "yarn") && words[1] === "run" && typeof words[2] === "string" && !words[2].startsWith("-")) {
+      referencedScripts.add(words[2]);
+    }
+    const cmd = parseLintInvocation(words, at, path, line, by);
+    if (cmd !== undefined) {
+      found.push(cmd);
+      continue;
+    }
+    const dashC = words.findIndex((word) => /^-[a-z]*c$/.test(word));
+    if (dashC > 0 && SHELL2.test(posix15.basename(words[0] ?? ""))) {
+      found.push(...commandsInJobs(parseShell({ text: words[dashC + 1] ?? "", line }), at, path, line, by, referencedScripts));
+    }
+  }
+  return found;
+}
+function workflowRunStrings(value, dir) {
+  if (typeof value !== "object" || value === null)
+    return [];
+  const step = record2(value);
+  const own = step["working-directory"] ?? record2(record2(step["defaults"])["run"])["working-directory"];
+  const at = typeof own === "string" && !own.includes("$") ? posix15.join(".", own) : dir;
+  if (typeof step["run"] === "string")
+    return [{ run: step["run"], dir: at }];
+  return Object.values(step).flatMap((one) => Array.isArray(one) ? one.flatMap((item) => workflowRunStrings(item, at)) : workflowRunStrings(one, at));
+}
+function collectLintCommands(root, allManifests, violations) {
+  const out = [];
+  const workflowScripts = new Set;
+  for (const wfPath of scanFiles(root, WORKFLOWS, [])) {
+    try {
+      const parsed = Bun.YAML.parse(readFileSync2(join33(root, wfPath), "utf8"));
+      for (const { run, dir } of workflowRunStrings(parsed, ".")) {
+        out.push(...commandsInJobs(parseShell({ text: run, line: 1 }), dir, wfPath, 1, wfPath, workflowScripts));
+      }
+    } catch (error) {
+      violations.push({
+        check: ID6,
+        path: wfPath,
+        line: 1,
+        message: `${wfPath} is not valid YAML: ${String(error)}`
+      });
+    }
+  }
+  const rootManifest = allManifests[0];
+  if (rootManifest !== undefined && rootManifest.path === "package.json") {
+    const scripts = record2(rootManifest.json["scripts"]);
+    const dummy = new Set;
+    for (const [key, val] of Object.entries(scripts)) {
+      if (typeof val !== "string")
+        continue;
+      if (key === "lint:baseline")
+        continue;
+      if (!PRIMARY_LINT_SCRIPTS.has(key) && !workflowScripts.has(key))
+        continue;
+      const line = lineOfKey(rootManifest.text, key);
+      out.push(...commandsInJobs(parseShell({ text: val, line }), ".", rootManifest.path, line, `package.json script "${key}"`, dummy));
+    }
+  }
+  return out;
+}
+function isWildcardRootTarget(target) {
+  const norm = posix15.normalize(target.replaceAll("\\", "/")).replace(/\/+$/, "");
+  return norm === "." || norm === "";
+}
+function effectiveTargetsOf(cmd) {
+  const normDir = posix15.normalize(cmd.dir.replaceAll("\\", "/")).replace(/\/+$/, "");
+  if (normDir === "." || normDir === "")
+    return cmd.targets;
+  if (cmd.targets.length === 0)
+    return [normDir];
+  return cmd.targets.map((target) => posix15.join(normDir, target));
+}
+function findAncestorBin(startDir, binName) {
+  let cur = resolve6(startDir);
+  for (let depth = 0;depth < 8; depth++) {
+    const candidate = join33(cur, "node_modules", ".bin", binName);
+    if (existsSync2(candidate))
+      return candidate;
+    const parent = dirname7(cur);
+    if (parent === cur)
+      break;
+    cur = parent;
+  }
+  return;
+}
+function findFallbackBin(binNames, hostRoot) {
+  const searchDirs = [];
+  if (hostRoot !== undefined)
+    searchDirs.push(hostRoot);
+  searchDirs.push(process.cwd(), import.meta.dir);
+  for (const dir of searchDirs) {
+    for (const binName of binNames) {
+      const found = findAncestorBin(dir, binName);
+      if (found !== undefined)
+        return found;
+    }
+  }
+  for (const binName of binNames) {
+    const onPath = Bun.which(binName);
+    if (onPath !== null)
+      return onPath;
+  }
+  return;
+}
+function sanitizeLintArgs(rawArgs) {
+  const cleaned = [];
+  for (let i = 0;i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === undefined)
+      continue;
+    if (arg === "--fix" || arg === "--fix-suggestions" || arg === "--fix-dangerously" || arg === "--deny-warnings" || arg === "--quiet" || arg === "--no-fmt" || arg === "--no-typecheck" || arg.startsWith("--format=") || arg.startsWith("--max-warnings=")) {
+      continue;
+    }
+    if (arg === "--format" || arg === "-f" || arg === "--max-warnings") {
+      i++;
+      continue;
+    }
+    cleaned.push(arg);
+  }
+  return cleaned;
+}
+function resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommands, config, violations) {
+  if (config.lintScope?.command !== undefined) {
+    const cmd = config.lintScope.command;
+    const bin = posix15.basename(cmd[0] ?? "");
+    const valid = bin === "oxlint" || bin === "vp" && cmd[1] === "lint";
+    if (!valid) {
+      violations.push({
+        check: ID6,
+        path: ".agent-packs.yaml",
+        line: 0,
+        message: `packs.effect-ts.config.lintScope.command must invoke \`vp lint\` or \`oxlint\`, got "${cmd.join(" ")}"`
+      });
+      return;
+    }
+    return { argv: cmd, cwd: root, display: cmd.join(" ") };
+  }
+  const rootLintCmd = lintCommands.find((cmd) => cmd.path === "package.json" && cmd.by.includes('"lint"')) ?? lintCommands.find((cmd) => cmd.path === "package.json");
+  const localVp = join33(root, "node_modules", ".bin", "vp");
+  const localOxlint = join33(root, "node_modules", ".bin", "oxlint");
+  if (rootLintCmd !== undefined) {
+    const cwd = rootLintCmd.dir === "." ? root : join33(root, rootLintCmd.dir);
+    if (rootLintCmd.tool === "vp" && existsSync2(localVp)) {
+      const args = ["lint", ...sanitizeLintArgs(rootLintCmd.rawArgs)];
+      return { argv: [localVp, ...args], cwd, display: `vp ${args.join(" ")}` };
+    }
+    if (rootLintCmd.tool === "oxlint") {
+      const bin = existsSync2(localOxlint) ? localOxlint : vitePath === undefined ? findFallbackBin(["oxlint", "vp"], hostRoot) : undefined;
+      if (bin !== undefined) {
+        const isVp = posix15.basename(bin) === "vp";
+        const extraConfig = isVp && oxlintPath !== undefined && rootLintCmd.config === undefined ? ["--config", oxlintPath] : [];
+        const args = [
+          ...isVp ? ["lint"] : [],
+          ...extraConfig,
+          ...sanitizeLintArgs(rootLintCmd.rawArgs)
+        ];
+        return { argv: [bin, ...args], cwd, display: `${posix15.basename(bin)} ${args.join(" ")}` };
+      }
+    }
+  }
+  if (vitePath !== undefined && existsSync2(localVp)) {
+    return { argv: [localVp, "lint"], cwd: root, display: "vp lint" };
+  }
+  if (oxlintPath !== undefined) {
+    const bin = existsSync2(localOxlint) ? localOxlint : existsSync2(localVp) ? localVp : findFallbackBin(["vp", "oxlint"], hostRoot);
+    if (bin !== undefined) {
+      const isVp = posix15.basename(bin) === "vp";
+      const args = [...isVp ? ["lint"] : [], "--config", oxlintPath];
+      return {
+        argv: [bin, ...args],
+        cwd: root,
+        display: `${posix15.basename(bin)} ${args.join(" ")}`
+      };
+    }
+  }
+  return;
+}
+var AGENT_ENV_VARS = [
+  "CLAUDECODE",
+  "AGENT",
+  "OMPCODE",
+  "OPENCODE",
+  "CODEX_CI",
+  "CODEX_THREAD_ID",
+  "CURSOR_AGENT",
+  "AI_AGENT",
+  "GEMINI_CLI"
+];
+function lintCommandArgv(argv) {
+  return ["env", ...AGENT_ENV_VARS.flatMap((key) => ["-u", key]), ...argv];
+}
+function lastObservedFileCount(output) {
+  let count;
+  for (const match of output.matchAll(OBSERVED_FILES_RE)) {
+    count = Number(match[1]);
+  }
+  return count;
+}
+var lintScope = {
+  info: {
+    id: ID6,
+    rules: ["ENF-17"],
+    summary: "vp lint\xB7oxlint\uAC00 \uC800\uC7A5\uC18C\uC758 \uCF54\uB4DC \uD30C\uC77C\uBCF4\uB2E4 \uC801\uAC8C \uBCF4\uAC70\uB098, \uACBD\uB85C\uB97C \uC881\uD788\uAC70\uB098, \uAE30\uACC4 \uAC80\uC99D\xB7\uC2B9\uC778 \uBC88\uD638 \uC5C6\uC774 \uD3F4\uB354\uB97C \uC81C\uC678\uD558\uAC70\uB098, React \uC800\uC7A5\uC18C\uC5D0\uC11C react \uD50C\uB7EC\uADF8\uC778\uC744 \uBE60\uB728\uB9BC"
+  },
+  run: (_sources, config, root, _today, hostRoot) => {
+    const allManifests = manifests(root);
+    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join33(root, one)));
+    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join33(root, one)));
+    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join33(root, one)));
+    const violations = [];
+    const lintCommands = collectLintCommands(root, allManifests, violations);
+    const hasLintSetup = vitePath !== undefined || oxlintPath !== undefined || oxlintJsPath !== undefined || lintCommands.length > 0 || config.lintScope !== undefined;
+    if (!hasLintSetup)
+      return violations;
+    const expectedFiles = repoCodeFiles(root);
+    const today = new Date().toISOString().slice(0, 10);
+    const verifiedExcluded = validateExcludes(root, expectedFiles, config.lintScope?.excludes ?? [], allManifests, today, violations);
+    const expectedLinted = expectedFiles.filter((file) => !verifiedExcluded.has(file));
+    for (const cmd of lintCommands) {
+      const effective = effectiveTargetsOf(cmd);
+      if (effective.length === 0 || effective.some(isWildcardRootTarget))
+        continue;
+      const targetMatchers = effective.map((t) => matcherOf(t));
+      const uncovered = expectedLinted.filter((file) => !targetMatchers.some((m) => m(file)));
+      if (uncovered.length > 0) {
+        violations.push({
+          check: ID6,
+          path: cmd.path,
+          line: cmd.line,
+          message: `${cmd.by} narrows lint target to [${effective.join(", ")}], leaving ${uncovered.length} of ${expectedLinted.length} code file(s) unlinted (first: ${uncovered[0]}): lint the full repository instead of a sub-path`
+        });
+      }
+    }
+    if (vitePath !== undefined) {
+      checkStaticViteConfig(root, vitePath, allManifests, config, expectedLinted, matcherOf, violations);
+    }
+    const runtime = resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommands, config, violations);
+    const jsonConfigs = new Set;
+    if (oxlintPath !== undefined)
+      jsonConfigs.add(oxlintPath);
+    for (const cmd of lintCommands) {
+      if (cmd.config !== undefined && cmd.config.endsWith(".json") && existsSync2(join33(root, cmd.config))) {
+        jsonConfigs.add(cmd.config);
+      }
+    }
+    for (const cfgPath of jsonConfigs) {
+      checkStaticOxlintJson(root, cfgPath, allManifests, config, vitePath !== undefined, expectedLinted, matcherOf, violations, runtime === undefined);
+    }
+    if (runtime !== undefined && expectedLinted.length > 0) {
+      const proc = Bun.spawnSync(lintCommandArgv(runtime.argv), {
+        cwd: runtime.cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120000
+      });
+      if (proc.signalCode === "SIGTERM" || proc.exitCode === null) {
+        violations.push({
+          check: ID6,
+          path: vitePath ?? oxlintPath ?? "package.json",
+          line: 1,
+          message: `${ID6}: lint command \`${runtime.display}\` timed out after 120s before reporting an "on N files" count`
+        });
+      } else {
+        const combined = `${proc.stdout.toString()}
+${proc.stderr.toString()}`;
+        const observed = lastObservedFileCount(combined);
+        if (observed === undefined) {
+          violations.push({
+            check: ID6,
+            path: vitePath ?? oxlintPath ?? "package.json",
+            line: 1,
+            message: `${ID6}: lint command \`${runtime.display}\` reported no "on N files" count (exit ${proc.exitCode}): ensure lint runs cleanly and covers all ${expectedLinted.length} code file(s)`
+          });
+        } else if (observed < expectedLinted.length) {
+          violations.push({
+            check: ID6,
+            path: vitePath ?? oxlintPath ?? "package.json",
+            line: 1,
+            message: `${ID6}: lint examined ${observed} file(s), fewer than ${expectedLinted.length} expected code file(s) (${expectedFiles.length} total minus ${verifiedExcluded.size} verified excluded): remove unapproved ignorePatterns/lintIgnore, LINT_BASELINE skips, or path narrowing, or declare verified generated/approved exclusions in ${CONFIG_KEY3}`
+          });
+        }
+      }
+    } else if (vitePath !== undefined && expectedLinted.length > 0 && config.lintScope?.command === undefined) {
+      console.error(`warning: pack-effect-ts ${ID6}: runtime file-count check skipped for ${vitePath} because node_modules/.bin/vp is not installed; install dependencies first`);
+    }
+    return violations;
+  },
+  examined: (config, root) => {
+    const allManifests = manifests(root);
+    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join33(root, one)));
+    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join33(root, one)));
+    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join33(root, one)));
+    const lintCommands = collectLintCommands(root, allManifests, []);
+    if (vitePath === undefined && oxlintPath === undefined && oxlintJsPath === undefined && lintCommands.length === 0 && config.lintScope === undefined) {
+      return 0;
+    }
+    return repoCodeFiles(root).length;
+  }
+};
+
+// packs/effect-ts/checks/src/rules/oxlint-scope-probes.ts
+var ID7 = "lint-scope";
+var lintScopeProbes = [
+  {
+    id: "lint-scope-narrowed-src-must-fail",
+    check: ID7,
+    expectedRule: "ENF-17",
+    kind: "must-fail",
+    expectedMessage: /narrows lint target to \[src\]|examined 1 file\(s\), fewer than 2/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-narrow",
+        private: true,
+        scripts: { lint: "vp lint src" }
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "tools/helper.ts": `export const helper = 2;
+`
+    }
+  },
+  {
+    id: "lint-scope-prose-only-exclude-must-fail",
+    check: ID7,
+    expectedRule: "ENF-17",
+    kind: "must-fail",
+    expectedMessage: /prose reason alone/,
+    configPatch: (config) => ({
+      ...config,
+      lintScope: {
+        excludes: [{ path: "packages/legacy", reason: "tests excluded" }]
+      }
+    }),
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-prose",
+        private: true,
+        scripts: { lint: "vp lint --deny-warnings" }
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "packages/legacy/old.ts": `export const old = 1;
+`
+    }
+  },
+  {
+    id: "lint-scope-oxlint-hidden-ignore-must-fail",
+    check: ID7,
+    expectedRule: "ENF-17",
+    kind: "must-fail",
+    expectedMessage: /lint examined 1 file\(s\), fewer than 2|ignorePatterns excludes 1 unapproved code file\(s\)/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-runtime",
+        private: true
+      }),
+      ".oxlintrc.json": JSON.stringify({
+        ignorePatterns: ["packages/hidden/**"]
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "packages/hidden/secret.ts": `export const secret = 2;
+`
+    }
+  },
+  {
+    id: "lint-scope-full-coverage-must-pass",
+    check: ID7,
+    expectedRule: "ENF-17",
+    kind: "must-pass",
+    configPatch: (config) => ({
+      ...config,
+      lintScope: {
+        excludes: [
+          {
+            path: "packages/gen",
+            kind: "generated",
+            reason: "schema codegen output"
+          }
+        ]
+      }
+    }),
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-clean",
+        private: true,
+        scripts: { lint: "vp lint --deny-warnings" }
+      }),
+      ".oxlintrc.json": JSON.stringify({
+        ignorePatterns: ["packages/gen/**"]
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "packages/gen/out.ts": `// @generated \u2014 DO NOT EDIT
+export const out = 1;
+`
+    }
+  }
+];
 
 // packs/effect-ts/checks/src/pack.ts
 var RULES = [
@@ -19459,6 +21689,9 @@ var RULES = [
   taggedErrorTags,
   runOnlyAtEntry,
   envOnlyAtEntry,
+  noIsolatedAtomRegistry,
+  noUseSyncExternalStore,
+  noManualLiveFlag,
   maxFileLines,
   longFile,
   noSilentSwallow,
@@ -19480,6 +21713,7 @@ var RULES = [
   preparePatch,
   patchTrustedDependencies,
   tsconfigBase,
+  lintScope,
   ...INTERNAL_LINT_RULES,
   noDirectTsc,
   noParallelTypecheck,
@@ -19514,7 +21748,8 @@ var PROBE_REQUIRED_IMPORT = {
   source: "negative control"
 };
 var probeScopes = (portImplementations) => ({
-  scopes: { entry: [], backend: ["packages/*/src/**"], portImplementations, browser: [] },
+  scopes: { entry: [], backend: ["packages/*/src/**"], portImplementations, browser: [], browserEffect: [] },
+  browserEffectDefer: [],
   layers: [],
   layerInclude: [],
   moduleBoundary: [],
@@ -19528,13 +21763,15 @@ var probeScopes = (portImplementations) => ({
 });
 var PROBE_ZOD_MANIFEST = JSON.stringify({ name: "probe-zod", private: true, dependencies: { zod: "^4.0.0" } });
 var blockedBy = (blocker, what) => blocker === undefined ? undefined : `${what}; blocked by ${blocker.text}`;
+var folderFor = (file, config, root, fits) => {
+  const folders = config.roots.filter((one) => statSync(join34(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix16.dirname(source));
+  return [...new Set(folders)].sort().find((folder) => fits(posix16.join(folder, file)));
+};
+var uncovered = (path, config) => inScope(path, config.scopes.portImplementations) ? undefined : "config.scopes.portImplementations covers no folder the check judges yet";
 var importSeed = (specifier, scope, compiler) => ({
   folder: (file, path, config, root) => {
-    const fits = (candidate) => !inScope(candidate, config.scopes.browser) && !(compiler && refusedByCompiler(candidate)) && admitsImport(config.layers, candidate, specifier);
-    if (fits(path))
-      return;
-    const folders = config.roots.filter((one) => statSync(join30(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix14.dirname(source));
-    return [...new Set(folders)].sort().find((folder) => inScope(posix14.join(folder, file), scope(config)) && fits(posix14.join(folder, file)));
+    const fits = (candidate) => inScope(candidate, scope(config)) && !isPlainBrowser(candidate, config) && !(compiler && refusedByCompiler(candidate)) && admitsImport(config.layers, candidate, specifier);
+    return fits(path) ? undefined : folderFor(file, config, root, fits);
   },
   excuse: (path) => compiler && refusedByCompiler(path) ? "no folder of the scope is one the check judges: the compiler refuses the import in a src folder outside adapters, and the check leaves such a file to the type check" : undefined
 });
@@ -19543,10 +21780,14 @@ var SEED_NEEDS = {
     excuse: (_path, _blockers, _config, root) => isWorkspace(manifests(root)) ? undefined : "the root package.json declares no `workspaces`, so the check reads nothing"
   },
   "entry-path": {
-    excuse: (path, blockers, config) => inScope(path, config.scopes.entry) ? undefined : blockedBy(blockers.find((one) => one.check.endsWith("-only-at-entry")), "config.scopes.entry does not cover the file")
+    excuse: (path, blockers, config) => inScope(path, config.scopes.entry) ? undefined : blockedBy(blockers.find((one) => one.check.endsWith("-only-at-entry") || one.check === "no-isolated-atom-registry"), "config.scopes.entry does not cover the file")
   },
   "same-unit": {
-    excuse: (path, blockers, config) => inOneUnit(config.layers, path, posix14.join(posix14.dirname(path), "main.ts")) ? undefined : blockedBy(blockers.find((one) => one.check === "layer-imports"), "the layers do not put the file and main.ts beside it in one unit")
+    excuse: (path, blockers, config) => inOneUnit(config.layers, path, posix16.join(posix16.dirname(path), "main.ts")) ? undefined : blockedBy(blockers.find((one) => one.check === "layer-imports"), "the layers do not put the file and main.ts beside it in one unit")
+  },
+  "port-folder": {
+    folder: (file, path, config, root) => uncovered(path, config) === undefined ? undefined : folderFor(file, config, root, (candidate) => uncovered(candidate, config) === undefined),
+    excuse: (path, _blockers, config) => uncovered(path, config)
   },
   "jose-import": importSeed("jose", (config) => config.scopes.backend, false),
   "node-fs-import": importSeed("node:fs/promises", (config) => config.scopes.portImplementations, true),
@@ -19574,6 +21815,7 @@ var EFFECT_NEGATIVE_CONTROLS = [
     }
   },
   ...tsconfigBaseProbes,
+  ...lintScopeProbes,
   {
     id: "prepare-patch-hidden-failure-must-fail",
     check: "prepare-patch",
@@ -19758,11 +22000,12 @@ export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId }
     files: { "packages/probe/src/probe.ts": `export const probe = 1;
 ` }
   },
-  ...tsStackPolicyNegativeControls()
+  ...tsStackPolicyNegativeControls(),
+  ...toolchainConsistencyNegativeControls("ENF-15", ["bun"])
 ];
 function loadFiles(root, config) {
   if (config.roots !== DEFAULT_ROOTS) {
-    const missing = config.roots.filter((one) => !existsSync2(join30(root, one)));
+    const missing = config.roots.filter((one) => !existsSync2(join34(root, one)));
     if (missing.length > 0) {
       throw new Unavailable("CONFIG_INVALID", `packs.effect-ts.config.roots: ${missing.map((one) => `\`${one}\``).join(", ")} is not there under ${root}: name the folders and files that hold the sources, or remove the entry`);
     }
@@ -19785,17 +22028,19 @@ function ruleOf(id) {
 }
 async function runChecks(ids, files, root, config, context) {
   requireReadableManifests(root, config.stackPolicy?.exclude ?? []);
+  const today = context.today ?? isoToday();
+  const hostRoot = context.hostRoot ?? root;
   const violations = [];
   for (const id of ids) {
     if (isStackPolicyCheck(id))
       continue;
     const rule = ruleOf(id);
-    violations.push(...await runRule(rule, filesOf(rule, files), config, root));
+    violations.push(...await runRule(rule, filesOf(rule, files), config, root, today, hostRoot));
   }
   const stackIds = ids.filter(isStackPolicyCheck);
   if (stackIds.length === 0)
     return { violations, analysed: 0 };
-  const stack = runStackPolicyChecks(root, "effect-ts", config.stackPolicy, { checks: stackIds, today: context.today });
+  const stack = runStackPolicyChecks(root, "effect-ts", config.stackPolicy, { checks: stackIds, today });
   return { ...stack, violations: [...violations, ...stack.violations] };
 }
 var offChecks = (config) => [
@@ -19805,7 +22050,7 @@ var offChecks = (config) => [
   ...config.sensitiveLog === undefined ? ["sensitive-log"] : [],
   ...stdOffChecks(config)
 ];
-function filesRead(files, root, config, measured) {
+function filesRead(files, root, config, measured, today) {
   const off = new Set(offChecks(config));
   return Object.fromEntries(CHECKS.map(({ id }) => {
     if (off.has(id))
@@ -19814,16 +22059,16 @@ function filesRead(files, root, config, measured) {
     if (known !== undefined)
       return [id, known];
     const rule = ruleOf(id);
-    return [id, rule.examined(config, root, filesOf(rule, files))];
+    return [id, rule.examined(config, root, filesOf(rule, files), today)];
   }));
 }
 var definition = {
   packageJson: package_default,
-  packageRoot: join30(import.meta.dir, ".."),
+  packageRoot: join34(import.meta.dir, ".."),
   skill: "effect-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
-  nonBaselinableChecks: ["language-service-gate", "tsconfig-base", "prepare-patch", ...INTERNAL_LINT_NON_BASELINABLE, "no-unchecked-casts", "no-json-parse", "required-imports", "sensitive-log", "scope-reads-nothing"],
+  nonBaselinableChecks: ["language-service-gate", "tsconfig-base", "prepare-patch", "lint-scope", ...INTERNAL_LINT_NON_BASELINABLE, "no-unchecked-casts", "no-json-parse", "required-imports", "sensitive-log", "scope-reads-nothing"],
   baselinableUntil: { "no-unchecked-casts": TYPE_DEBT_LAST_DAY, "no-json-parse": TYPE_DEBT_LAST_DAY },
   optInChecks: ["sensitive-log"],
   negativeControls: EFFECT_NEGATIVE_CONTROLS,
@@ -19833,14 +22078,18 @@ var definition = {
   seedNeeds: SEED_NEEDS,
   warningChecks: (config) => UNTIL_NAMED.filter(({ key }) => config[key] === undefined).map(({ rule }) => rule.info.id),
   runCheck: async (checkId, root, config, context) => {
+    const today = context.today ?? isoToday();
+    const ctx = context.today === today ? context : { ...context, today };
     const files = loadFiles(root, config);
-    const result = await runChecks([checkId], files, root, config, context);
+    const result = await runChecks([checkId], files, root, config, ctx);
     if (isStackPolicyCheck(checkId))
       return result;
     const rule = ruleOf(checkId);
-    return { ...result, analysed: rule.examined(config, root, filesOf(rule, files)) };
+    return { ...result, analysed: rule.examined(config, root, filesOf(rule, files), today) };
   },
   run: async (root, config, context) => {
+    const today = context.today ?? isoToday();
+    const ctx = context.today === today ? context : { ...context, today };
     const problems = [...layerConfigProblems(config.layers)];
     const reachNames = new Set;
     for (const rule of config.reach ?? []) {
@@ -19856,19 +22105,62 @@ var definition = {
     if (config.minFiles !== undefined && analysed < config.minFiles) {
       throw new Unavailable("TOO_FEW_FILES", `pack-effect-ts examined ${analysed} file(s), below configured minFiles ${config.minFiles}: check roots, exclude, and layerInclude`);
     }
-    const { only } = context;
+    const { only } = ctx;
     if (only !== undefined) {
-      const alone = await runChecks([only], files, root, config, context);
+      const alone = await runChecks([only], files, root, config, ctx);
       return { ...alone, violations: alone.violations.filter((one) => one.check === only), analysed, slack: lineSlack(config) };
     }
-    const result = await runChecks(CHECKS.map((check) => check.id).filter((id) => id !== requiredImports.info.id), files, root, config, context);
+    const result = await runChecks(CHECKS.map((check) => check.id).filter((id) => id !== requiredImports.info.id), files, root, config, ctx);
     const required = judgeRequiredImports(files.sources, config, root);
     if (required.rows.length > 0)
       console.error(`pack-effect-ts required-imports: judged ${required.rows.length} row(s), ${required.rows.reduce((total, row) => total + row.units, 0)} unit(s) (${required.rows.map((row) => `${row.name} ${row.units}`).join(", ")})`);
     const read = filesRead(files, root, config, {
       ...result.analysedBy,
       [requiredImports.info.id]: required.rows.reduce((total, row) => total + row.files, 0)
-    });
+    }, today);
+    const skipped = {};
+    const plainBrowserCount = files.sources.filter((file) => isPlainBrowser(file.path, config)).length;
+    if (plainBrowserCount > 0) {
+      console.error(`pack-effect-ts scopes.browser: skipped ${plainBrowserCount} file(s) for ${BROWSER_SKIPPED_RULES.length} rule(s) (${BROWSER_SKIPPED_RULES.join(", ")})`);
+      skipped["browser"] = { files: plainBrowserCount, rules: [...BROWSER_SKIPPED_RULES] };
+    }
+    const browserEffectFiles = files.sources.filter((file) => isBrowserEffect(file.path, config));
+    if (browserEffectFiles.length > 0) {
+      let pureTsx = 0;
+      let mainThread = 0;
+      let mainThreadFn = 0;
+      for (const file of browserEffectFiles) {
+        if (isDeferredBrowserEffect(file.path, "numeric-duration", config, today))
+          continue;
+        const kind = numericDurationBrowserEffectDeclSkip(file, config);
+        if (kind === "pure-tsx")
+          pureTsx += 1;
+        else if (kind === "main-thread")
+          mainThread += 1;
+        else if (kind === "main-thread-fn")
+          mainThreadFn += 1;
+      }
+      const declSkipped = pureTsx + mainThread;
+      if (declSkipped > 0 || mainThreadFn > 0) {
+        console.error(`pack-effect-ts numeric-duration (scopes.browserEffect): skipped ${declSkipped} file(s) for declaration check (pure-tsx=${pureTsx}, main-thread=${mainThread}, main-thread-fn=${mainThreadFn}; timed calls still checked)`);
+        skipped["numericDurationBrowserEffect"] = {
+          files: declSkipped,
+          pureTsx,
+          mainThread,
+          mainThreadFn
+        };
+      }
+      const activeDefers = config.browserEffectDefer.filter((entry) => today <= entry.until).map((entry) => ({
+        rule: entry.rule,
+        until: entry.until,
+        ticket: entry.ticket,
+        files: browserEffectFiles.filter((file) => inScope(file.path, entry.paths)).length
+      }));
+      if (activeDefers.length > 0) {
+        console.error(`pack-effect-ts browserEffectDefer: ${activeDefers.map((d) => `${d.rule} (${d.files} file(s), until ${d.until}, ${d.ticket})`).join(", ")}`);
+        skipped["browserEffectDefer"] = activeDefers;
+      }
+    }
     const counts = UNTIL_NAMED.map(({ rule, key, looksAt }) => {
       const id = rule.info.id;
       const findings = result.violations.filter((one) => one.check === id).length;
@@ -19882,6 +22174,7 @@ var definition = {
       violations: [...result.violations, ...required.violations],
       analysed,
       read,
+      ...Object.keys(skipped).length > 0 ? { skipped } : {},
       slack: lineSlack(config),
       marked: Object.fromEntries(RULES.flatMap((rule) => rule.marked === undefined ? [] : [[rule.info.id, rule.marked(files.sources)]]))
     };

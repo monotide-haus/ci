@@ -63,10 +63,10 @@ guide=$packs/rust/skill/rust-dev-guide/reference
 rust_repo() {
   repo "$1" rust "${2:-}" '    decisions: decisions.md\n'
   file "$1" decisions.md '| lint | reason |\n| --- | --- |\n| literal_string_with_formatting_args | tracing fields |\n| assert_is_empty | noisy in tests |'
-  file "$1" Cargo.toml '[workspace]\nmembers = ["crates/demo"]\nresolver = "2"\n\n[workspace.package]\nrust-version = "1.90.0"\n'
+  file "$1" Cargo.toml '[workspace]\nmembers = ["crates/demo"]\nresolver = "2"\n\n[workspace.package]\nrust-version = "1.101.0"\n'
   cat "$guide/workspace-lints.toml" >>"$tmp/$1/Cargo.toml"
   cp "$guide/clippy.toml" "$guide/deny.toml" "$tmp/$1/"
-  file "$1" rust-toolchain.toml '[toolchain]\nchannel = "1.90.0"'
+  file "$1" rust-toolchain.toml '[toolchain]\nchannel = "1.101.0"'
   file "$1" crates/demo/Cargo.toml '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n\n[lints]\nworkspace = true'
   file "$1" crates/demo/src/lib.rs "${3:-//! Demo.}"
 }
@@ -147,15 +147,15 @@ cli_repo() {
   cat >"$tmp/$1/tool" <<EOF
 #!/usr/bin/env bun
 const asked = process.argv.slice(3).find((arg) => arg !== "--json");
-const data = asked === undefined ? { kind: "tree", binding: "cli", operations: [{ operation: "$2" }] } : { kind: "operation", operation: asked };
+const data = asked === undefined ? { kind: "tree", binding: "cli", operations: [{ operation: "$2" }] } : { kind: "operation", operation: asked${5:+, arguments: $5} };
 console.log(JSON.stringify({ ok: true, data, meta: { contract: "atip/2" } }));
 EOF
   chmod +x "$tmp/$1/tool"
 }
 cli_repo cli-clean things.list
 expect 0 cli-design cli-clean
-# show is not a verb of the five, nor one the repository lists
-cli_repo cli-violation things.show
+# colour is not in vocabulary.jsonl (vocabulary-closed)
+cli_repo cli-violation things.list "" "" '[{"name":"colour","help":"color","cli":{"valueName":"COLOR"}}]'
 expect 1 cli-design cli-violation
 cli_repo cli-other-version things.list 0.0.0
 expect 2 cli-design cli-other-version

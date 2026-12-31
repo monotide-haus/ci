@@ -1,0 +1,32 @@
+{
+  "check": "no-manual-live-flag",
+  "rules": [
+    "FE-6"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_manual_live_flag.ts",
+      "content": "declare function useEffect(effect: () => void | (() => void), deps?: ReadonlyArray<unknown>): void;\nexport function useProfile(load: () => Promise<string>, setName: (name: string) => void) {\n  useEffect(() => {\n    let live = true;\n    void load().then((name) => {\n      if (live) setName(name);\n    });\n    return () => {\n      live = false;\n    };\n  }, []);\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_manual_cancelled_flag.ts",
+      "content": "declare function useEffect(effect: () => void | (() => void), deps?: ReadonlyArray<unknown>): void;\nexport function useSearch(query: string, run: (q: string) => Promise<void>) {\n  useEffect(() => {\n    let cancelled = false;\n    void run(query).then(() => {\n      if (!cancelled) {\n        /* commit */\n      }\n    });\n    return () => {\n      cancelled = true;\n    };\n  }, [query]);\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_scoped_effect.ts",
+      "content": "import { Exit, type Scope } from \"effect\";\ndeclare function useEffect(effect: () => void | (() => void), deps?: ReadonlyArray<unknown>): void;\nexport function useScopedTask(\n  makeScope: () => Scope.Closeable,\n  start: (scope: Scope.Closeable) => void,\n  close: (scope: Scope.Closeable, exit: Exit.Exit<void>) => void,\n) {\n  useEffect(() => {\n    const scope = makeScope();\n    start(scope);\n    return () => {\n      close(scope, Exit.void);\n    };\n  }, []);\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_non_flag_state.ts",
+      "content": "declare function useEffect(effect: () => void | (() => void), deps?: ReadonlyArray<unknown>): void;\nexport function useCounter(onTick: (n: number) => void) {\n  useEffect(() => {\n    let count = 0;\n    count += 1;\n    onTick(count);\n  }, []);\n}\n",
+      "expect": "pass"
+    }
+  ]
+}
