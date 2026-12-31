@@ -2,7 +2,7 @@
   "name": "effect-ts",
   "version": "38.0.1",
   "sha256": {
-    "dist/cli.js": "6b0294a9946a282a29ef562845432c0cf7894777f42218db991ba10a6907b540",
+    "dist/cli.js": "099739d9a9d28b136fea11c78adeec7d972e1a8fa38bc6d5d229f1c792ace5df",
     "skill/effect-dev-guide/SKILL.md": "ae07b8808614e5a21688312cc8672df143843834d161f0612e0bb5c12b4e4e62",
     "seeded/ci-workflow.yaml": "904a7eee2685b710f59991e5bcc2e35399a7ee4c6c20148a3c6393c72dcb4211",
     "seeded/effect-fn-port-methods.yaml": "2ddda4a6db09b60ec49c4860e932494fa954ce2539b5308e571fa7bbed7dde5d",
