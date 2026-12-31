@@ -1,0 +1,33 @@
+name: Verify declared packs in CI
+description: >-
+  Verifies that every check-bearing pack declared in .agent-packs.yaml is invoked in PR/push CI workflows or
+  package.json scripts.check, runs at a version >= the declared version within the same major, and that a local
+  tsconfig.base.json does not carry a stale copy that drops or lowers rules from an installed effect-ts pack.
+  Needs bun on PATH (monotide-haus/ci/actions/setup-bun).
+
+inputs:
+  root:
+    description: Directory holding .agent-packs.yaml (and package.json, if present).
+    required: false
+    default: .
+  mode:
+    description: Enforcement mode (`fail` or `warn`).
+    required: false
+    default: fail
+  packs:
+    description: >-
+      Optional whitespace-separated list of pack names to check. Empty checks every check-bearing pack declared in
+      .agent-packs.yaml.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Verify declared packs
+      shell: bash
+      env:
+        DECLARED_PACKS_ROOT: ${{ inputs.root }}
+        DECLARED_PACKS_MODE: ${{ inputs.mode }}
+        DECLARED_PACKS_FILTER: ${{ inputs.packs }}
+      run: bun "$GITHUB_ACTION_PATH/check.ts"

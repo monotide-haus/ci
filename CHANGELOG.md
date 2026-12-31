@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.16.0 - 2027-01-01
+
+### Added
+
+- `actions/declared-packs` and `ts.yml` (`declared-packs-mode`, default `fail`, also accepts `warn`):
+  - Verifies that every check-bearing pack declared in `.agent-packs.yaml` is invoked in PR/push CI workflows (including
+    `actions/pack-check`, `matrix.pack`, and `run:` commands) or transitively via `package.json` `scripts.check`.
+  - Verifies that installed (`node_modules`) and pinned (`package.json`, inline `bunx ...@x.y.z`) pack versions match
+    the declared major and are `>=` the version declared in `.agent-packs.yaml`.
+  - Flags stale local `tsconfig.base.json` copies that weaken strict compiler options or drop/lower
+    `@effect/language-service` `"error"` rules from an installed `pack-effect-ts`.
+- `scripts/test-declared-packs.sh`: unit tests for `actions/declared-packs/check.ts` and exact parity verification
+  against the inline copy embedded in `.github/workflows/ts.yml`, run by `self-test.yml`.
+
 ## v1.15.0 - 2027-01-01
 
 `actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.2, `effect-ts` 38.0.1, `rust` 11.0.0, `stack-standard`

@@ -151,6 +151,15 @@ jobs:
       - name: pack-check exit codes
         run: scripts/test-pack-check.sh
 
+      - name: declared-packs exit codes and ts.yml parity
+        run: scripts/test-declared-packs.sh
+
+      - name: declared-packs as an action, on fixtures/ts without .agent-packs.yaml
+        uses: ./actions/declared-packs
+        with:
+          root: fixtures/ts
+          mode: fail
+
       - name: pack-check as an action, on the clean TypeScript fixture
         run: |
           set -euo pipefail
@@ -161,6 +170,12 @@ jobs:
         with:
           pack: stack-standard
           root: fixtures/ts
+
+      - name: declared-packs as an action, on fixtures/ts with .agent-packs.yaml (warn mode)
+        uses: ./actions/declared-packs
+        with:
+          root: fixtures/ts
+          mode: warn
 
       - name: structure-delta tables, comment and failures
         run: scripts/test-structure-delta.sh
