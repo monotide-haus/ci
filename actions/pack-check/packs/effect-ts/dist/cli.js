@@ -9994,7 +9994,7 @@ var KIT_CONFIG_PROPERTIES = {
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "40.1.0",
+  version: "41.0.0",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
@@ -13770,6 +13770,271 @@ function numericDurationBrowserEffectDeclSkip(file, config) {
   return;
 }
 
+// packs/effect-ts/checks/src/rules/numeric-duration-ast.ts
+var DURATION_TO_FNS = new Set([
+  "toMillis",
+  "toSeconds",
+  "toMinutes",
+  "toHours",
+  "toDays",
+  "toWeeks",
+  "toMicros",
+  "toNanos",
+  "toNanosUnsafe",
+  "toHrTime"
+]);
+var DURATION_CTORS = new Set([
+  "nanos",
+  "micros",
+  "millis",
+  "seconds",
+  "minutes",
+  "hours",
+  "days",
+  "weeks",
+  "fromIso",
+  "fromInput",
+  "fromInputUnsafe"
+]);
+var DURATION_TRANSFORMS = new Set([
+  "times",
+  "divide",
+  "divideUnsafe",
+  "sum",
+  "subtract",
+  "min",
+  "max"
+]);
+var DURATION_CONSTANTS = new Set(["zero", "infinity", "negativeInfinity"]);
+function importedName(node) {
+  if (node === undefined)
+    return;
+  if (node.type === "Literal") {
+    const value = Reflect.get(node, "value");
+    return typeof value === "string" ? value : undefined;
+  }
+  return name(node);
+}
+function durationBindings(file) {
+  const namespaces = new Set;
+  const toFns = new Set;
+  const ctors = new Set;
+  const transforms = new Set;
+  const constants = new Set;
+  const pipeFns = new Set;
+  for (const stmt of children(file.program, "body")) {
+    if (stmt.type !== "ImportDeclaration")
+      continue;
+    if (Reflect.get(stmt, "importKind") === "type")
+      continue;
+    const sourceNode = child(stmt, "source");
+    const source = sourceNode?.type === "Literal" ? Reflect.get(sourceNode, "value") : undefined;
+    if (source !== "effect" && source !== "effect/Duration" && source !== "effect/Function")
+      continue;
+    for (const spec of children(stmt, "specifiers")) {
+      if (Reflect.get(spec, "importKind") === "type")
+        continue;
+      const local = name(child(spec, "local"));
+      if (local === undefined)
+        continue;
+      if (spec.type === "ImportNamespaceSpecifier") {
+        if (source === "effect/Duration")
+          namespaces.add(local);
+        continue;
+      }
+      if (spec.type !== "ImportSpecifier")
+        continue;
+      const imported = importedName(child(spec, "imported"));
+      if (imported === undefined)
+        continue;
+      if (source === "effect") {
+        if (imported === "Duration")
+          namespaces.add(local);
+        else if (imported === "pipe")
+          pipeFns.add(local);
+      } else if (source === "effect/Function") {
+        if (imported === "pipe")
+          pipeFns.add(local);
+      } else {
+        if (DURATION_TO_FNS.has(imported))
+          toFns.add(local);
+        else if (DURATION_CTORS.has(imported))
+          ctors.add(local);
+        else if (DURATION_TRANSFORMS.has(imported))
+          transforms.add(local);
+        else if (DURATION_CONSTANTS.has(imported))
+          constants.add(local);
+      }
+    }
+  }
+  return { namespaces, toFns, ctors, transforms, constants, pipeFns };
+}
+function numberOf(node) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined)
+    return;
+  if (expr.type === "Literal") {
+    const value = Reflect.get(expr, "value");
+    return typeof value === "number" ? value : undefined;
+  }
+  if (expr.type === "UnaryExpression") {
+    const value = numberOf(child(expr, "argument"));
+    const operator = Reflect.get(expr, "operator");
+    if (value === undefined)
+      return;
+    return operator === "-" ? -value : operator === "+" ? value : undefined;
+  }
+  if (expr.type !== "BinaryExpression")
+    return;
+  const left = numberOf(child(expr, "left"));
+  const right = numberOf(child(expr, "right"));
+  if (left === undefined || right === undefined)
+    return;
+  const operator = Reflect.get(expr, "operator");
+  if (operator === "*")
+    return left * right;
+  if (operator === "+")
+    return left + right;
+  if (operator === "-")
+    return left - right;
+  if (operator === "/")
+    return left / right;
+  return operator === "**" ? left ** right : undefined;
+}
+function unwrapExpr(node) {
+  let current = node;
+  while (current !== undefined && (current.type === "ParenthesizedExpression" || current.type === "TSAsExpression" || current.type === "TSSatisfiesExpression" || current.type === "TSTypeAssertion" || current.type === "TSNonNullExpression")) {
+    current = child(current, "expression");
+  }
+  return current;
+}
+function isStringLiteral(node) {
+  if (node === undefined)
+    return false;
+  if (node.type === "Literal")
+    return typeof Reflect.get(node, "value") === "string";
+  return node.type === "TemplateLiteral" && children(node, "expressions").length === 0;
+}
+function isDurationMember(callee, bindings, allowedNames, namedLocals) {
+  const expr = unwrapExpr(callee);
+  if (expr === undefined)
+    return false;
+  if (expr.type === "Identifier") {
+    const id = name(expr);
+    return id !== undefined && namedLocals.has(id);
+  }
+  if (expr.type === "MemberExpression" && Reflect.get(expr, "computed") !== true) {
+    const obj = name(child(expr, "object"));
+    const prop = name(child(expr, "property"));
+    return obj !== undefined && prop !== undefined && bindings.namespaces.has(obj) && allowedNames.has(prop);
+  }
+  return false;
+}
+function durationToRef(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined)
+    return;
+  if (expr.type === "Identifier") {
+    const id = name(expr);
+    return id !== undefined && bindings.toFns.has(id) ? id : undefined;
+  }
+  if (expr.type === "MemberExpression" && Reflect.get(expr, "computed") !== true) {
+    const obj = name(child(expr, "object"));
+    const prop = name(child(expr, "property"));
+    if (obj !== undefined && prop !== undefined && bindings.namespaces.has(obj) && DURATION_TO_FNS.has(prop)) {
+      return `${obj}.${prop}`;
+    }
+  }
+  return;
+}
+function durationCtorInfo(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined || expr.type !== "CallExpression")
+    return;
+  if (!isDurationMember(child(expr, "callee"), bindings, DURATION_CTORS, bindings.ctors)) {
+    return;
+  }
+  const args = children(expr, "arguments");
+  const constant = args.length > 0 && args.every((arg) => {
+    const inner = unwrapExpr(arg);
+    return numberOf(inner) !== undefined || isStringLiteral(inner);
+  });
+  return { constant };
+}
+function isConstantDurationTransformStep(step, bindings) {
+  const expr = unwrapExpr(step);
+  if (expr === undefined || expr.type !== "CallExpression")
+    return false;
+  if (!isDurationMember(child(expr, "callee"), bindings, DURATION_TRANSFORMS, bindings.transforms)) {
+    return false;
+  }
+  const args = children(expr, "arguments");
+  return args.length > 0 && args.every((arg) => numberOf(arg) !== undefined || isConstantDurationExpr(arg, bindings));
+}
+function isConstantDurationExpr(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined)
+    return false;
+  if (numberOf(expr) !== undefined || isStringLiteral(expr))
+    return true;
+  if (expr.type === "Identifier") {
+    const id = name(expr);
+    return id !== undefined && bindings.constants.has(id);
+  }
+  if (expr.type === "MemberExpression" && Reflect.get(expr, "computed") !== true) {
+    const obj = name(child(expr, "object"));
+    const prop = name(child(expr, "property"));
+    if (obj !== undefined && prop !== undefined && bindings.namespaces.has(obj) && DURATION_CONSTANTS.has(prop)) {
+      return true;
+    }
+  }
+  const ctor = durationCtorInfo(expr, bindings);
+  return ctor !== undefined && ctor.constant;
+}
+function isDynamicDurationCtorExpr(node, bindings) {
+  const ctor = durationCtorInfo(node, bindings);
+  return ctor !== undefined && !ctor.constant;
+}
+function matchPipedUnwrap(input, steps, bindings) {
+  const lastStep = steps[steps.length - 1];
+  const fn = durationToRef(lastStep, bindings);
+  if (fn === undefined)
+    return;
+  const intermediate = steps.slice(0, -1);
+  const constant = isConstantDurationExpr(input, bindings) && intermediate.every((step) => isConstantDurationTransformStep(step, bindings));
+  const dynamicCtor = intermediate.length === 0 && isDynamicDurationCtorExpr(input, bindings);
+  return { fn, input, constant, dynamicCtor };
+}
+function extractDurationUnwrap(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined || expr.type !== "CallExpression")
+    return;
+  const callee = unwrapExpr(child(expr, "callee"));
+  const args = children(expr, "arguments");
+  const directFn = durationToRef(callee, bindings);
+  if (directFn !== undefined && args.length === 1 && args[0] !== undefined) {
+    return {
+      fn: directFn,
+      input: args[0],
+      constant: isConstantDurationExpr(args[0], bindings),
+      dynamicCtor: isDynamicDurationCtorExpr(args[0], bindings)
+    };
+  }
+  if (callee?.type === "Identifier" && args.length >= 2 && args[0] !== undefined) {
+    const pipeName = name(callee);
+    if (pipeName !== undefined && bindings.pipeFns.has(pipeName)) {
+      return matchPipedUnwrap(args[0], args.slice(1), bindings);
+    }
+  }
+  if (callee?.type === "MemberExpression" && Reflect.get(callee, "computed") !== true && name(child(callee, "property")) === "pipe" && args.length >= 1) {
+    const obj = child(callee, "object");
+    if (obj !== undefined) {
+      return matchPipedUnwrap(obj, args, bindings);
+    }
+  }
+  return;
+}
+
 // packs/effect-ts/checks/src/rules/rule.ts
 var ownFile = () => null;
 var everySource = (_config, _root, sources) => sources.length;
@@ -13868,37 +14133,6 @@ var sqlRowType = {
 };
 var TIME_NAME = /(?:[a-z0-9](?:Ms|Millis|Milliseconds|Seconds|Secs|Sec|Minutes|Mins|Hours|Days)|_(?:MS|MILLIS|MILLISECONDS|SECONDS|SECS|SEC|MINUTES|MINS|HOURS|DAYS|ms|millis|milliseconds|seconds|secs|sec|minutes|mins|hours|days))$/;
 var POINT_IN_TIME = /(?:At|Since|Until)(?:Ms|Millis|Seconds|Sec)$|_(?:at|AT)_(?:ms|MS|seconds|SECONDS)$|epoch/i;
-function numberOf(node) {
-  if (node === undefined)
-    return;
-  if (node.type === "Literal") {
-    const value = Reflect.get(node, "value");
-    return typeof value === "number" ? value : undefined;
-  }
-  if (node.type === "UnaryExpression") {
-    const value = numberOf(child(node, "argument"));
-    const operator = Reflect.get(node, "operator");
-    if (value === undefined)
-      return;
-    return operator === "-" ? -value : operator === "+" ? value : undefined;
-  }
-  if (node.type !== "BinaryExpression")
-    return;
-  const left = numberOf(child(node, "left"));
-  const right = numberOf(child(node, "right"));
-  if (left === undefined || right === undefined)
-    return;
-  const operator = Reflect.get(node, "operator");
-  if (operator === "*")
-    return left * right;
-  if (operator === "+")
-    return left + right;
-  if (operator === "-")
-    return left - right;
-  if (operator === "/")
-    return left / right;
-  return operator === "**" ? left ** right : undefined;
-}
 var TIMED_CALLEES = new Map([
   ["Effect.sleep", ([length]) => length],
   ["Effect.timeout", ([first, second]) => second ?? first],
@@ -13910,6 +14144,59 @@ function ofSchema(node) {
   while (current !== undefined && (current.type === "CallExpression" || current.type === "MemberExpression"))
     current = child(current, current.type === "CallExpression" ? "callee" : "object");
   return name(current) === "Schema";
+}
+var PATTERN_CONTAINERS = new Set([
+  "ObjectPattern",
+  "ArrayPattern",
+  "Property",
+  "RestElement",
+  "AssignmentPattern",
+  "TSParameterProperty"
+]);
+var FUNCTION_NODES2 = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "TSDeclareFunction",
+  "TSEmptyBodyFunctionExpression"
+]);
+function isModuleLevelVariableDecl(ancestors) {
+  const parent = ancestors[ancestors.length - 1];
+  const grandparent = ancestors[ancestors.length - 2];
+  const greatGrandparent = ancestors[ancestors.length - 3];
+  if (parent?.type !== "VariableDeclaration")
+    return false;
+  if (grandparent?.type === "Program")
+    return true;
+  return grandparent?.type === "ExportNamedDeclaration" && greatGrandparent?.type === "Program";
+}
+function isInsideFunctionParams(node, ancestors) {
+  let current = node;
+  for (let index = ancestors.length - 1;index >= 0; index--) {
+    const ancestor = ancestors[index];
+    if (ancestor === undefined)
+      break;
+    if (PATTERN_CONTAINERS.has(ancestor.type)) {
+      current = ancestor;
+      continue;
+    }
+    if (FUNCTION_NODES2.has(ancestor.type)) {
+      return children(ancestor, "params").includes(current);
+    }
+    return false;
+  }
+  return false;
+}
+function isRestoredUnwrapDeclaration(node, ancestors) {
+  const [kind, id] = declared(node);
+  if (kind === undefined || id === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id)) {
+    return false;
+  }
+  if (kind === "class-property")
+    return true;
+  if (kind === "param-default")
+    return isInsideFunctionParams(node, ancestors);
+  return kind === "variable" && isModuleLevelVariableDecl(ancestors);
 }
 function declared(node) {
   if (node.type === "VariableDeclarator")
@@ -13927,7 +14214,35 @@ function declared(node) {
   ];
 }
 var numericDurationTargets = (sources, config, today) => effectTimedTarget(sources, config, "numeric-duration", today);
+function findUnwrappedObjectProperties(file, declSkip) {
+  const bindings = durationBindings(file);
+  if (bindings.namespaces.size === 0 && bindings.toFns.size === 0)
+    return [];
+  const skipAllDeclarations = declSkip === "main-thread" || declSkip === "pure-tsx";
+  if (skipAllDeclarations)
+    return [];
+  const skipMainThreadFn = declSkip === "main-thread-fn";
+  const found = [];
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type !== "Property")
+      continue;
+    if (skipMainThreadFn && isInsideMainThreadFunction(ancestors))
+      continue;
+    if (ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor)))
+      continue;
+    const [, key, valueNode] = declared(node);
+    if (key === undefined || valueNode === undefined || POINT_IN_TIME.test(key))
+      continue;
+    const unwrapped = extractDurationUnwrap(valueNode, bindings);
+    if (unwrapped === undefined || unwrapped.constant || unwrapped.dynamicCtor)
+      continue;
+    found.push({ node, key, fn: unwrapped.fn });
+  }
+  return found;
+}
 function findNumericDurations(file, declSkip) {
+  const bindings = durationBindings(file);
+  const hasDurationImport = bindings.namespaces.size > 0 || bindings.toFns.size > 0;
   const skipAllDeclarations = declSkip === "main-thread" || declSkip === "pure-tsx";
   const skipMainThreadFn = declSkip === "main-thread-fn";
   const found = [];
@@ -13936,7 +14251,7 @@ function findNumericDurations(file, declSkip) {
       const callee = calleeName(node) ?? "";
       const length = TIMED_CALLEES.get(callee)?.(children(node, "arguments"));
       const value = numberOf(length);
-      if (length !== undefined && value !== undefined && value > 0)
+      if (length !== undefined && value !== undefined && value > 0) {
         found.push({
           kind: "call",
           node: length,
@@ -13947,6 +14262,23 @@ function findNumericDurations(file, declSkip) {
           callee,
           ancestors
         });
+        continue;
+      }
+      if (hasDurationImport) {
+        const unwrapped = extractDurationUnwrap(node, bindings);
+        if (unwrapped !== undefined && unwrapped.constant && !ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor))) {
+          found.push({
+            kind: "wrap-unwrap",
+            node,
+            valueNode: node,
+            what: unwrapped.fn,
+            name: undefined,
+            value: undefined,
+            callee: unwrapped.fn,
+            ancestors
+          });
+        }
+      }
       continue;
     }
     if (skipAllDeclarations)
@@ -13954,21 +14286,39 @@ function findNumericDurations(file, declSkip) {
     if (skipMainThreadFn && isInsideMainThreadFunction(ancestors))
       continue;
     const [kind, id, valueNode] = declared(node);
-    const value = numberOf(valueNode);
-    if (kind === undefined || id === undefined || valueNode === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id) || value === undefined || value <= 0)
+    if (kind === undefined || id === undefined || valueNode === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id))
       continue;
     if (ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor)))
       continue;
-    found.push({
-      kind,
-      node,
-      valueNode,
-      what: id,
-      name: id,
-      value,
-      callee: undefined,
-      ancestors
-    });
+    const value = numberOf(valueNode);
+    if (value !== undefined && value > 0) {
+      found.push({
+        kind,
+        node,
+        valueNode,
+        what: id,
+        name: id,
+        value,
+        callee: undefined,
+        ancestors
+      });
+      continue;
+    }
+    if (hasDurationImport && isRestoredUnwrapDeclaration(node, ancestors)) {
+      const unwrapped = extractDurationUnwrap(valueNode, bindings);
+      if (unwrapped !== undefined && !unwrapped.constant && !unwrapped.dynamicCtor) {
+        found.push({
+          kind: "restored-unwrap",
+          node,
+          valueNode,
+          what: id,
+          name: id,
+          value: undefined,
+          callee: unwrapped.fn,
+          ancestors
+        });
+      }
+    }
   }
   return found;
 }
@@ -13977,9 +14327,9 @@ var numericDuration = {
   info: {
     id: "numeric-duration",
     rules: ["SCHED-10"],
-    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790\uC640 `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790 (config.numericDuration). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
+    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790, `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790, \uC0C1\uC218 `Duration` \uC989\uC2DC \uB798\uD551-\uD574\uC81C \uBC0F \uC0C1\uC218\xB7\uAE30\uBCF8\uAC12 \uC7AC\uC800\uC7A5 (config.numericDuration). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
   },
-  run: (sources, config, _root, today) => numericDurationTargets(sources, config, today).flatMap((file) => findNumericDurations(file, numericDurationBrowserEffectDeclSkip(file, config)).map(({ node, what }) => violation("numeric-duration", file, node, `${what} is a length of time written as a number: write it as a Duration (\`Duration.seconds(30)\`), and Duration.toMillis where an API takes a number`))),
+  run: (sources, config, _root, today) => numericDurationTargets(sources, config, today).flatMap((file) => findNumericDurations(file, numericDurationBrowserEffectDeclSkip(file, config)).map(({ kind, node, what }) => violation("numeric-duration", file, node, kind === "wrap-unwrap" ? `${what} wraps a constant Duration only to unwrap it back to a number: store the Duration value and call Duration.toMillis only where an external API takes a number` : kind === "restored-unwrap" ? `${what} unwraps a Duration back into a number constant or default: keep the Duration value and call Duration.toMillis only where an external API takes a number` : `${what} is a length of time written as a number: store a Duration (\`Duration.seconds(30)\`), and call Duration.toMillis only where an external API takes a number`))),
   examined: (config, _root, sources, today) => numericDurationTargets(sources, config, today).length
 };
 var ATTEMPTS = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
@@ -14094,81 +14444,11 @@ function formatDurationCall(value, unit, durationIdent) {
   }
   return `${durationIdent}.${unit}(${value})`;
 }
-function formatNumberDuration(value, unit, durationIdent) {
-  return `${durationIdent}.${TO_UNIT_FN[unit]}(${formatDurationCall(value, unit, durationIdent)})`;
-}
-function isCompatibleWithNumberType(tsType) {
-  if (tsType === undefined)
-    return true;
-  if (tsType.type === "TSNumberKeyword")
-    return true;
-  if (tsType.type === "TSUnionType") {
-    return children(tsType, "types").some((member) => member.type === "TSNumberKeyword");
-  }
-  return false;
-}
-function propertyTypeInLiteral(tsType, keyName) {
-  if (tsType === undefined || tsType.type !== "TSTypeLiteral")
-    return;
-  for (const member of children(tsType, "members")) {
-    if (member.type !== "TSPropertySignature")
-      continue;
-    const key = child(member, "key");
-    const literal = key?.type === "Literal" ? Reflect.get(key, "value") : undefined;
-    const propName = typeof literal === "string" ? literal : name(key);
-    if (propName === keyName) {
-      const ann = child(member, "typeAnnotation");
-      return ann === undefined ? undefined : child(ann, "typeAnnotation");
-    }
-  }
-  return;
-}
-function isAsConstExpression(node) {
-  if (node.type !== "TSAsExpression")
+function hasExplicitTypeAnnotation(finding) {
+  if (finding.kind !== "variable")
     return false;
-  const ann = child(node, "typeAnnotation");
-  return ann?.type === "TSTypeReference" && name(child(ann, "typeName")) === "const";
-}
-function explicitTypeOf(finding) {
-  if (finding.kind === "variable") {
-    const id = child(finding.node, "id");
-    const ann = id === undefined ? undefined : child(id, "typeAnnotation");
-    return ann === undefined ? undefined : child(ann, "typeAnnotation");
-  }
-  if (finding.kind === "param-default") {
-    const left = child(finding.node, "left");
-    const directAnn = left === undefined ? undefined : child(left, "typeAnnotation");
-    if (directAnn !== undefined)
-      return child(directAnn, "typeAnnotation");
-    const parent = finding.ancestors[finding.ancestors.length - 1];
-    const grandparent = finding.ancestors[finding.ancestors.length - 2];
-    if (parent?.type === "Property" && grandparent?.type === "ObjectPattern" && finding.name !== undefined) {
-      const patternAnn = child(grandparent, "typeAnnotation");
-      const patternType = patternAnn === undefined ? undefined : child(patternAnn, "typeAnnotation");
-      return propertyTypeInLiteral(patternType, finding.name);
-    }
-    return;
-  }
-  if (finding.kind === "class-property") {
-    const ann = child(finding.node, "typeAnnotation");
-    return ann === undefined ? undefined : child(ann, "typeAnnotation");
-  }
-  if (finding.kind === "property" && finding.name !== undefined) {
-    const objExpr = finding.ancestors[finding.ancestors.length - 1];
-    const owner = finding.ancestors[finding.ancestors.length - 2];
-    if (objExpr?.type === "ObjectExpression" && owner !== undefined) {
-      if (owner.type === "VariableDeclarator") {
-        const id = child(owner, "id");
-        const ann = id === undefined ? undefined : child(id, "typeAnnotation");
-        return propertyTypeInLiteral(ann === undefined ? undefined : child(ann, "typeAnnotation"), finding.name);
-      }
-      if (owner.type === "PropertyDefinition") {
-        const ann = child(owner, "typeAnnotation");
-        return propertyTypeInLiteral(ann === undefined ? undefined : child(ann, "typeAnnotation"), finding.name);
-      }
-    }
-  }
-  return;
+  const id = child(finding.node, "id");
+  return id !== undefined && child(id, "typeAnnotation") !== undefined;
 }
 var VALUE_TS_WRAPPERS = new Set([
   "TSAsExpression",
@@ -14188,6 +14468,37 @@ var SKIP_TYPE_CONTAINERS = new Set([
   "TSTypeReference",
   "TSQualifiedName"
 ]);
+var TRANSPARENT_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+  "TSNonNullExpression"
+]);
+function wouldLandInRestoredUnwrapTarget(node, ancestors) {
+  let expr = node;
+  let index = ancestors.length - 1;
+  while (index >= 0) {
+    const ancestor = ancestors[index];
+    if (ancestor === undefined || !TRANSPARENT_WRAPPERS.has(ancestor.type))
+      break;
+    expr = ancestor;
+    index--;
+  }
+  const holder = ancestors[index];
+  if (holder === undefined)
+    return false;
+  const holderAncestors = ancestors.slice(0, index);
+  if (!isRestoredUnwrapDeclaration(holder, holderAncestors))
+    return false;
+  if (holder.type === "VariableDeclarator")
+    return child(holder, "init") === expr;
+  if (holder.type === "PropertyDefinition")
+    return child(holder, "value") === expr;
+  if (holder.type === "AssignmentPattern")
+    return child(holder, "right") === expr;
+  return false;
+}
 function isInTypeContext(ancestors, node) {
   let current = node;
   for (let index = ancestors.length - 1;index >= 0; index--) {
@@ -14244,6 +14555,7 @@ function analyzeTopLevelConst(file, ident, unit, durationIdent) {
   let exported = false;
   let usedInTypeQuery = false;
   let mutated = false;
+  let wouldCreateRestoredUnwrap = false;
   const uses = [];
   for (const { node, ancestors } of walkWithAncestors(file.program)) {
     if (node.type === "ExportSpecifier") {
@@ -14295,9 +14607,12 @@ function analyzeTopLevelConst(file, ident, unit, durationIdent) {
         continue;
       }
     }
+    if (wouldLandInRestoredUnwrapTarget(node, ancestors)) {
+      wouldCreateRestoredUnwrap = true;
+    }
     uses.push({ kind: "value", node });
   }
-  return { exported, usedInTypeQuery, mutated, uses };
+  return { exported, usedInTypeQuery, mutated, wouldCreateRestoredUnwrap, uses };
 }
 function isTopLevelConst(finding) {
   if (finding.kind !== "variable")
@@ -14331,7 +14646,7 @@ function planFileFix(file, findings, options = {}) {
   const skipped = [];
   let rewrites = 0;
   for (const finding of findings) {
-    if (finding.kind === "call") {
+    if (finding.kind === "call" && finding.value !== undefined) {
       edits.push({
         start: finding.valueNode.start,
         end: finding.valueNode.end,
@@ -14340,9 +14655,25 @@ function planFileFix(file, findings, options = {}) {
       rewrites++;
       continue;
     }
+    if (finding.kind === "wrap-unwrap") {
+      skipped.push({
+        line: lineOf(file.text, finding.node.start),
+        what: finding.what,
+        reason: "wrapped-numeric-duration"
+      });
+      continue;
+    }
+    if (finding.kind === "restored-unwrap") {
+      skipped.push({
+        line: lineOf(file.text, finding.node.start),
+        what: finding.what,
+        reason: "restored-duration-unwrap"
+      });
+      continue;
+    }
     const ident = finding.name;
     const unit = ident === undefined ? undefined : unitFromName(ident);
-    if (ident === undefined || unit === undefined) {
+    if (ident === undefined || unit === undefined || finding.value === undefined) {
       skipped.push({
         line: lineOf(file.text, finding.node.start),
         what: finding.what,
@@ -14350,27 +14681,10 @@ function planFileFix(file, findings, options = {}) {
       });
       continue;
     }
-    if (finding.kind === "property" && finding.ancestors.some(isAsConstExpression)) {
-      skipped.push({
-        line: lineOf(file.text, finding.node.start),
-        what: finding.what,
-        reason: "as-const-literal"
-      });
-      continue;
-    }
-    const explicitType = explicitTypeOf(finding);
-    if (!isCompatibleWithNumberType(explicitType)) {
-      skipped.push({
-        line: lineOf(file.text, finding.node.start),
-        what: finding.what,
-        reason: "narrow-type-annotation"
-      });
-      continue;
-    }
-    if (isTopLevelConst(finding) && explicitType === undefined && (bindingCounts.get(ident) ?? 0) === 1) {
+    if (isTopLevelConst(finding) && !hasExplicitTypeAnnotation(finding) && (bindingCounts.get(ident) ?? 0) === 1) {
       const analysis = analyzeTopLevelConst(file, ident, unit, durationIdent);
       const hasDurationUse = analysis.uses.some((use) => use.kind === "timed-arg" || use.kind === "same-unit-duration-ctor");
-      if (hasDurationUse && !analysis.exported && !analysis.usedInTypeQuery && !analysis.mutated) {
+      if (hasDurationUse && !analysis.exported && !analysis.usedInTypeQuery && !analysis.mutated && !analysis.wouldCreateRestoredUnwrap) {
         edits.push({
           start: finding.valueNode.start,
           end: finding.valueNode.end,
@@ -14399,12 +14713,11 @@ function planFileFix(file, findings, options = {}) {
         continue;
       }
     }
-    edits.push({
-      start: finding.valueNode.start,
-      end: finding.valueNode.end,
-      replacement: formatNumberDuration(finding.value, unit, durationIdent)
+    skipped.push({
+      line: lineOf(file.text, finding.node.start),
+      what: finding.what,
+      reason: "needs-duration-refactor"
     });
-    rewrites++;
   }
   if (rewrites === 0) {
     return { path: file.path, rewrites: 0, skipped, changed: false, text: file.text };
@@ -14724,10 +15037,20 @@ function fixNumericDuration(rootInput, options) {
   const targets = numericDurationTargets(sources, config, options.today).filter((file) => includeAll || filters.some((filter) => file.path === filter || file.path.startsWith(`${filter}/`)));
   const manifestCache = new Map;
   const skipped = [];
+  const unwrappedObjectProperties = [];
   const files = [];
   let rewrites = 0;
   for (const file of targets) {
-    const findings = findNumericDurations(file, numericDurationBrowserEffectDeclSkip(file, config));
+    const declSkip = numericDurationBrowserEffectDeclSkip(file, config);
+    for (const item of findUnwrappedObjectProperties(file, declSkip)) {
+      unwrappedObjectProperties.push({
+        path: file.path,
+        line: lineOf(file.text, item.node.start),
+        key: item.key,
+        fn: item.fn
+      });
+    }
+    const findings = findNumericDurations(file, declSkip);
     if (findings.length === 0)
       continue;
     const eligibility = canImportEffectInFile(root, file, config, manifestCache);
@@ -14752,6 +15075,7 @@ function fixNumericDuration(rootInput, options) {
     filesChanged: files.length,
     rewrites,
     skipped,
+    unwrappedObjectProperties,
     files
   };
 }
@@ -14816,8 +15140,15 @@ function runFixCommand(argv, version) {
     for (const item of result.skipped) {
       console.error(`skipped ${item.path}:${item.line} ${item.what} (${item.reason})`);
     }
+    for (const item of result.unwrappedObjectProperties) {
+      console.error(`object-prop-unwrap ${item.path}:${item.line} ${item.key} (${item.fn})`);
+    }
     const verb = result.write ? "wrote" : "would write";
-    console.error(`pack-effect-ts fix numeric-duration: ${result.examined} examined, ${result.rewrites} rewrite(s) across ${result.filesChanged} file(s) (${verb})${result.skipped.length === 0 ? "" : `, ${result.skipped.length} skipped`}`);
+    const extra = [
+      result.skipped.length === 0 ? undefined : `${result.skipped.length} remaining`,
+      result.unwrappedObjectProperties.length === 0 ? undefined : `${result.unwrappedObjectProperties.length} object-prop-unwrap(s)`
+    ].filter((part) => part !== undefined);
+    console.error(`pack-effect-ts fix numeric-duration: ${result.examined} examined, ${result.rewrites} rewrite(s) across ${result.filesChanged} file(s) (${verb})${extra.length === 0 ? "" : `, ${extra.join(", ")}`}`);
     return 0;
   } catch (error) {
     const code = error instanceof Unavailable ? error.code : "INTERNAL";
@@ -18279,7 +18610,7 @@ function canonicalLockedRule(key) {
   return LOCKED_RULE_CANONICAL[key] ?? (key.startsWith("effecttsgo/") ? key : undefined);
 }
 var PRESET_SPECIFIER_RE = /(?:^|\/)pack-effect-ts\/vite-preset(?:\.js)?$/;
-function unwrapExpr(node) {
+function unwrapExpr2(node) {
   let cur = node;
   while (cur.type === "TSAsExpression" || cur.type === "TSSatisfiesExpression" || cur.type === "TSTypeAssertion" || cur.type === "TSNonNullExpression" || cur.type === "ParenthesizedExpression") {
     const inner = child(cur, "expression");
@@ -18290,14 +18621,14 @@ function unwrapExpr(node) {
   return cur;
 }
 function booleanLiteralValue(node) {
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "Literal")
     return;
   const value = Reflect.get(inner, "value");
   return typeof value === "boolean" ? value : undefined;
 }
 function numberLiteralValue(node) {
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "Literal")
     return;
   const value = Reflect.get(inner, "value");
@@ -18314,7 +18645,7 @@ function propertyKeyName(prop) {
 function arrayElements(node) {
   if (node === undefined)
     return [];
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "ArrayExpression")
     return [];
   const raw = Reflect.get(inner, "elements");
@@ -18325,7 +18656,7 @@ function arrayElements(node) {
 function objectEntries(node) {
   if (node === undefined)
     return [];
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "ObjectExpression")
     return [];
   const raw = Reflect.get(inner, "properties");
@@ -18363,7 +18694,7 @@ function collectTopLevelBindings(program) {
   return bindings;
 }
 function resolveNode(node, env, seen = new Set) {
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type === "Identifier") {
     const idName = name(inner);
     if (idName !== undefined && !seen.has(idName)) {
@@ -21757,7 +22088,7 @@ var propertyKey = (node) => {
     return stringLiteral(key);
   return key?.type === "Identifier" ? name(key) : stringLiteral(key);
 };
-var importedName = (specifier, field) => {
+var importedName2 = (specifier, field) => {
   const target = child(specifier, field);
   return name(target) ?? stringLiteral(target);
 };
@@ -21785,7 +22116,7 @@ function isolatedAtomRegistries(file) {
         if (specifier.type === "ImportNamespaceSpecifier") {
           reactivityNamespaces.add(local);
         } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
-          const imported = importedName(specifier, "imported");
+          const imported = importedName2(specifier, "imported");
           if (imported === "AtomRegistry" || imported === "Registry")
             registryObjects.add(local);
         }
@@ -21798,7 +22129,7 @@ function isolatedAtomRegistries(file) {
         if (specifier.type === "ImportNamespaceSpecifier" || specifier.type === "ImportDefaultSpecifier") {
           registryObjects.add(local);
         } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
-          if (importedName(specifier, "imported") === "make")
+          if (importedName2(specifier, "imported") === "make")
             directMakes.add(local);
         }
       }
@@ -21886,7 +22217,7 @@ function bannedLynxStoreHooks(file) {
             if (local !== undefined)
               reactNamespaces.add(local);
           } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
-            if (importedName(specifier, "imported") === "useSyncExternalStore") {
+            if (importedName2(specifier, "imported") === "useSyncExternalStore") {
               out.push(violation("no-use-sync-external-store", file, specifier, REACT_USESYNC_MSG));
             }
           }
@@ -21902,7 +22233,7 @@ function bannedLynxStoreHooks(file) {
         out.push(violation("no-use-sync-external-store", file, node, ATOM_REACT_MSG));
       } else if (node.type === "ExportNamedDeclaration" && isReactPackage(source) && Reflect.get(node, "exportKind") !== "type") {
         for (const specifier of children(node, "specifiers")) {
-          if (Reflect.get(specifier, "exportKind") !== "type" && importedName(specifier, "local") === "useSyncExternalStore") {
+          if (Reflect.get(specifier, "exportKind") !== "type" && importedName2(specifier, "local") === "useSyncExternalStore") {
             out.push(violation("no-use-sync-external-store", file, specifier, REACT_USESYNC_MSG));
           }
         }

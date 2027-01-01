@@ -1,8 +1,8 @@
 {
   "name": "effect-ts",
-  "version": "40.1.0",
+  "version": "41.0.0",
   "sha256": {
-    "dist/cli.js": "a87754daa976593749f2f1bb585e0947203440934c78219cc88405a697009f84",
+    "dist/cli.js": "568ac1043b9b8baeae5b0bccb4b40c9d124bbd9bf4bd162c46e19fedce28592a",
     "skill/effect-dev-guide/SKILL.md": "cadb7233ddb14d5d8f1b661dec13fd94ef08567021d2f3e0fddbdb2f78fabbdd",
     "seeded/branded-ids.yaml": "4cc923a29ec8b1e943f7f6f08c59d07843c257c667427a4685637942c8dc8958",
     "seeded/ci-workflow.yaml": "904a7eee2685b710f59991e5bcc2e35399a7ee4c6c20148a3c6393c72dcb4211",
@@ -29,7 +29,7 @@
     "seeded/no-use-sync-external-store.yaml": "06ef93c5bc296663b9eafbc5277f1642244b6b3df545b1ac07584c14a9f7893a",
     "seeded/node-crypto-call.yaml": "4c7c6d17b885090d686a3e12c1c046a5be0407f755ff311229567b4018fac15c",
     "seeded/node-fs-call.yaml": "79c72f4eee9739c26e21aa6dc10bae225a1e37cab252bd744da894826d534982",
-    "seeded/numeric-duration.yaml": "2510da8c0eb0d704f7bdcdcc90287a1ed23d7804fe4cb7560559be6600746eca",
+    "seeded/numeric-duration.yaml": "7f04800d358e3945870cf6d7e4e5ddfd996b98c823ed4146bfd8f71bdd09ed0e",
     "seeded/repeated-element.yaml": "edf7a17563b66f666fdcb51ab19e9346c2b51ef42abda7834c52bdfd32eac4c8",
     "seeded/sensitive-log.yaml": "b5a130973db4fe1386a7702823fc0e83fb46b1040c32dc60d9aafa8136487814",
     "seeded/silent-drop.yaml": "e6f106ae9d3bb9dc0d68096833b26b50a75c6ac329169430dd900e8519220ad3",
