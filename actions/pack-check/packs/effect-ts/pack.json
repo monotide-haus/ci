@@ -1,8 +1,8 @@
 {
   "name": "effect-ts",
-  "version": "39.0.0",
+  "version": "40.1.0",
   "sha256": {
-    "dist/cli.js": "e6af0d644d8f52fa2bf6f973b11d5831529ebe0c20c76419dac53bfab2bff715",
+    "dist/cli.js": "a87754daa976593749f2f1bb585e0947203440934c78219cc88405a697009f84",
     "skill/effect-dev-guide/SKILL.md": "cadb7233ddb14d5d8f1b661dec13fd94ef08567021d2f3e0fddbdb2f78fabbdd",
     "seeded/branded-ids.yaml": "4cc923a29ec8b1e943f7f6f08c59d07843c257c667427a4685637942c8dc8958",
     "seeded/ci-workflow.yaml": "904a7eee2685b710f59991e5bcc2e35399a7ee4c6c20148a3c6393c72dcb4211",

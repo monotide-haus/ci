@@ -1,8 +1,8 @@
 {
   "name": "writing",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "sha256": {
-    "dist/cli.js": "5d15453af7f7055fa95cc4c89e15c2581ecd050bcb67fae00e7d9c6503df86e9",
-    "skill/writing-standard/SKILL.md": "7373505559ac43dfb0c2191802c4901e4401bb3922469d3c2bbb97d387f14e85"
+    "dist/cli.js": "c9fdab75a9538a3d0e6d1273f3d2ce0c7791faa5151e31aa4b566a59a7bd0876",
+    "skill/writing-standard/SKILL.md": "06a518924302793be096bfcf1db73d503559e82b999775ac93eedb539e61f1b6"
   }
 }

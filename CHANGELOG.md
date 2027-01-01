@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.18.0 - 2027-01-01
+
+`actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.3, `effect-ts` 40.1.0, `rust` 11.0.0, `stack-standard`
+11.0.0 and `writing` 3.3.0. `effect-ts` moves from major 39 to 40: update the declared version in `.agent-packs.yaml`
+in the pull request that moves the action to this release, or `effect-ts` stops with exit 2.
+
+### Changed
+
+- `actions/pack-check` updates three vendored packs:
+  - `effect-ts` 39.0.0 to 40.1.0: promotes `lockfile`, `toolchain-pinned`, and `patch-trusted-dependencies` from
+    warning to non-baselinable `error` (40.0.0), and adds `fix numeric-duration [--root DIR] [--write] [--json]
+    [<path>...]` to rewrite `numeric-duration` violations to `Duration` expressions (40.1.0).
+  - `writing` 3.2.0 to 3.3.0: removes word-list/punctuation heuristic checks (`marks`, `slop`, `filler`, `headings`,
+    `translationese`) and keeps structural `changelog` and advisory `honorific` checks.
+  - `docs` 14.5.2 to 14.5.3: updates `DATA-21` prose-lint guidance to align with `writing` 3.3.0.
+- `scripts/test-pack-check.sh`: adds `bun.lock` to the `effect-ts` fixture to satisfy the promoted `lockfile` rule.
+
 ## v1.17.0 - 2027-01-01
 
 `actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.2, `effect-ts` 39.0.0, `rust` 11.0.0, `stack-standard`

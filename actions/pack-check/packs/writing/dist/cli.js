@@ -8314,7 +8314,7 @@ import { join as join9 } from "path";
 
 // packs/writing/checks/package.json
 var name = "pack-writing";
-var version2 = "3.2.0";
+var version2 = "3.3.0";
 
 // packs/writing/checks/src/config.ts
 var nonEmptyStrings2 = () => array(string2().min(1));
@@ -8720,77 +8720,6 @@ function matcherCheck(id, summary, matchers) {
   };
 }
 
-// packs/writing/checks/src/rules/filler.ts
-var KO_CONNECTIVES = ["\uB530\uB77C\uC11C", "\uACB0\uB860\uC801\uC73C\uB85C", "\uC774\uCC98\uB7FC", "\uC0AC\uC2E4", "\uCC38\uACE0\uB85C"];
-var EN_CONNECTIVES = ["therefore", "in conclusion"];
-var KO_EVALUATIVE = ["\uC911\uC694[\uD558\uD55C\uD574\uD569]", "\uD575\uC2EC(?:\uC774\uB2E4|\uC785\uB2C8\uB2E4|\uC774\uC5D0\uC694)", "\uD544\uC694\uAC00 \uC788", "\uBC14\uB78C\uC9C1[\uD558\uD55C\uD574\uD569]", "\uC758\uBBF8\uAC00 \uC788"];
-var KO_DEGREE = ["\uB9E4\uC6B0", "\uACA8\uC6B0", "\uBB34\uB824", "\uACE0\uC791"];
-function sentenceStarts(line) {
-  const starts = line.sentenceStart ? [0] : [];
-  for (const match of line.text.matchAll(/\.\s+/g))
-    starts.push(match.index + match[0].length);
-  return starts;
-}
-function koreanConnective(lead) {
-  return KO_CONNECTIVES.find((word) => {
-    if (!lead.startsWith(word))
-      return false;
-    const rest = lead.slice(word.length);
-    const next = rest[0];
-    return next === undefined || /\s/.test(next) || next === "," || next === "\uC740" && (rest[1] === undefined || /\s/.test(rest[1]));
-  });
-}
-function englishConnective(lead) {
-  const lower = lead.toLowerCase();
-  return EN_CONNECTIVES.find((word) => lower.startsWith(word) && !/^\p{L}/u.test(lower.slice(word.length)));
-}
-var sentenceInitial = {
-  id: "FILL-1",
-  korean: false,
-  hint: "\uBB38\uC7A5 \uCCAB\uBA38\uB9AC\uC758 \uC774\uC74C\uB9D0\uC744 \uC9C0\uC6B4\uB2E4",
-  find: (line) => sentenceStarts(line).flatMap((at) => {
-    const lead = line.text.slice(at).replace(/^[\s"'(\u201C\u2018*=]+/, "");
-    const korean = line.hangul ? koreanConnective(lead) : undefined;
-    const found = korean ?? englishConnective(lead);
-    return found === undefined ? [] : [found];
-  })
-};
-var filler = matcherCheck("filler", "\uAD70\uB354\uB354\uAE30: \uAE00\uC5D0 \uB300\uD55C \uAE00, \uC5BC\uBC84\uBB34\uB9BC, `~\uD558\uB3C4\uB85D \uD558\uACA0\uC2B5\uB2C8\uB2E4`, \uD310\uC815\uC5B4, \uD655\uC778\uD560 \uC218 \uC5C6\uB294 \uC815\uB3C4 \uBD80\uC0AC", [
-  sentenceInitial,
-  pattern("FILL-1", true, /\uC55E\uC11C\s*(?:\uC124\uBA85|\uB9D0\uC500?|\uC5B8\uAE09|\uC0B4\uD3B4)\S{0,3}?\s*(?:\uB4EF\uC774|\uB4EF|\uAC83\uCC98\uB7FC)|\uC694\uC57D\uD558\uC790\uBA74|\uC544\uC2DC\uB2E4\uC2DC\uD53C|(?:\uC54C\uC544|\uC0B4\uD3B4)\uBCF4(?:\uACA0\uC2B5\uB2C8\uB2E4|\uB3C4\uB85D \uD558\uACA0\uC2B5\uB2C8\uB2E4|\uACA0\uC5B4\uC694|\uC790)/g, "\uAE00\uC5D0 \uB300\uD55C \uAE00\uC744 \uC9C0\uC6B0\uACE0 \uBCF8\uB860\uC744 \uC4F4\uB2E4"),
-  pattern("FILL-1", false, /\bas mentioned (?:above|earlier|before)\b/gi, "\uAE00\uC5D0 \uB300\uD55C \uAE00\uC744 \uC9C0\uC6B0\uACE0 \uBCF8\uB860\uC744 \uC4F4\uB2E4"),
-  pattern("FILL-2", true, /(?:\uB77C\uACE0|\uB2E4\uACE0)\s*\uD560\s*\uC218\s*\uC788|\uC778?\s*\uAC83\s*\uAC19(?:\uB2E4|\uC2B5\uB2C8\uB2E4|\uC544\uC694)/g, "\uC2E4\uC81C\uB85C \uC77C\uC5B4\uB098\uB294 \uC77C\uC744 \uC4F4\uB2E4"),
-  pattern("FILL-2", false, /\barguably\b/gi, "\uC2E4\uC81C\uB85C \uC77C\uC5B4\uB098\uB294 \uC77C\uC744 \uC4F4\uB2E4"),
-  pattern("FILL-3", true, /\uB3C4\uB85D\s*(?:\uD558\uACA0\uC2B5\uB2C8\uB2E4|\uD569\uB2C8\uB2E4)/g, "`~\uD569\uB2C8\uB2E4`\uB098 `~\uD558\uC138\uC694`\uB85C \uC4F4\uB2E4"),
-  pattern("FILL-4", true, new RegExp(KO_EVALUATIVE.join("|"), "g"), "\uD310\uC815\uC5B4 \uB300\uC2E0 \uADF8 \uD310\uC815\uC758 \uADFC\uAC70\uC778 \uC0AC\uC2E4\uC744 \uC4F4\uB2E4"),
-  pattern("FILL-4", false, /\bit is (?:important|crucial|essential)\b/gi, "\uD310\uC815\uC5B4 \uB300\uC2E0 \uADF8 \uD310\uC815\uC758 \uADFC\uAC70\uC778 \uC0AC\uC2E4\uC744 \uC4F4\uB2E4"),
-  pattern("FILL-5", true, new RegExp(String.raw(__rawTemplate([
-    `(?<![^\\s"'(\u201C\u2018*=\\[])(?:`,
-    ")(?![\uAC00-\uD7A3])"
-  ])`(?<![^\s"'(\u201C\u2018*=\[])(?:${0})(?![\uAC00-\uD7A3])`, KO_DEGREE.join("|")), "g"), "\uC22B\uC790\uB098 \uC870\uAC74\uC73C\uB85C \uC4F4\uB2E4"),
-  pattern("FILL-5", false, /(?<![\p{L}\p{N}'])(?:very|really|extremely)(?![\p{L}\p{N}'])/giu, "\uC22B\uC790\uB098 \uC870\uAC74\uC73C\uB85C \uC4F4\uB2E4")
-]);
-
-// packs/writing/checks/src/rules/headings.ts
-var HEADING_LIMIT = 30;
-var headings = {
-  info: { id: "headings", rules: ["DOC-3", "DOC-5"], summary: "\uC81C\uBAA9 \uD615\uC2DD: `####` \uC774\uD558 \uC81C\uBAA9, `?`\uB85C \uB05D\uB098\uB294 \uC81C\uBAA9, 30\uC790\uB97C \uB118\uB294 \uD55C\uAD6D\uC5B4 \uC81C\uBAA9", severity: "warning" },
-  run: ({ extracted }) => extracted.lines.flatMap((line) => {
-    if (line.kind !== "heading")
-      return [];
-    const text = line.heading ?? "";
-    const found = [];
-    if ((line.level ?? 0) >= 4)
-      found.push({ rule: "DOC-3", line: line.line, message: `${"#".repeat(line.level ?? 4)} \uC81C\uBAA9 \u2192 4\uB2E8\uACC4 \uC774\uD558 \uC81C\uBAA9\uC774 \uD544\uC694\uD558\uBA74 \uD398\uC774\uC9C0\uB97C \uB098\uB208\uB2E4` });
-    if (plainHeading(line.text).endsWith("?"))
-      found.push({ rule: "DOC-5", line: line.line, message: `"${text}" \u2192 \uC81C\uBAA9\uC744 \`?\`\uB85C \uB05D\uB0B4\uC9C0 \uC54A\uB294\uB2E4` });
-    const length = Array.from(text).length;
-    if (line.hangul && length > HEADING_LIMIT)
-      found.push({ rule: "DOC-5", line: line.line, message: `"${text}" ${length}\uC790 \u2192 \uD55C\uAD6D\uC5B4 \uC81C\uBAA9\uC740 ${HEADING_LIMIT}\uC790 \uC774\uD558\uB85C \uC4F4\uB2E4` });
-    return found;
-  })
-};
-
 // packs/writing/checks/src/rules/honorific.ts
 var BEFORE = String.raw(__rawTemplate([
   "(?:[\uAC00-\uD7A3]+(?:\\*{1,3}|_{1,3})?|\\$?\\{\\{?[^{}\\n]*\\}\\}?|%(?:\\d+\\$)?[s@])"
@@ -8811,106 +8740,8 @@ var honorific = matcherCheck("honorific", "\uD638\uCE6D \uB744\uC5B4\uC4F0\uAE30
   pattern("KO-8", true, SPACED, (found) => `\`${found.replace(" \uB2D8", "\uB2D8")}\`\uC73C\uB85C \uBD99\uC5EC \uC4F4\uB2E4`)
 ]);
 
-// packs/writing/checks/src/rules/marks.ts
-var EMOJI = /(?![\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u21AA])\p{Extended_Pictographic}/u;
-var DASH_ONLY_CELL = /(\|\s*)\u2014(\s*)(?=\|)/g;
-var BOLD_LEAD = /^\s*\*\*[^*]+(?:[.:]\*\*|\*\*[.:])\s*\S/;
-var prose = (line) => line.kind === "table" ? line.text.replace(DASH_ONLY_CELL, "$1$2") : line.text;
-var matchers = [
-  {
-    id: "BAN-1",
-    korean: false,
-    hint: "\uB450 \uBB38\uC7A5\uC73C\uB85C \uB098\uB204\uAC70\uB098 \uC27C\uD45C\uB97C \uC4F4\uB2E4",
-    find: (line) => prose(line).includes("\u2014") ? ["\u2014"] : []
-  },
-  {
-    id: "BAN-2",
-    korean: false,
-    hint: "\uB290\uB08C\uD45C\uB97C \uC9C0\uC6B4\uB2E4",
-    find: (line) => [...line.text.matchAll(/(?<=\S)!+(?=$|[\s)\]"'\u201D\u2019\u300D*_.,;:?])(?!=)/g)].map((match) => line.text.slice(Math.max(0, match.index - 10), match.index + match[0].length).trim())
-  },
-  {
-    id: "BAN-3",
-    korean: false,
-    hint: "\uAD75\uC740 \uAE00\uC528 \uBA38\uB9AC\uB9D0\uC744 \uC9C0\uC6B0\uACE0 \uBB38\uC7A5\uC73C\uB85C \uC2DC\uC791\uD55C\uB2E4",
-    find: (line) => line.paragraphStart && BOLD_LEAD.test(line.text) ? [line.text.trim().slice(0, 24)] : []
-  },
-  {
-    id: "BAN-4",
-    korean: false,
-    hint: "\uC81C\uBAA9\uC5D0\uC11C \uC774\uBAA8\uC9C0\uB97C \uBE80\uB2E4",
-    find: (line) => line.kind === "heading" ? [...line.text.matchAll(new RegExp(EMOJI, "gu"))].map((match) => match[0]).slice(0, 1) : []
-  }
-];
-var marks = matcherCheck("marks", "\uAE08\uC9C0 \uBD80\uD638\uC640 \uD615\uC2DD: \uB300\uC2DC, \uB290\uB08C\uD45C, \uAD75\uC740 \uAE00\uC528 \uBB38\uB2E8 \uBA38\uB9AC\uB9D0, \uC81C\uBAA9\uC758 \uC774\uBAA8\uC9C0", matchers);
-
-// packs/writing/checks/src/rules/slop.ts
-var EN_AI_VOCABULARY = [
-  ["seamless", true],
-  ["robust", true],
-  ["leverag", true],
-  ["delve", true],
-  ["delving", false],
-  ["tapestry", false],
-  ["north star", false],
-  ["holistic", true],
-  ["pivotal", false],
-  ["cornerstone", false],
-  ["bedrock", false],
-  ["streamlin", true],
-  ["empower", true],
-  ["game-changer", true],
-  ["cutting-edge", false],
-  ["ever-evolving", false],
-  ["in the realm of", false],
-  ["plays a crucial role", false],
-  ["testament to", false]
-];
-var KO_AI_VOCABULARY = ["(?:\uC6D0\uD65C|\uACAC\uACE0|\uD0C4\uD0C4)[\uD558\uD55C\uD574\uD569\uD588\uD560\uD788]", "\uB9E4\uB044[\uB7EC\uB7FD]", "\uC720\uAE30\uC801", "\uC2DC\uB108\uC9C0", "\uD601\uC2E0\uC801", "\uD328\uB7EC\uB2E4\uC784", String.raw(__rawTemplate([
-  "\uD55C\\s+\uB2E8\uACC4\\s+\uB3C4\uC57D"
-])`\uD55C\s+\uB2E8\uACC4\s+\uB3C4\uC57D`)];
-var englishVocabulary = new RegExp(EN_AI_VOCABULARY.map(([term, prefix]) => String.raw`(?<![\p{L}\p{N}])${term}${prefix ? String.raw`\p{L}*` : String.raw`(?![\p{L}\p{N}])`}`).join("|"), "giu");
-var slop = matcherCheck("slop", "AI \uC2AC\uB86D: \uAC10\uC131 \uC740\uC720, `A\uAC00 \uC544\uB2C8\uB77C B`, \uC601\uC5B4 \uC0C1\uD22C\uC5B4\uC640 \uBD80\uC815 \uBCD1\uB82C, \uD55C\uAD6D\uC5B4 \uD64D\uBCF4\uC131 \uC0C1\uD22C\uC5B4", [
-  pattern("SLOP-1", true, /\uBB3C\uACB0|\uC228\uACB0|\uBA38\uB9BF\uACB0|\uB098\uBB47\uACB0|\uACB0\uB300\uB85C|(?<![\uAC00-\uD7A3])\uACB0(?=[\uC774\uC744\uC740\uB3C4\uC5D0\uB85C])/g, "\uC2E4\uC81C \uC870\uAC74\uACFC \uB3D9\uC791\uC744 \uC4F4\uB2E4"),
-  pattern("SLOP-1", true, /\uC628\uAE30|\uC5EC\uC815|\uB098\uCE68\uBC18|\uBD81\uADF9\uC131|\uCD08\uC11D|\uD1A0\uB300(?!\uB85C)|\uCCAD\uC0AC\uC9C4|\uB179\uC544\s*\uC788|\uB179\uC544(?:\uB4E4|\uB4E0|\uB4ED)|\uC2A4\uBA70(?:\uB4E4|\uB4E0|\uB4ED)|\uBE5A\uC5B4(?:\uB0B4|\uB0B8|\uB0BC|\uB0C4|\uB0C5|\uB0C8|\uC9C4)|\uC228\uC744\s*\uBD88\uC5B4\s*\uB123|\uC190\uC5D0\s*(?:\uC950|\uC954|\uC958|\uC961|\uC964)/g, "\uC2E4\uC81C \uC870\uAC74\uACFC \uB3D9\uC791\uC744 \uC4F4\uB2E4"),
-  pattern("SLOP-2", true, /(?<!\uBFD0\uB9CC)(?:\uC774|\uAC00|\uC740|\uB294)\s*\uC544\uB2C8\uB77C(?![\uAC00-\uD7A3])/g, "\uB3C5\uC790\uAC00 A\uB85C \uC624\uD574\uD560 \uB54C\uB9CC \uC4F0\uACE0, \uADF8 \uBC16\uC5D0\uB294 B\uB9CC \uC4F4\uB2E4"),
-  pattern("SLOP-3", false, englishVocabulary, "\uADF8 \uB9D0 \uB300\uC2E0 \uC2E4\uC81C\uB85C \uC77C\uC5B4\uB098\uB294 \uC77C\uC744 \uC4F4\uB2E4"),
-  pattern("SLOP-4", false, /\bnot (?:just|only|merely)\b[^.]{1,80}\bbut\b|\b(?:it['\u2019]?s|it\s+is|this\s+is) not\b[^.]{1,60}[,;]\s*(?:it['\u2019]?s|it\s+is|but)\b/gi, "Y\uB9CC \uC4F4\uB2E4"),
-  pattern("SLOP-5", true, new RegExp(KO_AI_VOCABULARY.join("|"), "g"), "\uB3D9\uC0AC\uC640 \uADF8 \uB300\uC0C1\uC744 \uC4F4\uB2E4")
-]);
-
-// packs/writing/checks/src/rules/translationese.ts
-var CLEFT = /(?:[\uAC00-\uD7A3](?:\uB294|\uC740|\uC744|\uB358|\uD55C|\uD560)|(?<![\uAC00-\uD7A3])\uD560)\s+\uAC83\uC740(?=\s)/g;
-var PREDICATE_STEMS = "\uD558\uB418\uC9C0\uB974\uB9AC\uB098\uD06C\uC4F0\uBCF4\uC8FC\uC624\uAC00\uC544\uC5B4\uAE30\uC2F8";
-function endsInCopula(rest) {
-  const last = rest.replace(/[\s.!?*_)"'\u201D\u2019\u300D]+$/, "").split(/\s+/).pop() ?? "";
-  if (/(?:\uC774\uB2E4|\uC785\uB2C8\uB2E4|\uC774\uC5D0\uC694|\uC608\uC694)$/.test(last) || last === "\uB2E4" || /[A-Za-z0-9\]]\uB2E4$/.test(last))
-    return true;
-  const stem = last.length >= 2 && last.endsWith("\uB2E4") ? last[last.length - 2] ?? "" : "";
-  const code = stem.charCodeAt(0);
-  return code >= 44032 && code <= 55203 && (code - 44032) % 28 === 0 && !PREDICATE_STEMS.includes(stem);
-}
-var cleft = {
-  id: "TRNS-7",
-  korean: true,
-  hint: "\uC8FC\uC5B4\uC640 \uC11C\uC220\uC5B4\uB97C \uBC14\uB85C \uC4F4\uB2E4(`\uC911\uC694\uD55C \uAC83\uC740 X\uB2E4` \uB300\uC2E0 `X\uB97C \uD55C\uB2E4`)",
-  find: (line) => [...line.text.matchAll(CLEFT)].flatMap((match) => {
-    const rest = line.text.slice(match.index + match[0].length).split(/[.!?]/)[0] ?? "";
-    return endsInCopula(rest) ? [match[0].trim()] : [];
-  })
-};
-var translationese = matcherCheck("translationese", "\uBC88\uC5ED\uD22C: `~\uB97C \uD1B5\uD574`, `~\uB97C \uC218\uD589\uD558\uB2E4`, `~\uC5D0 \uC788\uC5B4`, \uC774\uC911 \uD53C\uB3D9, `~\uC5D0 \uC758\uD574`, `~\uB97C \uAC00\uC9C0\uACE0 \uC788\uB2E4`, `~\uD558\uB294 \uAC83\uC740 ~\uC774\uB2E4`", [
-  pattern("TRNS-1", true, /(?:\uC744|\uB97C)\s*\uD1B5\uD574(?:\uC11C)?/g, "\uB300\uAC1C `~\uB85C`\uB85C \uBC14\uAFBC\uB2E4"),
-  pattern("TRNS-2", true, /(?:\uC744|\uB97C)\s*(?:\uC218\uD589|\uC9C4\uD589|\uC2E4\uC2DC)(?:\uD558|\uD569|\uD588|\uD574|\uD560|\uD55C|\uB429|\uB41C|\uB418|\uB3FC)/g, "\uB3D9\uC0AC \uD558\uB098\uB85C \uC4F4\uB2E4(`\uBC30\uD3EC\uB97C \uC9C4\uD589\uD55C\uB2E4` \uB300\uC2E0 `\uBC30\uD3EC\uD55C\uB2E4`)"),
-  pattern("TRNS-3", true, /(?:\uC5D0|\uD568\uC5D0)\s*\uC788\uC5B4(?:\uC11C(?:\uB294|\uB3C4|\uC758)?)?(?=[\s,.]|$)/g, "`~\uC5D0\uC11C`, `~\uD560 \uB54C`\uB85C \uC4F4\uB2E4"),
-  pattern("TRNS-4", true, /\uB418\uC5B4(?:\uC9C0|\uC9C4|\uC9C8|\uC9D0|\uC9D1|\uC838|\uC84C)|\uC9C0\uAC8C\s*(?:\uB418|\uB41C|\uB420|\uB428|\uB429|\uB3FC|\uB410)/g, "\uC774\uC911 \uD53C\uB3D9 \uB300\uC2E0 `\uB418\uB2E4`\uB098 \uB2A5\uB3D9\uC744 \uC4F4\uB2E4"),
-  pattern("TRNS-5", true, /\uC5D0\s*\uC758\uD574(?:\uC11C)?/g, "\uD589\uC704\uC790\uB97C \uC8FC\uC5B4\uB85C \uC138\uC6CC \uB2A5\uB3D9\uC73C\uB85C \uC4F4\uB2E4"),
-  pattern("TRNS-6", true, /(?:\uC744|\uB97C)\s*(?:\uAC00\uC9C0\uACE0\s*\uC788|\uAC16\uACE0\s*\uC788)/g, "`~\uAC00 \uC788\uB2E4`\uB85C \uC4F4\uB2E4"),
-  cleft
-]);
-
 // packs/writing/checks/src/pack.ts
-var RULES = [translationese, filler, marks, slop, honorific, headings, changelog];
+var RULES = [honorific, changelog];
 function checkText(path, text) {
   const extracted = extract(text);
   const doc = { path, extracted };

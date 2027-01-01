@@ -1,9 +1,9 @@
 {
   "name": "docs",
-  "version": "14.5.2",
+  "version": "14.5.3",
   "sha256": {
-    "dist/cli.js": "214fdfaef4c218155274542f155a2202abb24394c17e935f83ec27b6cce98576",
-    "skill/document-standard/SKILL.md": "1b85371b1adcb9ddc083f43dfa0ddb19774120a17ec0392e9eb690b3dea4878d",
+    "dist/cli.js": "541b3227152ba4a28d9dfb929188f0424975231f1607732159e7dec9858a0290",
+    "skill/document-standard/SKILL.md": "89e8b4ec3ff7c35357b28311b32ada46e4268d7268f554c34cf2ed3f19bca13c",
     "skill/document-standard/reference/prose-lint.vale.yaml": "0190818acb17c564bccfed8bcc8d5c0b6b45844e1e49eb037051feea22619646"
   }
 }

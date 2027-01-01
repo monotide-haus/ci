@@ -82,6 +82,7 @@ expect 2 rust rust-other-version
 effect_repo() {
   repo "$1" effect-ts "${2:-}" '    config:\n      roots: ["src"]\n'
   file "$1" package.json '{"name":"demo","private":true,"packageManager":"bun@1.5.0","dependencies":{"effect":"^4.2.1"}}'
+  file "$1" bun.lock '{"lockfileVersion":1,"workspaces":{"":{}},"packages":{}}'
   cp "$packs/effect-ts/tsconfig.compiler.json" "$packs/effect-ts/tsconfig.base.json" "$tmp/$1/"
   file "$1" tsconfig.json '{"extends":"./tsconfig.base.json","include":["src"]}'
   file "$1" src/size.ts "${3:-export const size = (text: string): number => text.length;}"
