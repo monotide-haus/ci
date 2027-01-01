@@ -2,7 +2,7 @@
   "name": "stack-standard",
   "version": "11.0.0",
   "sha256": {
-    "dist/cli.js": "181ef70bf74185cd2929de6335b0adfb71e5659b03152a9c242a0ad9b6649e00",
+    "dist/cli.js": "62fdd545071d490a6cdf45ec3edc24fb4bd999cd6722f5bb1c719b90b2968b34",
     "skill/stack-standard/SKILL.md": "a71fa714a437ed85e1e798ddd6babfa89372b9fc49da84157b7256838c1d8e0d"
   }
 }

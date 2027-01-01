@@ -158,7 +158,7 @@
             }
           },
           {
-            // tests provide layers by hand and decode test fixtures
+            // tests provide layers by hand
             "include": [
               "${configDir}/**/test/**/*.ts",
               "${configDir}/../../modules/**/test/**/*.ts",
@@ -167,8 +167,7 @@
             ],
             "options": {
               "diagnosticSeverity": {
-                "strictEffectProvide": "off",
-                "preferTypedSchemaDecoder": "off"
+                "strictEffectProvide": "off"
               }
             }
           }

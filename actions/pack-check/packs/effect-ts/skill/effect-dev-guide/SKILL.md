@@ -47,6 +47,7 @@
 | SCH-1 | 검증과 도메인 모델은 모두 `Schema`. |
 | SCH-2 | 가장자리(HTTP body, CLI 입력, 파일, 환경, 외부 API 응답, DB 행)에서 실제 schema로 decode하고 |
 | SCH-4 | JSON은 `Schema.fromJsonString(S)`로 |
+| SCH-6 | 의미 있는 원시값은 brand: |
 | LAY-7 | adapter import는 composition root에만. |
 | CFG-1 | 환경 읽기는 경계 한 곳에서. |
 | RUN-1 | `Effect.run*`은 진짜 경계에서만 |
@@ -54,3 +55,4 @@
 | STY-14 | 닫힌 합집합(글자, 태그)을 셋 이상으로 가르면 새 경우를 타입이 막는 꼴로 쓴다. |
 | TST-13 | 테스트 파일과 이름은 동작으로 짓는다. 리뷰 라운드, 날짜, 작업 순서로 짓지 않는다 |
 | TST-14 | 전역에 깐 가짜는 `afterEach`·`afterAll`·`finally`에서 치운다. |
+| VAL-7 | 서로 바꿔 넣을 수 있는 원시값 |

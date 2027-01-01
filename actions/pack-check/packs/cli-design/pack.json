@@ -2,7 +2,7 @@
   "name": "cli-design",
   "version": "5.0.2",
   "sha256": {
-    "dist/cli.js": "82d304167d662ed5b7a9e3b0941dde2b41b8ed7e8b5bf961712a86ce149ad42b",
+    "dist/cli.js": "d99c71b12ad73db89937edb0370c711a23ed24ddc300f7a5d4b8a7ae33ba8405",
     "skill/cli-interface-design/SKILL.md": "c300cd89f10f72953f6675cde54854bdabd68d7cc45b14adc7f9fbacc0ece7f9"
   }
 }
