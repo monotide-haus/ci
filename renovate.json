@@ -2,5 +2,14 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>monotide-haus/ci//renovate/default"
+  ],
+  "packageRules": [
+    {
+      "description": "Vendored pack bundles are sha256-pinned in pack.json and updated together with pack releases",
+      "matchFileNames": [
+        "actions/pack-check/packs/**"
+      ],
+      "enabled": false
+    }
   ]
 }

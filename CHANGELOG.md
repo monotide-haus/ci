@@ -7,17 +7,19 @@
 - `renovate/automerge-0x-minor.json`: opt-in Renovate preset for repositories with comprehensive automated CI tests to
   automerge CI-passing `0.x` minor updates in their weekly Monday batch while keeping `major` updates manual
   (`automerge: false`).
-- `renovate.json`: enables the shared `github>monotide-haus/ci//renovate/default` preset for `monotide-haus/ci` itself
-  so CI-passing non-major dependency PRs automerge instead of sitting disabled by config.
+- `renovate.json`: opts `monotide-haus/ci` into `github>monotide-haus/ci//renovate/default` (grouping, off-hours
+  schedule, and platform automerge) while excluding sha256-pinned vendored bundles under `actions/pack-check/packs/**`.
 
 ### Changed
 
 - `renovate/default.json`:
-  - Moves `0.x` minor (`all-0x-minor`) and `major` updates from daily off-hours to weekly Monday off-hours
-    (`* 1-6 * * 1`, matching `lockFileMaintenance`) to curb weekday review backlog and CI queue load while keeping
-    `major` updates strictly manual (`automerge: false`) and security vulnerability alerts immediate (`at any time`).
-  - Explicitly keeps `@monotide/canon` (`>=0.63.0`) on the daily off-hours schedule (`* 1-6 * * *`) so it stays in the
-    daily `all non-major dependencies` automerge batch.
+  - Moves `0.x` minor (`all-0x-minor`), `major`, and the coupled `typescript toolchain` group from daily off-hours to
+    weekly Monday off-hours (`* 1-6 * * 1`, matching `lockFileMaintenance`) to curb weekday review backlog and CI queue
+    load while keeping `major` updates strictly manual (`automerge: false`) and security vulnerability alerts immediate
+    (`at any time`).
+  - Explicitly keeps `@monotide/canon` (`minor`/`patch`) on the daily off-hours schedule (`* 1-6 * * *`) inside
+    `all non-major dependencies` so mixed `<0.63` and `>=0.63` references never split across schedules (`<0.63` keeps
+    `automerge: false` while `>=0.63.0` automerges).
 - `.github/workflows/self-test.yml`: validates `renovate/default.json`, `renovate/automerge-0x-minor.json`, and
   `renovate.json` with `renovate-config-validator --strict --no-global`.
 
