@@ -151,7 +151,7 @@
     },
     {
       "description": "Batch 0.x minor updates into one weekly Monday off-hours pull request so SemVer 0.x breaking changes wait for a person without blocking automerge of safe non-major updates or flooding weekday PR queues",
-      "matchCurrentVersion": "/^0\\./",
+      "matchCurrentVersion": "/^v?0\\./",
       "matchUpdateTypes": [
         "minor"
       ],
@@ -172,11 +172,11 @@
         "digest"
       ],
       "automerge": true,
-      "matchCurrentVersion": "!/^0/"
+      "matchCurrentVersion": "!/^v?0/"
     },
     {
       "description": "0.x patch, pin, pinDigest and digest updates also merge by themselves; a 0.x minor waits for a person",
-      "matchCurrentVersion": "/^0/",
+      "matchCurrentVersion": "/^v?0/",
       "matchUpdateTypes": [
         "patch",
         "pin",
