@@ -9,6 +9,10 @@
   (`automerge: false`).
 - `renovate.json`: opts `monotide-haus/ci` into `github>monotide-haus/ci//renovate/default` (grouping, off-hours
   schedule, and platform automerge) while excluding sha256-pinned vendored bundles under `actions/pack-check/packs/**`.
+- `ts.yml`: after `bun install`, fails when a workspace's `peerDependencies` range does not admit the version that
+  `bun.lock` installs. `bun install --frozen-lockfile` passes such a mismatch without a warning, so a pull request that
+  raised only the range was green on the old version. To fix a failure, raise the installed version (or its `catalog`
+  entry) with the range. `scripts/test-peer-ranges.sh` tests the step in `self-test.yml`.
 
 ### Changed
 

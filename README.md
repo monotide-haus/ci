@@ -9,7 +9,7 @@ Rust, TypeScript, Flutter, Swift 저장소의 검사 CI다. 저장소마다 같�
 | 경로 | 내용 |
 |---|---|
 | `.github/workflows/rust.yml` | 툴체인 확인, `cargo fmt`, `clippy`, `cargo deny`, `nextest`, doc test, 캐시 통계 |
-| `.github/workflows/ts.yml` | bun 버전 확인, `bun install --frozen-lockfile`, `bun run check` |
+| `.github/workflows/ts.yml` | bun 버전 확인, `bun install --frozen-lockfile`, 설치된 판이 `peerDependencies`의 범위 안인지 확인, `bun run check` |
 | `.github/workflows/flutter.yml` | Flutter 버전 확인, `pub get --enforce-lockfile`, 코드 생성 차이 확인, `dart format`, `flutter analyze`, `flutter test` |
 | `.github/workflows/swift.yml` | Xcode 선택과 확인, `swift format lint`, `swift build`, `swift test`, 선택적 `xcodebuild build` |
 | `.github/workflows/seeds.yml` | `bun install --frozen-lockfile`, 팩마다 `pack-<이름> seed`. 씨앗에 잠잠한 검사가 있으면 job이 실패하고 저장소의 이슈 하나에 그 이름을 적는다 (아래 「씨앗」) |

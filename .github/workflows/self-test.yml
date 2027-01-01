@@ -154,6 +154,9 @@ jobs:
       - name: declared-packs exit codes and ts.yml parity
         run: scripts/test-declared-packs.sh
 
+      - name: the peer-range step of ts.yml
+        run: scripts/test-peer-ranges.sh
+
       - name: declared-packs as an action, on fixtures/ts without .agent-packs.yaml
         uses: ./actions/declared-packs
         with:

@@ -206,6 +206,40 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bun install --frozen-lockfile
 
+      # `bun install --frozen-lockfile` fails when a catalog and bun.lock disagree, but passes a peer range that the
+      # installed version does not satisfy: a pull request that raises only the range is tested on the old version.
+      - name: Peer ranges admit what bun.lock installs
+        if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
+        run: |
+          bun - <<'PEER_RANGES_EOF'
+          import { existsSync, readFileSync } from "node:fs";
+          if (!existsSync("bun.lock")) process.exit(0);
+          type Specs = Record<string, string>;
+          const lock = Bun.JSONC.parse(readFileSync("bun.lock", "utf8")) as {
+            workspaces: Record<string, { name?: string; peerDependencies?: Specs }>;
+            packages: Record<string, [string, ...unknown[]]>;
+            catalog?: Specs;
+            catalogs?: Record<string, Specs>;
+          };
+          const bad: string[] = [];
+          for (const [path, workspace] of Object.entries(lock.workspaces)) {
+            for (const [name, want] of Object.entries(workspace.peerDependencies ?? {})) {
+              const catalog = want.startsWith("catalog:") ? (want === "catalog:" ? lock.catalog : lock.catalogs?.[want.slice(8)]) : undefined;
+              let range = want.startsWith("catalog:") ? catalog?.[name] : want;
+              if (range?.startsWith("npm:")) range = range.slice(range.lastIndexOf("@") + 1);
+              // `*` takes any version, which Bun.semver denies to a prerelease.
+              if (!range || range === "*" || /^(workspace|file|link|git|https?|github):/.test(range)) continue;
+              const ident = (lock.packages[`${workspace.name}/${name}`] ?? lock.packages[name])?.[0];
+              const installed = ident?.slice(ident.lastIndexOf("@") + 1);
+              if (installed && /^\d/.test(installed) && !Bun.semver.satisfies(installed, range)) {
+                bad.push(`${path || "."}: peerDependencies.${name} is ${range}, bun.lock installs ${installed}`);
+              }
+            }
+          }
+          for (const line of bad) console.error(`::error file=bun.lock::${line}`);
+          process.exit(bad.length === 0 ? 0 : 1);
+          PEER_RANGES_EOF
+
       - name: Verify declared packs in CI
         id: declared-packs
         if: steps.scope.outputs.run == 'true' && steps.skip.outputs.tested != 'true'
