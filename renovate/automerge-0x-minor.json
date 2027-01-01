@@ -1,0 +1,17 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Opt-in preset for repositories with comprehensive automated CI tests: automerge CI-passing 0.x minor updates in their weekly Monday batch. Major updates remain manual (automerge: false). Extend after github>monotide-haus/ci//renovate/default.",
+  "packageRules": [
+    {
+      "description": "Automerge 0.x minor updates once CI passes in repositories that explicitly opt in (weekly Monday batch); major updates still wait for a person and @monotide/canon <0.63.0 remains guarded by default.json",
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "matchPackageNames": [
+        "!@monotide/canon"
+      ],
+      "automerge": true
+    }
+  ]
+}

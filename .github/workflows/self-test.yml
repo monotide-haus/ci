@@ -76,9 +76,9 @@ jobs:
         with:
           node-version: 26
 
-      # Every repository that extends the preset stops getting updates when it does not parse.
-      - name: renovate/default.json is a valid preset
-        run: npx --yes --package renovate@45.53.0 renovate-config-validator --strict --no-global renovate/default.json
+      # Every repository that extends the presets stops getting updates when one does not parse.
+      - name: Renovate presets and repository config are valid
+        run: npx --yes --package renovate@45.53.0 renovate-config-validator --strict --no-global renovate/default.json renovate/automerge-0x-minor.json renovate.json
 
   # The composite actions of this checkout (the reusable workflows below call the pinned commit of them).
   actions:
