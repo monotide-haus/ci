@@ -9991,13 +9991,10 @@ var KIT_CONFIG_PROPERTIES = {
   baseline: string2().optional(),
   seed: SEED_CONFIG_SCHEMA.optional()
 };
-
-// packs/effect-ts/checks/src/pack.ts
-import { join as join35, posix as posix18 } from "path";
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "39.0.0",
+  version: "41.0.0",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
@@ -10007,6 +10004,10 @@ var package_default = {
   },
   pack: { external: ["oxc-parser"], ship: ["tsconfig.compiler.json", "tsconfig.base.json", "vite-preset.js", "vite-preset.d.ts", "oxlint-restricted-imports.gen.json"] }
 };
+
+// packs/effect-ts/checks/src/fix-numeric-duration.ts
+import { writeFileSync as writeFileSync4 } from "fs";
+import { dirname as dirname5, join as join19, relative as relative6, resolve as resolve3 } from "path";
 
 // packs/effect-ts/checks/src/internal-lint-config.ts
 var INTERNAL_LINT_CONFIG = {};
@@ -10137,532 +10138,13 @@ var CONFIG_SCHEMA = strictObject({
   lintScope: LINT_SCOPE_CONFIG_SCHEMA.optional()
 });
 
-// packs/effect-ts/checks/src/install.ts
-import { existsSync as existsSync8, globSync, readFileSync as readFileSync9, realpathSync as realpathSync2 } from "fs";
-import { dirname as dirname3, join as join15, matchesGlob } from "path";
-
-// packs/effect-ts/checks/src/tsconfig.ts
-import { existsSync as existsSync7, readFileSync as readFileSync8, statSync as statSync3 } from "fs";
-import { createRequire } from "module";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join14, posix as posix4, resolve as resolve2 } from "path";
-var field = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
-var isFile = (path) => existsSync7(path) && statSync3(path).isFile();
-function parseJsonc(text) {
-  let pos = 0;
-  const len = text.length;
-  const skipWsAndComments = () => {
-    while (pos < len) {
-      const ch = text[pos];
-      if (ch === " " || ch === "\t" || ch === `
-` || ch === "\r") {
-        pos += 1;
-        continue;
-      }
-      if (ch === "/" && text[pos + 1] === "/") {
-        pos += 2;
-        while (pos < len && text[pos] !== `
-`)
-          pos += 1;
-        continue;
-      }
-      if (ch === "/" && text[pos + 1] === "*") {
-        pos += 2;
-        while (pos < len && !(text[pos] === "*" && text[pos + 1] === "/"))
-          pos += 1;
-        if (pos >= len)
-          throw new Error("Unterminated block comment in JSONC");
-        pos += 2;
-        continue;
-      }
-      break;
-    }
-  };
-  const parseString = () => {
-    pos += 1;
-    let out = "";
-    while (pos < len) {
-      const ch = text[pos];
-      if (ch === '"') {
-        pos += 1;
-        return out;
-      }
-      if (ch === "\\") {
-        pos += 1;
-        const esc = text[pos];
-        if (esc === undefined)
-          throw new Error("Unterminated escape in JSONC string");
-        if (esc === '"' || esc === "\\" || esc === "/") {
-          out += esc;
-          pos += 1;
-        } else if (esc === "b") {
-          out += "\b";
-          pos += 1;
-        } else if (esc === "f") {
-          out += "\f";
-          pos += 1;
-        } else if (esc === "n") {
-          out += `
-`;
-          pos += 1;
-        } else if (esc === "r") {
-          out += "\r";
-          pos += 1;
-        } else if (esc === "t") {
-          out += "\t";
-          pos += 1;
-        } else if (esc === "u") {
-          const hex = text.slice(pos + 1, pos + 5);
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-            throw new Error(`Invalid unicode escape \\u${hex} in JSONC`);
-          }
-          out += String.fromCharCode(Number.parseInt(hex, 16));
-          pos += 5;
-        } else {
-          throw new Error(`Invalid escape \\${esc} in JSONC string`);
-        }
-        continue;
-      }
-      out += ch;
-      pos += 1;
-    }
-    throw new Error("Unterminated string in JSONC");
-  };
-  const parseNumber = () => {
-    const start = pos;
-    if (text[pos] === "-")
-      pos += 1;
-    while (pos < len && /[0-9]/.test(text[pos] ?? ""))
-      pos += 1;
-    if (text[pos] === ".") {
-      pos += 1;
-      while (pos < len && /[0-9]/.test(text[pos] ?? ""))
-        pos += 1;
-    }
-    if (text[pos] === "e" || text[pos] === "E") {
-      pos += 1;
-      if (text[pos] === "+" || text[pos] === "-")
-        pos += 1;
-      while (pos < len && /[0-9]/.test(text[pos] ?? ""))
-        pos += 1;
-    }
-    const raw = text.slice(start, pos);
-    const num = Number(raw);
-    if (!Number.isFinite(num))
-      throw new Error(`Invalid number ${raw} in JSONC`);
-    return num;
-  };
-  const parseValue = () => {
-    skipWsAndComments();
-    const ch = text[pos];
-    if (ch === undefined)
-      throw new Error("Unexpected end of JSONC input");
-    if (ch === '"')
-      return parseString();
-    if (ch === "{") {
-      pos += 1;
-      const obj = {};
-      skipWsAndComments();
-      if (text[pos] === "}") {
-        pos += 1;
-        return obj;
-      }
-      while (pos < len) {
-        skipWsAndComments();
-        if (text[pos] === "}") {
-          pos += 1;
-          return obj;
-        }
-        if (text[pos] !== '"') {
-          throw new Error(`Expected object key string at position ${pos} in JSONC`);
-        }
-        const key = parseString();
-        skipWsAndComments();
-        if (text[pos] !== ":")
-          throw new Error(`Expected ':' at position ${pos} in JSONC`);
-        pos += 1;
-        obj[key] = parseValue();
-        skipWsAndComments();
-        if (text[pos] === ",") {
-          pos += 1;
-          continue;
-        }
-        if (text[pos] === "}") {
-          pos += 1;
-          return obj;
-        }
-        throw new Error(`Expected ',' or '}' at position ${pos} in JSONC`);
-      }
-      throw new Error("Unterminated object in JSONC");
-    }
-    if (ch === "[") {
-      pos += 1;
-      const arr = [];
-      skipWsAndComments();
-      if (text[pos] === "]") {
-        pos += 1;
-        return arr;
-      }
-      while (pos < len) {
-        skipWsAndComments();
-        if (text[pos] === "]") {
-          pos += 1;
-          return arr;
-        }
-        arr.push(parseValue());
-        skipWsAndComments();
-        if (text[pos] === ",") {
-          pos += 1;
-          continue;
-        }
-        if (text[pos] === "]") {
-          pos += 1;
-          return arr;
-        }
-        throw new Error(`Expected ',' or ']' at position ${pos} in JSONC`);
-      }
-      throw new Error("Unterminated array in JSONC");
-    }
-    if (text.startsWith("true", pos)) {
-      pos += 4;
-      return true;
-    }
-    if (text.startsWith("false", pos)) {
-      pos += 5;
-      return false;
-    }
-    if (text.startsWith("null", pos)) {
-      pos += 4;
-      return null;
-    }
-    if (ch === "-" || ch >= "0" && ch <= "9")
-      return parseNumber();
-    throw new Error(`Unexpected token ${JSON.stringify(ch)} at position ${pos} in JSONC`);
-  };
-  const result = parseValue();
-  skipWsAndComments();
-  if (pos !== len)
-    throw new Error(`Unexpected trailing content at position ${pos} in JSONC`);
-  return result;
-}
-function holdsPackage(dir, spec) {
-  const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
-  for (let current = resolve2(dir);; current = dirname2(current)) {
-    if (isFile(join14(current, "node_modules", name, "package.json")))
-      return true;
-    if (dirname2(current) === current)
-      return false;
-  }
-}
-var isPath = (spec) => spec.startsWith(".") || isAbsolute2(spec);
-function resolveExtends(dir, spec, fromFile) {
-  const within = (base) => [base, `${base}.json`, join14(base, "tsconfig.json")].find(isFile);
-  if (isPath(spec))
-    return within(resolve2(dir, spec));
-  for (let current = resolve2(dir);; current = dirname2(current)) {
-    const found = within(join14(current, "node_modules", spec));
-    if (found !== undefined)
-      return found;
-    if (dirname2(current) === current)
-      break;
-  }
-  if (fromFile !== undefined && holdsPackage(dir, spec)) {
-    const req = createRequire(fromFile);
-    const candidates = spec.endsWith(".json") ? [spec] : [spec, `${spec}.json`, `${spec}/tsconfig.json`];
-    for (const candidate of candidates) {
-      try {
-        return req.resolve(candidate);
-      } catch {}
-    }
-  }
-  return;
-}
-var EFFECT_LANGUAGE_SERVICE_PLUGIN = "@effect/language-service";
-var REQUIRED_BLOCKING_DIAGNOSTICS = ["outdatedApi"];
-var isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-function languageServiceGateProblems(plugins) {
-  const plugin = Array.isArray(plugins) ? plugins.find((entry) => field(entry, "name") === EFFECT_LANGUAGE_SERVICE_PLUGIN) : undefined;
-  if (plugin === undefined) {
-    return [
-      `compilerOptions.plugins has no ${EFFECT_LANGUAGE_SERVICE_PLUGIN}: the Effect diagnostics never reach tsc`
-    ];
-  }
-  const problems = [];
-  if (field(plugin, "diagnostics") === false) {
-    problems.push("diagnostics is false: the plugin reports no Effect diagnostic to tsc");
-  }
-  const errorsIgnored = field(plugin, "ignoreEffectErrorsInTscExitCode") === true;
-  const warningsIgnored = field(plugin, "ignoreEffectWarningsInTscExitCode") === true;
-  if (errorsIgnored) {
-    problems.push("ignoreEffectErrorsInTscExitCode is true: tsc exits 0 on Effect errors");
-  }
-  const severity = field(plugin, "diagnosticSeverity");
-  const blocks = (name) => {
-    const level = field(severity, name);
-    return level === "error" && !errorsIgnored || level === "warning" && !warningsIgnored;
-  };
-  const weak = REQUIRED_BLOCKING_DIAGNOSTICS.filter((name) => !blocks(name));
-  if (weak.length > 0) {
-    problems.push(`diagnosticSeverity must make ${weak.join(", ")} block tsc ("error", or "warning" with warnings not ignored)`);
-  }
-  return problems;
-}
-function mergePlugins(base, own) {
-  if (own === undefined)
-    return base;
-  if (!Array.isArray(own) || !Array.isArray(base))
-    return own;
-  const baseEffect = base.find((entry) => isRecord4(entry) && entry["name"] === EFFECT_LANGUAGE_SERVICE_PLUGIN);
-  const ownIndex = own.findIndex((entry) => isRecord4(entry) && entry["name"] === EFFECT_LANGUAGE_SERVICE_PLUGIN);
-  if (!isRecord4(baseEffect) || ownIndex === -1)
-    return own;
-  const ownEffect = own[ownIndex];
-  if (!isRecord4(ownEffect))
-    return own;
-  const merged = { ...baseEffect, ...ownEffect };
-  const baseSeverity = baseEffect["diagnosticSeverity"];
-  const ownSeverity = ownEffect["diagnosticSeverity"];
-  if (isRecord4(baseSeverity) || isRecord4(ownSeverity)) {
-    merged["diagnosticSeverity"] = {
-      ...isRecord4(baseSeverity) ? baseSeverity : {},
-      ...isRecord4(ownSeverity) ? ownSeverity : {}
-    };
-  }
-  const baseOverrides = baseEffect["overrides"];
-  const ownOverrides = ownEffect["overrides"];
-  if (Array.isArray(baseOverrides) || Array.isArray(ownOverrides)) {
-    merged["overrides"] = [
-      ...Array.isArray(baseOverrides) ? baseOverrides : [],
-      ...Array.isArray(ownOverrides) ? ownOverrides : []
-    ];
-  }
-  return own.map((entry, idx) => idx === ownIndex ? merged : entry);
-}
-var toPosix = (value) => value.replaceAll("\\", "/");
-var CONFIG_DIR = "${configDir}";
-function rebaseGlob(pattern, fromDir, toDir) {
-  if (isAbsolute2(pattern) || pattern.startsWith(CONFIG_DIR))
-    return pattern;
-  const rel = posix4.relative(toPosix(toDir), toPosix(fromDir));
-  if (rel === "" || rel === ".")
-    return pattern;
-  const joined = posix4.normalize(posix4.join(rel, toPosix(pattern)));
-  return joined === "." ? "" : joined;
-}
-function mapOverrideGlobs(plugins, rewrite) {
-  if (!Array.isArray(plugins))
-    return plugins;
-  return plugins.map((entry) => {
-    if (!isRecord4(entry) || entry["name"] !== EFFECT_LANGUAGE_SERVICE_PLUGIN)
-      return entry;
-    const overrides = entry["overrides"];
-    if (!Array.isArray(overrides))
-      return entry;
-    const rewritten = overrides.flatMap((override) => {
-      if (!isRecord4(override))
-        return [override];
-      const next = { ...override };
-      const { include, exclude } = override;
-      if (Array.isArray(include)) {
-        const globs = rewrite(include);
-        if (include.length > 0 && globs.length === 0)
-          return [];
-        next["include"] = globs;
-      }
-      if (Array.isArray(exclude)) {
-        const globs = rewrite(exclude);
-        if (exclude.length > 0 && globs.length === 0)
-          delete next["exclude"];
-        else
-          next["exclude"] = globs;
-      }
-      return [next];
-    });
-    return { ...entry, overrides: rewritten };
-  });
-}
-function rebasePluginOverrides(plugins, fromDir, toDir) {
-  if (resolve2(fromDir) === resolve2(toDir))
-    return plugins;
-  return mapOverrideGlobs(plugins, (globs) => globs.map((glob) => typeof glob === "string" ? rebaseGlob(glob, fromDir, toDir) : glob));
-}
-var segmentMatches = (glob, name) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]")}$`).test(name);
-function below(glob, dirs) {
-  const [dir, ...deeper] = dirs;
-  if (dir === undefined)
-    return glob.length === 0 ? [] : [glob.join("/")];
-  const [segment, ...rest] = glob;
-  if (segment === undefined)
-    return [];
-  if (segment === "**")
-    return [...below(rest, dirs), ...below(glob, deeper)];
-  return segmentMatches(segment, dir) ? below(rest, deeper) : [];
-}
-function resolveLeafOverrides(plugins, leafDir) {
-  const parents = leafDir === undefined ? [] : toPosix(resolve2(leafDir)).split("/").slice(1);
-  return mapOverrideGlobs(plugins, (globs) => [
-    ...new Set(globs.flatMap((glob) => {
-      if (typeof glob !== "string" || isAbsolute2(glob))
-        return [glob];
-      const own = glob.startsWith(CONFIG_DIR) ? glob.slice(CONFIG_DIR.length).replace(/^\/+/, "") : glob;
-      const segments = posix4.normalize(toPosix(own)).split("/");
-      const climbs = segments.findIndex((segment) => segment !== "..");
-      if (climbs === 0)
-        return [own];
-      if (climbs === -1 || climbs > parents.length)
-        return [];
-      return below(segments.slice(climbs), parents.slice(-climbs));
-    }))
-  ]);
-}
-var writtenAt = (root, { spec, from }) => `"extends": "${spec}" of ${posix4.relative(resolve2(root), from)}`;
-var brokenExtends = (root, unresolved) => unresolved.filter((one) => !one.uninstalled).map((one) => `${writtenAt(root, one)} resolves to nothing, so what it sets is not read: fix the path`);
-function warnUninstalled(check, root, unresolved) {
-  const said = unresolved.filter((one) => one.uninstalled).map((one) => `warning: pack-effect-ts ${check}: ${writtenAt(root, one)} was not judged, no node_modules above it holds that package: install the dependencies first`);
-  for (const line of new Set(said))
-    console.error(line);
-}
-function readChain(path, options) {
-  const chain = readLinks(path, options);
-  return { ...chain, plugins: resolveLeafOverrides(chain.plugins, dirname2(resolve2(path))) };
-}
-function readLinks(path, options, seen = new Set) {
-  const full = resolve2(path);
-  if (seen.has(full)) {
-    if (options?.strictExtends === true) {
-      throw new Error(`Circular tsconfig extends detected at ${full}`);
-    }
-    return { specs: [], plugins: undefined, compilerOptions: {}, unresolved: [] };
-  }
-  const parsed = parseJsonc(readFileSync8(full, "utf8"));
-  const raw = field(parsed, "extends");
-  const rawSpecs = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
-  const specs = [];
-  for (const [idx, entry] of rawSpecs.entries()) {
-    if (typeof entry === "string") {
-      specs.push(entry);
-    } else if (options?.strictExtends === true) {
-      throw new Error(`tsconfig extends[${idx}] in ${full} must be a string`);
-    }
-  }
-  const ownOptions = field(parsed, "compilerOptions");
-  const own = field(ownOptions, "plugins");
-  let plugins;
-  const compilerOptions = {};
-  const all = [...specs];
-  const unresolved = [];
-  const owned = !full.split(/[\\/]/).includes("node_modules");
-  const nextSeen = new Set([...seen, full]);
-  const bundled = options?.packBase === undefined ? [] : Array.isArray(options.packBase) ? options.packBase : [options.packBase];
-  for (const spec of specs) {
-    const matchedBundled = bundled.find((entry) => entry.specs.includes(spec));
-    if (matchedBundled !== undefined) {
-      plugins = mergePlugins(plugins, matchedBundled.plugins);
-      continue;
-    }
-    const target = resolveExtends(dirname2(full), spec, full);
-    if (target === undefined) {
-      if (options?.strictExtends === true) {
-        throw new Error(`Unable to resolve tsconfig extends "${spec}" from ${full}`);
-      }
-      if (owned) {
-        const uninstalled = !isPath(spec) && !holdsPackage(dirname2(full), spec);
-        unresolved.push({ spec, from: full, uninstalled });
-      }
-      continue;
-    }
-    const base = readLinks(target, options, nextSeen);
-    all.push(...base.specs);
-    unresolved.push(...base.unresolved);
-    Object.assign(compilerOptions, base.compilerOptions);
-    plugins = mergePlugins(plugins, rebasePluginOverrides(base.plugins, dirname2(target), dirname2(full)));
-  }
-  Object.assign(compilerOptions, isRecord4(ownOptions) ? ownOptions : {});
-  return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions, unresolved };
-}
-
-// packs/effect-ts/checks/src/install.ts
-var record2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
-function read(root, path) {
-  const text = readFileSync9(join15(root, path), "utf8");
-  return { path, text, json: record2(parseJsonc(text)) };
-}
-function manifests(root) {
-  if (!existsSync8(join15(root, "package.json")))
-    return [];
-  const top = read(root, "package.json");
-  const declared = top.json["workspaces"];
-  const nested = record2(declared)["packages"];
-  const globs = Array.isArray(declared) ? declared : Array.isArray(nested) ? nested : [];
-  return [top, ...membersOf(root, globs)];
-}
-function membersOf(root, globs) {
-  const patterns = globs.filter((glob) => typeof glob === "string");
-  const excluded = patterns.filter((glob) => glob.startsWith("!")).map((glob) => glob.slice(1));
-  const members = new Set;
-  for (const glob of patterns.filter((glob) => !glob.startsWith("!")))
-    for (const match of globSync(`${glob.replace(/\/$/, "")}/package.json`, { cwd: root })) {
-      const found = match.replaceAll("\\", "/");
-      const dir = found.slice(0, -"/package.json".length);
-      if (!found.split("/").includes("node_modules") && !excluded.some((pattern) => matchesGlob(dir, pattern)))
-        members.add(found);
-    }
-  return [...members].sort((a, b) => a < b ? -1 : 1).map((path) => read(root, path));
-}
-function pnpmMembers(root) {
-  const path = join15(root, "pnpm-workspace.yaml");
-  if (!existsSync8(path))
-    return [];
-  const globs = record2(Bun.YAML.parse(readFileSync9(path, "utf8")))["packages"];
-  return Array.isArray(globs) ? membersOf(root, globs) : [];
-}
-var PATCH = /effect-tsgo\s+patch\b([^&;|]*)/;
-var RUN_SCRIPT = /(?<![\w-])(?:bun|npm|pnpm|yarn)\s+run\s+(?:-\S+\s+)*([^\s&;|"']+)/g;
-function patchScripts(manifest) {
-  const scripts = record2(manifest.json["scripts"]);
-  const onInstall = new Set(["preinstall", "install", "postinstall", "prepare"]);
-  for (const script of onInstall) {
-    const command = scripts[script];
-    if (typeof command === "string") {
-      for (const [, next] of command.matchAll(RUN_SCRIPT))
-        if (next !== undefined)
-          onInstall.add(next);
-    }
-  }
-  return Object.entries(scripts).flatMap(([script, command]) => {
-    if (typeof command !== "string")
-      return [];
-    const runs = [...command.matchAll(new RegExp(PATCH, "g"))].map((match) => match[1] ?? "");
-    return runs.length === 0 ? [] : [{ script, command, runs, onInstall: onInstall.has(script) }];
-  });
-}
-var turnsOn = (args, flag) => new RegExp(`(?<!\\S)--${flag}(?![\\w-])(?![= ]false\\b)`).test(args);
-var turnsOff = (args, flag) => new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
-function installed(from, name) {
-  for (let dir = from;; dir = dirname3(dir)) {
-    const folder = join15(dir, "node_modules", name);
-    if (existsSync8(join15(folder, "package.json"))) {
-      const { version } = read(folder, "package.json").json;
-      return { dir: realpathSync2(folder), version: typeof version === "string" ? version : "" };
-    }
-    if (dir === dirname3(dir))
-      return;
-  }
-}
-function lintScopes(cwd) {
-  const vitePlus = installed(cwd, "vite-plus");
-  return vitePlus === undefined ? [cwd] : [cwd, vitePlus.dir];
-}
-
-// packs/effect-ts/checks/src/source.ts
-import { join as join16, relative as relative5, sep as sep5 } from "path";
-
 // node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/index.js
-import { createRequire as createRequire3 } from "module";
+import { createRequire as createRequire2 } from "module";
 
 // node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/bindings.js
-import { createRequire as createRequire2 } from "module";
-var require2 = createRequire2(import.meta.url);
-var { readFileSync: readFileSync10 } = require2("fs");
+import { createRequire } from "module";
+var require2 = createRequire(import.meta.url);
+var { readFileSync: readFileSync8 } = require2("fs");
 var nativeBinding = null;
 var __napiLoadedBindingTarget = "native";
 var loadErrors = [];
@@ -10682,7 +10164,7 @@ var isMusl = () => {
 var isFileMusl = (f) => f.includes("libc.musl-") || f.includes("ld-musl-");
 var isMuslFromFilesystem = () => {
   try {
-    return readFileSync10("/usr/bin/ldd", "utf-8").includes("musl");
+    return readFileSync8("/usr/bin/ldd", "utf-8").includes("musl");
   } catch {
     return null;
   }
@@ -11616,7 +11098,7 @@ var keys_default = freeze({
 });
 
 // node_modules/.bun/oxc-parser@0.165.1/node_modules/oxc-parser/src-js/index.js
-var require3 = createRequire3(import.meta.url);
+var require3 = createRequire2(import.meta.url);
 var experimentalRawTransferOptionWarningEmitted = false;
 var parseSyncRaw = null;
 var parseRaw2;
@@ -11658,6 +11140,7 @@ function isRawTransferEnabled(options) {
 }
 
 // packs/effect-ts/checks/src/source.ts
+import { join as join14, relative as relative5, sep as sep5 } from "path";
 var isNode = (value) => typeof value === "object" && value !== null && "type" in value && typeof value.type === "string" && "start" in value && typeof value.start === "number";
 var childNodes = (node) => {
   const out = [];
@@ -11823,8 +11306,8 @@ var TEST_GLOBS = [
   "**/*.stack.tsx"
 ];
 var NEVER_ENTERED = { ".git": true, node_modules: true };
-var isCargoOutput = (parent, name) => name === "target" && (existsSync2(join16(parent, "Cargo.toml")) || existsSync2(join16(parent, name, "CACHEDIR.TAG")));
-var isPackageBuildOutput = (root, parent, dirName) => dirName === "dist" && (parent === root || existsSync2(join16(parent, "package.json")));
+var isCargoOutput = (parent, name) => name === "target" && (existsSync2(join14(parent, "Cargo.toml")) || existsSync2(join14(parent, name, "CACHEDIR.TAG")));
+var isPackageBuildOutput = (root, parent, dirName) => dirName === "dist" && (parent === root || existsSync2(join14(parent, "package.json")));
 function unlessGone(read, fallback, also = []) {
   try {
     return read();
@@ -11838,7 +11321,7 @@ function listEntries(dir) {
   return unlessGone(() => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     if (!entry.isSymbolicLink())
       return [{ name: entry.name, isDirectory: entry.isDirectory() }];
-    const target = statSync(join16(dir, entry.name), { throwIfNoEntry: false });
+    const target = statSync(join14(dir, entry.name), { throwIfNoEntry: false });
     return target === undefined ? [] : [{ name: entry.name, isDirectory: target.isDirectory() }];
   }).sort((a, b) => a.name < b.name ? -1 : 1);
 }
@@ -11846,7 +11329,7 @@ var relativePath = (root, full) => relative5(root, full).split(sep5).join("/");
 var isTypeScript = (path) => /\.tsx?$/.test(path);
 function collect(root, dir, exclude, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
-    const full = join16(dir, name);
+    const full = join14(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (NEVER_ENTERED[name] !== true && !isCargoOutput(dir, name) && !isPackageBuildOutput(root, dir, name) && !inScope(`${path}/`, exclude))
@@ -11857,7 +11340,7 @@ function collect(root, dir, exclude, out) {
 }
 function sourcePaths(root, dir, exclude) {
   const out = new Set;
-  collect(root, join16(root, dir), exclude, out);
+  collect(root, join14(root, dir), exclude, out);
   return [...out].filter((path) => !path.endsWith(".d.ts"));
 }
 function parseSource(path, text) {
@@ -11880,13 +11363,13 @@ function parse5(path, text) {
   return { path, text, program, comments: parsed.comments.map(({ value, start }) => ({ text: value, start: start + 2 })) };
 }
 function readSource(root, path) {
-  const text = unlessGone(() => readFileSync2(join16(root, path), "utf8"), undefined);
+  const text = unlessGone(() => readFileSync2(join14(root, path), "utf8"), undefined);
   return text === undefined ? undefined : parseSource(path, text);
 }
 function loadSources(root, roots, exclude) {
   const paths = new Set;
   for (const one of roots) {
-    const full = join16(root, one);
+    const full = join14(root, one);
     const found = statSync(full, { throwIfNoEntry: false });
     if (found === undefined)
       continue;
@@ -11910,7 +11393,7 @@ var MATCH_SKIP_DIRS = {
 function scanRootsForGlobs(root, roots, globs) {
   const dirs = new Set;
   for (const dir of roots) {
-    if (existsSync2(join16(root, dir)))
+    if (existsSync2(join14(root, dir)))
       dirs.add(dir);
   }
   for (const pattern of globs) {
@@ -11923,7 +11406,7 @@ function scanRootsForGlobs(root, roots, globs) {
     }
     if (prefix.length > 0) {
       const candidate = prefix.join("/");
-      if (existsSync2(join16(root, candidate)))
+      if (existsSync2(join14(root, candidate)))
         dirs.add(candidate);
     }
   }
@@ -11933,7 +11416,7 @@ function collectMatching(root, dir, includeGlobs, excludeGlobs, out) {
   for (const { name, isDirectory } of listEntries(dir)) {
     if (MATCH_SKIP_DIRS[name] === true)
       continue;
-    const full = join16(dir, name);
+    const full = join14(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
       if (!isCargoOutput(dir, name) && !isPackageBuildOutput(root, dir, name) && !inScope(`${path}/`, excludeGlobs))
@@ -11957,7 +11440,7 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
     return [];
   const paths = new Set;
   for (const dir of scanRootsForGlobs(root, roots, includeGlobs)) {
-    const full = join16(root, dir);
+    const full = join14(root, dir);
     if (statSync(full).isFile()) {
       const rel = relativePath(root, full);
       if (isTypeScript(rel) && !rel.endsWith(".d.ts") && !inScope(rel, excludeGlobs) && inScope(rel, includeGlobs)) {
@@ -11976,9 +11459,278 @@ function loadMatchingSources(root, roots, includeGlobs, excludeGlobs, cache) {
   });
 }
 
+// packs/effect-ts/checks/src/fix-numeric-duration-imports.ts
+var BINDING_CONTAINER_TYPES = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "CatchClause",
+  "ClassDeclaration",
+  "ClassExpression"
+]);
+function collectPatternNames(node, out) {
+  if (node === undefined)
+    return;
+  if (node.type === "Identifier") {
+    const bound = name(node);
+    if (bound !== undefined)
+      out.push(bound);
+    return;
+  }
+  if (node.type === "AssignmentPattern") {
+    collectPatternNames(child(node, "left"), out);
+    return;
+  }
+  if (node.type === "RestElement") {
+    collectPatternNames(child(node, "argument"), out);
+    return;
+  }
+  if (node.type === "ArrayPattern") {
+    for (const element of children(node, "elements"))
+      collectPatternNames(element, out);
+    return;
+  }
+  if (node.type === "ObjectPattern") {
+    for (const prop of children(node, "properties")) {
+      if (prop.type === "RestElement")
+        collectPatternNames(child(prop, "argument"), out);
+      else if (prop.type === "Property")
+        collectPatternNames(child(prop, "value"), out);
+    }
+  }
+}
+function countAllBindings(file) {
+  const counts = new Map;
+  const bump = (ident) => {
+    if (ident === undefined)
+      return;
+    counts.set(ident, (counts.get(ident) ?? 0) + 1);
+  };
+  const bumpPattern = (pattern) => {
+    const names = [];
+    collectPatternNames(pattern, names);
+    for (const ident of names)
+      bump(ident);
+  };
+  for (const { node } of walkWithAncestors(file.program)) {
+    if (node.type === "VariableDeclarator") {
+      bumpPattern(child(node, "id"));
+    } else if (node.type === "ImportSpecifier" || node.type === "ImportDefaultSpecifier" || node.type === "ImportNamespaceSpecifier") {
+      bump(name(child(node, "local")));
+    } else if (node.type === "TSImportEqualsDeclaration") {
+      bump(name(child(node, "id")));
+    } else if (BINDING_CONTAINER_TYPES.has(node.type)) {
+      if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ClassDeclaration" || node.type === "ClassExpression") {
+        bump(name(child(node, "id")));
+      }
+      if (node.type === "CatchClause") {
+        bumpPattern(child(node, "param"));
+      } else {
+        for (const param of children(node, "params")) {
+          bumpPattern(param.type === "TSParameterProperty" ? child(param, "parameter") : param);
+        }
+      }
+    } else if (node.type === "TSTypeAliasDeclaration" || node.type === "TSInterfaceDeclaration" || node.type === "TSEnumDeclaration" || node.type === "TSModuleDeclaration") {
+      bump(name(child(node, "id")));
+    }
+  }
+  return counts;
+}
+function pickDurationIdent(bindingCounts) {
+  if (!bindingCounts.has("Duration"))
+    return "Duration";
+  if (!bindingCounts.has("EffectDuration"))
+    return "EffectDuration";
+  for (let index = 2;; index++) {
+    const candidate = `EffectDuration${index}`;
+    if (!bindingCounts.has(candidate))
+      return candidate;
+  }
+}
+function applyEditsToSlice(fullText, sliceStart, sliceEnd, edits) {
+  const ordered = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = fullText.slice(sliceStart, sliceEnd);
+  for (const edit of ordered) {
+    const start = edit.start - sliceStart;
+    const end = edit.end - sliceStart;
+    out = out.slice(0, start) + edit.replacement + out.slice(end);
+  }
+  return out;
+}
+function newImportOffset(file) {
+  const body = children(file.program, "body");
+  let lastImport;
+  for (const stmt of body) {
+    if (stmt.type === "ImportDeclaration")
+      lastImport = stmt;
+  }
+  if (lastImport !== undefined) {
+    const nl = file.text.indexOf(`
+`, lastImport.end);
+    return nl === -1 ? { offset: file.text.length, prefix: `
+` } : { offset: nl + 1, prefix: "" };
+  }
+  let offset = 0;
+  if (file.text.startsWith("#!")) {
+    const nl = file.text.indexOf(`
+`);
+    offset = nl === -1 ? file.text.length : nl + 1;
+  }
+  for (const stmt of body) {
+    if (stmt.type !== "ExpressionStatement")
+      break;
+    const directive = Reflect.get(stmt, "directive");
+    const isDirective = typeof directive === "string" || staticString(child(stmt, "expression")) !== undefined;
+    if (!isDirective)
+      break;
+    const nl = file.text.indexOf(`
+`, stmt.end);
+    offset = nl === -1 ? file.text.length : nl + 1;
+  }
+  return { offset, prefix: offset > 0 && file.text[offset - 1] !== `
+` ? `
+` : "" };
+}
+function stripImportTypeKeyword(raw, stmtStart) {
+  const match = /^import((?:\s|\/\*[\s\S]*?\*\/)+type\b)/.exec(raw);
+  if (match === null)
+    return;
+  const start = stmtStart + "import".length;
+  const end = start + (match[1]?.length ?? 0);
+  return { start, end, replacement: "" };
+}
+function planDurationImport(file, bindingCounts) {
+  const body = children(file.program, "body");
+  let effectNamedImport;
+  let typePromotion;
+  for (const stmt of body) {
+    if (stmt.type !== "ImportDeclaration")
+      continue;
+    const source = staticString(child(stmt, "source"));
+    const isTypeDecl = Reflect.get(stmt, "importKind") === "type";
+    const specs = children(stmt, "specifiers");
+    if (source === "effect/Duration") {
+      const ns = specs.find((spec) => spec.type === "ImportNamespaceSpecifier");
+      const local = ns === undefined ? undefined : name(child(ns, "local"));
+      if (ns !== undefined && local !== undefined && (bindingCounts.get(local) ?? 0) === 1) {
+        if (!isTypeDecl)
+          return { ident: local, edit: undefined };
+        if (typePromotion === undefined) {
+          const stripEdit = stripImportTypeKeyword(file.text.slice(stmt.start, stmt.end), stmt.start);
+          if (stripEdit !== undefined) {
+            typePromotion = {
+              ident: local,
+              edit: {
+                start: stmt.start,
+                end: stmt.end,
+                replacement: applyEditsToSlice(file.text, stmt.start, stmt.end, [stripEdit])
+              }
+            };
+          }
+        }
+      }
+      continue;
+    }
+    if (source !== "effect")
+      continue;
+    for (const spec of specs) {
+      if (spec.type !== "ImportSpecifier")
+        continue;
+      const importedNode = child(spec, "imported");
+      const imported = name(importedNode) ?? staticString(importedNode);
+      const local = name(child(spec, "local"));
+      if (imported !== "Duration" || local === undefined)
+        continue;
+      if ((bindingCounts.get(local) ?? 0) !== 1)
+        continue;
+      if (!isTypeDecl && Reflect.get(spec, "importKind") !== "type") {
+        return { ident: local, edit: undefined };
+      }
+      if (typePromotion !== undefined)
+        continue;
+      if (!isTypeDecl) {
+        const replacement = local === "Duration" ? "Duration" : `Duration as ${local}`;
+        typePromotion = { ident: local, edit: { start: spec.start, end: spec.end, replacement } };
+        continue;
+      }
+      const specEdits = [];
+      for (const other of specs) {
+        if (other === spec || other.type !== "ImportSpecifier")
+          continue;
+        if (Reflect.get(other, "importKind") !== "type") {
+          specEdits.push({ start: other.start, end: other.start, replacement: "type " });
+        }
+      }
+      const stripEdit = stripImportTypeKeyword(file.text.slice(stmt.start, stmt.end), stmt.start);
+      if (stripEdit !== undefined)
+        specEdits.push(stripEdit);
+      typePromotion = {
+        ident: local,
+        edit: {
+          start: stmt.start,
+          end: stmt.end,
+          replacement: applyEditsToSlice(file.text, stmt.start, stmt.end, specEdits)
+        }
+      };
+    }
+    if (!isTypeDecl && effectNamedImport === undefined && specs.some((spec) => spec.type === "ImportSpecifier") && !specs.some((spec) => spec.type === "ImportNamespaceSpecifier")) {
+      effectNamedImport = stmt;
+    }
+  }
+  if (typePromotion !== undefined)
+    return typePromotion;
+  const ident = pickDurationIdent(bindingCounts);
+  const specText = ident === "Duration" ? "Duration" : `Duration as ${ident}`;
+  if (effectNamedImport !== undefined) {
+    const namedSpecs = children(effectNamedImport, "specifiers").filter((spec) => spec.type === "ImportSpecifier");
+    const lastSpec = namedSpecs[namedSpecs.length - 1];
+    if (lastSpec !== undefined) {
+      const tail = file.text.slice(lastSpec.end, effectNamedImport.end);
+      const hasComment = tail.includes("//") || tail.includes("/*");
+      const closingBraceOffset = tail.indexOf("}");
+      if (!hasComment && closingBraceOffset !== -1) {
+        const between = tail.slice(0, closingBraceOffset);
+        const commaOffset = between.indexOf(",");
+        if (commaOffset !== -1) {
+          const insertAt = lastSpec.end + commaOffset + 1;
+          if (between.includes(`
+`)) {
+            const lineStart = file.text.lastIndexOf(`
+`, lastSpec.start) + 1;
+            const indent = /^\s*/.exec(file.text.slice(lineStart, lastSpec.start))?.[0] ?? "  ";
+            return {
+              ident,
+              edit: { start: insertAt, end: insertAt, replacement: `
+${indent}${specText},` }
+            };
+          }
+          return {
+            ident,
+            edit: { start: insertAt, end: insertAt, replacement: ` ${specText},` }
+          };
+        }
+        return {
+          ident,
+          edit: { start: lastSpec.end, end: lastSpec.end, replacement: `, ${specText}` }
+        };
+      }
+    }
+  }
+  const { offset, prefix } = newImportOffset(file);
+  return {
+    ident,
+    edit: {
+      start: offset,
+      end: offset,
+      replacement: `${prefix}import { ${specText} } from "effect";
+`
+    }
+  };
+}
+
 // packs/effect-ts/checks/src/rules/imports.ts
 import { builtinModules } from "module";
-import { join as join17, posix as posix5 } from "path";
+import { join as join15, posix as posix4 } from "path";
 var BUILTINS = new Set(builtinModules);
 var EXTENSIONS = [
   "",
@@ -12076,13 +11828,13 @@ function specifiers(file) {
   return out;
 }
 function resolveTsPath(root, candidateBase) {
-  const base = posix5.normalize(candidateBase).replace(/^\/+/, "");
+  const base = posix4.normalize(candidateBase).replace(/^\/+/, "");
   if (base === "" || base === "." || base.startsWith(".."))
     return;
   const stem = base.replace(/\.(m|c)?jsx?$/, "");
   for (const candidate of [base, ...EXTENSIONS.map((ext) => `${stem}${ext}`)]) {
-    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync2(join17(root, candidate))) {
-      return posix5.normalize(candidate);
+    if (candidate !== "" && TS_EXTENSION.test(candidate) && existsSync2(join15(root, candidate))) {
+      return posix4.normalize(candidate);
     }
   }
   return;
@@ -12110,14 +11862,14 @@ function importResolver(root) {
       return scopes.get(dir);
     let scope;
     const at = dir === "." ? "" : dir;
-    if (existsSync2(join17(root, at, "package.json"))) {
+    if (existsSync2(join15(root, at, "package.json"))) {
       const imports = workspaceManifest(root, at, [])?.imports;
       scope = {
         dir: at,
         imports: typeof imports === "object" && imports !== null ? Object.entries(imports) : []
       };
     } else if (at !== "")
-      scope = scopeOf(posix5.dirname(dir));
+      scope = scopeOf(posix4.dirname(dir));
     scopes.set(dir, scope);
     return scope;
   };
@@ -12126,22 +11878,22 @@ function importResolver(root) {
     return { kind: "place", path: file ?? path.replace(/\/+$/, ""), file };
   };
   const within = (dir, target) => {
-    const inside = posix5.normalize(target);
-    return target.startsWith("./") && !inside.startsWith("..") ? posix5.join(dir, inside) : undefined;
+    const inside = posix4.normalize(target);
+    return target.startsWith("./") && !inside.startsWith("..") ? posix4.join(dir, inside) : undefined;
   };
   const source = (file) => file !== undefined && !/\.d\.[cm]?ts$/.test(file);
   return (from, specifier, typeOnly) => {
     if (specifier.startsWith("."))
-      return place(posix5.join(posix5.dirname(from), specifier));
+      return place(posix4.join(posix4.dirname(from), specifier));
     if (!specifier.startsWith("#"))
       return { kind: "package", specifier };
-    const scope = scopeOf(posix5.dirname(from));
+    const scope = scopeOf(posix4.dirname(from));
     const targets = matchSubpath(scope?.imports ?? [], specifier, (node) => importConditions(node, typeOnly));
     for (const target of targets) {
       const path = within(scope?.dir ?? "", target);
       if (path !== undefined) {
         const chosen = place(path);
-        if (chosen.kind !== "place" || source(chosen.file) || !/^(?:dist|build|lib)\//.test(posix5.normalize(target)))
+        if (chosen.kind !== "place" || source(chosen.file) || !/^(?:dist|build|lib)\//.test(posix4.normalize(target)))
           return chosen;
         const every = matchSubpath(scope?.imports ?? [], specifier, (node) => {
           const out = [];
@@ -12159,7 +11911,7 @@ function importResolver(root) {
       if (!/^[./#]/.test(target))
         return { kind: "package", specifier: target };
     }
-    const manifest = scope === undefined ? "no package.json above it" : posix5.join(scope.dir, "package.json");
+    const manifest = scope === undefined ? "no package.json above it" : posix4.join(scope.dir, "package.json");
     return {
       kind: "nowhere",
       why: `no "imports" entry leads there inside its package (${manifest})`
@@ -12169,7 +11921,7 @@ function importResolver(root) {
 var isCodeTarget = (resolvedOnDisk, path) => {
   if (resolvedOnDisk !== undefined)
     return true;
-  const base = posix5.basename(path);
+  const base = posix4.basename(path);
   return CODE_EXTENSION.test(base) || !/\.[a-z0-9]+$/i.test(base);
 };
 var packageOf = (specifier) => {
@@ -12178,10 +11930,10 @@ var packageOf = (specifier) => {
 };
 var externalName = (specifier) => !specifier.startsWith("node:") && BUILTINS.has(packageOf(specifier)) ? `node:${specifier}` : specifier;
 function packageNameOf(root, path, cache) {
-  const dir = posix5.dirname(path);
+  const dir = posix4.dirname(path);
   if (cache.has(dir))
     return cache.get(dir);
-  const manifest = join17(root, dir, "package.json");
+  const manifest = join15(root, dir, "package.json");
   let found;
   if (existsSync2(manifest)) {
     const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(readFileSync2(manifest, "utf8")));
@@ -12266,15 +12018,15 @@ function leftOut(dir, exclude) {
     return true;
   if (/(?:^|\/)evals\/files(?:\/|$)/.test(dir))
     return true;
-  return inScope(posix5.join(dir, "package.json"), exclude) || parts.some((_, at) => {
+  return inScope(posix4.join(dir, "package.json"), exclude) || parts.some((_, at) => {
     const folder = parts.slice(0, at + 1).join("/");
     return inScope(folder, exclude) || inScope(`${folder}/`, exclude);
   });
 }
 function workspaceManifest(root, dir, exclude) {
-  const file = posix5.join(dir, "package.json");
+  const file = posix4.join(dir, "package.json");
   try {
-    const text = unlessGone(() => readFileSync2(join17(root, file), "utf8"), undefined, ["ENOTDIR"]);
+    const text = unlessGone(() => readFileSync2(join15(root, file), "utf8"), undefined, ["ENOTDIR"]);
     if (text === undefined)
       return;
     const parsed = MANIFEST_SCHEMA.safeParse(Bun.JSONC.parse(text));
@@ -12303,19 +12055,19 @@ function discoverWorkspaceDirs(root, exclude) {
     const parts = clean.split("/");
     const walkDirs = (currentRel, index) => {
       if (index === parts.length) {
-        if (existsSync2(join17(root, currentRel, "package.json")))
+        if (existsSync2(join15(root, currentRel, "package.json")))
           dirs.add(currentRel);
         return;
       }
       const seg = parts[index];
       if (seg === undefined)
         return;
-      const fullCurrent = currentRel === "" ? root : join17(root, currentRel);
+      const fullCurrent = currentRel === "" ? root : join15(root, currentRel);
       if (!existsSync2(fullCurrent))
         return;
       if (!seg.includes("*")) {
         const nextRel = currentRel === "" ? seg : `${currentRel}/${seg}`;
-        if (existsSync2(join17(root, nextRel)) && statSync(join17(root, nextRel)).isDirectory()) {
+        if (existsSync2(join15(root, nextRel)) && statSync(join15(root, nextRel)).isDirectory()) {
           walkDirs(nextRel, index + 1);
         }
         return;
@@ -12324,7 +12076,7 @@ function discoverWorkspaceDirs(root, exclude) {
       for (const entry of readdirSync(fullCurrent).sort()) {
         if (entry === "node_modules" || entry === ".git" || entry === "dist")
           continue;
-        const entryFull = join17(fullCurrent, entry);
+        const entryFull = join15(fullCurrent, entry);
         if (!statSync(entryFull).isDirectory())
           continue;
         if (glob.match(entry)) {
@@ -12369,7 +12121,7 @@ function loadWorkspacePackages(root, exclude) {
       }
       const resolved = new Set;
       for (const target of rawTargets) {
-        const joined = posix5.normalize(posix5.join(pkg.dir, target));
+        const joined = posix4.normalize(posix4.join(pkg.dir, target));
         const hit = resolveTsPath(root, joined);
         if (hit !== undefined)
           resolved.add(hit);
@@ -12381,6 +12133,522 @@ function loadWorkspacePackages(root, exclude) {
 
 // packs/effect-ts/checks/src/rules/workspace.ts
 import { dirname as dirname4, join as join18 } from "path";
+
+// packs/effect-ts/checks/src/install.ts
+import { existsSync as existsSync8, globSync, readFileSync as readFileSync10, realpathSync as realpathSync2 } from "fs";
+import { dirname as dirname3, join as join17, matchesGlob } from "path";
+
+// packs/effect-ts/checks/src/tsconfig.ts
+import { existsSync as existsSync7, readFileSync as readFileSync9, statSync as statSync3 } from "fs";
+import { createRequire as createRequire3 } from "module";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join16, posix as posix5, resolve as resolve2 } from "path";
+var field = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
+var isFile = (path) => existsSync7(path) && statSync3(path).isFile();
+function parseJsonc(text) {
+  let pos = 0;
+  const len = text.length;
+  const skipWsAndComments = () => {
+    while (pos < len) {
+      const ch = text[pos];
+      if (ch === " " || ch === "\t" || ch === `
+` || ch === "\r") {
+        pos += 1;
+        continue;
+      }
+      if (ch === "/" && text[pos + 1] === "/") {
+        pos += 2;
+        while (pos < len && text[pos] !== `
+`)
+          pos += 1;
+        continue;
+      }
+      if (ch === "/" && text[pos + 1] === "*") {
+        pos += 2;
+        while (pos < len && !(text[pos] === "*" && text[pos + 1] === "/"))
+          pos += 1;
+        if (pos >= len)
+          throw new Error("Unterminated block comment in JSONC");
+        pos += 2;
+        continue;
+      }
+      break;
+    }
+  };
+  const parseString = () => {
+    pos += 1;
+    let out = "";
+    while (pos < len) {
+      const ch = text[pos];
+      if (ch === '"') {
+        pos += 1;
+        return out;
+      }
+      if (ch === "\\") {
+        pos += 1;
+        const esc = text[pos];
+        if (esc === undefined)
+          throw new Error("Unterminated escape in JSONC string");
+        if (esc === '"' || esc === "\\" || esc === "/") {
+          out += esc;
+          pos += 1;
+        } else if (esc === "b") {
+          out += "\b";
+          pos += 1;
+        } else if (esc === "f") {
+          out += "\f";
+          pos += 1;
+        } else if (esc === "n") {
+          out += `
+`;
+          pos += 1;
+        } else if (esc === "r") {
+          out += "\r";
+          pos += 1;
+        } else if (esc === "t") {
+          out += "\t";
+          pos += 1;
+        } else if (esc === "u") {
+          const hex = text.slice(pos + 1, pos + 5);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+            throw new Error(`Invalid unicode escape \\u${hex} in JSONC`);
+          }
+          out += String.fromCharCode(Number.parseInt(hex, 16));
+          pos += 5;
+        } else {
+          throw new Error(`Invalid escape \\${esc} in JSONC string`);
+        }
+        continue;
+      }
+      out += ch;
+      pos += 1;
+    }
+    throw new Error("Unterminated string in JSONC");
+  };
+  const parseNumber = () => {
+    const start = pos;
+    if (text[pos] === "-")
+      pos += 1;
+    while (pos < len && /[0-9]/.test(text[pos] ?? ""))
+      pos += 1;
+    if (text[pos] === ".") {
+      pos += 1;
+      while (pos < len && /[0-9]/.test(text[pos] ?? ""))
+        pos += 1;
+    }
+    if (text[pos] === "e" || text[pos] === "E") {
+      pos += 1;
+      if (text[pos] === "+" || text[pos] === "-")
+        pos += 1;
+      while (pos < len && /[0-9]/.test(text[pos] ?? ""))
+        pos += 1;
+    }
+    const raw = text.slice(start, pos);
+    const num = Number(raw);
+    if (!Number.isFinite(num))
+      throw new Error(`Invalid number ${raw} in JSONC`);
+    return num;
+  };
+  const parseValue = () => {
+    skipWsAndComments();
+    const ch = text[pos];
+    if (ch === undefined)
+      throw new Error("Unexpected end of JSONC input");
+    if (ch === '"')
+      return parseString();
+    if (ch === "{") {
+      pos += 1;
+      const obj = {};
+      skipWsAndComments();
+      if (text[pos] === "}") {
+        pos += 1;
+        return obj;
+      }
+      while (pos < len) {
+        skipWsAndComments();
+        if (text[pos] === "}") {
+          pos += 1;
+          return obj;
+        }
+        if (text[pos] !== '"') {
+          throw new Error(`Expected object key string at position ${pos} in JSONC`);
+        }
+        const key = parseString();
+        skipWsAndComments();
+        if (text[pos] !== ":")
+          throw new Error(`Expected ':' at position ${pos} in JSONC`);
+        pos += 1;
+        obj[key] = parseValue();
+        skipWsAndComments();
+        if (text[pos] === ",") {
+          pos += 1;
+          continue;
+        }
+        if (text[pos] === "}") {
+          pos += 1;
+          return obj;
+        }
+        throw new Error(`Expected ',' or '}' at position ${pos} in JSONC`);
+      }
+      throw new Error("Unterminated object in JSONC");
+    }
+    if (ch === "[") {
+      pos += 1;
+      const arr = [];
+      skipWsAndComments();
+      if (text[pos] === "]") {
+        pos += 1;
+        return arr;
+      }
+      while (pos < len) {
+        skipWsAndComments();
+        if (text[pos] === "]") {
+          pos += 1;
+          return arr;
+        }
+        arr.push(parseValue());
+        skipWsAndComments();
+        if (text[pos] === ",") {
+          pos += 1;
+          continue;
+        }
+        if (text[pos] === "]") {
+          pos += 1;
+          return arr;
+        }
+        throw new Error(`Expected ',' or ']' at position ${pos} in JSONC`);
+      }
+      throw new Error("Unterminated array in JSONC");
+    }
+    if (text.startsWith("true", pos)) {
+      pos += 4;
+      return true;
+    }
+    if (text.startsWith("false", pos)) {
+      pos += 5;
+      return false;
+    }
+    if (text.startsWith("null", pos)) {
+      pos += 4;
+      return null;
+    }
+    if (ch === "-" || ch >= "0" && ch <= "9")
+      return parseNumber();
+    throw new Error(`Unexpected token ${JSON.stringify(ch)} at position ${pos} in JSONC`);
+  };
+  const result = parseValue();
+  skipWsAndComments();
+  if (pos !== len)
+    throw new Error(`Unexpected trailing content at position ${pos} in JSONC`);
+  return result;
+}
+function holdsPackage(dir, spec) {
+  const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
+  for (let current = resolve2(dir);; current = dirname2(current)) {
+    if (isFile(join16(current, "node_modules", name, "package.json")))
+      return true;
+    if (dirname2(current) === current)
+      return false;
+  }
+}
+var isPath = (spec) => spec.startsWith(".") || isAbsolute2(spec);
+function resolveExtends(dir, spec, fromFile) {
+  const within = (base) => [base, `${base}.json`, join16(base, "tsconfig.json")].find(isFile);
+  if (isPath(spec))
+    return within(resolve2(dir, spec));
+  for (let current = resolve2(dir);; current = dirname2(current)) {
+    const found = within(join16(current, "node_modules", spec));
+    if (found !== undefined)
+      return found;
+    if (dirname2(current) === current)
+      break;
+  }
+  if (fromFile !== undefined && holdsPackage(dir, spec)) {
+    const req = createRequire3(fromFile);
+    const candidates = spec.endsWith(".json") ? [spec] : [spec, `${spec}.json`, `${spec}/tsconfig.json`];
+    for (const candidate of candidates) {
+      try {
+        return req.resolve(candidate);
+      } catch {}
+    }
+  }
+  return;
+}
+var EFFECT_LANGUAGE_SERVICE_PLUGIN = "@effect/language-service";
+var REQUIRED_BLOCKING_DIAGNOSTICS = ["outdatedApi"];
+var isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+function languageServiceGateProblems(plugins) {
+  const plugin = Array.isArray(plugins) ? plugins.find((entry) => field(entry, "name") === EFFECT_LANGUAGE_SERVICE_PLUGIN) : undefined;
+  if (plugin === undefined) {
+    return [
+      `compilerOptions.plugins has no ${EFFECT_LANGUAGE_SERVICE_PLUGIN}: the Effect diagnostics never reach tsc`
+    ];
+  }
+  const problems = [];
+  if (field(plugin, "diagnostics") === false) {
+    problems.push("diagnostics is false: the plugin reports no Effect diagnostic to tsc");
+  }
+  const errorsIgnored = field(plugin, "ignoreEffectErrorsInTscExitCode") === true;
+  const warningsIgnored = field(plugin, "ignoreEffectWarningsInTscExitCode") === true;
+  if (errorsIgnored) {
+    problems.push("ignoreEffectErrorsInTscExitCode is true: tsc exits 0 on Effect errors");
+  }
+  const severity = field(plugin, "diagnosticSeverity");
+  const blocks = (name) => {
+    const level = field(severity, name);
+    return level === "error" && !errorsIgnored || level === "warning" && !warningsIgnored;
+  };
+  const weak = REQUIRED_BLOCKING_DIAGNOSTICS.filter((name) => !blocks(name));
+  if (weak.length > 0) {
+    problems.push(`diagnosticSeverity must make ${weak.join(", ")} block tsc ("error", or "warning" with warnings not ignored)`);
+  }
+  return problems;
+}
+function mergePlugins(base, own) {
+  if (own === undefined)
+    return base;
+  if (!Array.isArray(own) || !Array.isArray(base))
+    return own;
+  const baseEffect = base.find((entry) => isRecord4(entry) && entry["name"] === EFFECT_LANGUAGE_SERVICE_PLUGIN);
+  const ownIndex = own.findIndex((entry) => isRecord4(entry) && entry["name"] === EFFECT_LANGUAGE_SERVICE_PLUGIN);
+  if (!isRecord4(baseEffect) || ownIndex === -1)
+    return own;
+  const ownEffect = own[ownIndex];
+  if (!isRecord4(ownEffect))
+    return own;
+  const merged = { ...baseEffect, ...ownEffect };
+  const baseSeverity = baseEffect["diagnosticSeverity"];
+  const ownSeverity = ownEffect["diagnosticSeverity"];
+  if (isRecord4(baseSeverity) || isRecord4(ownSeverity)) {
+    merged["diagnosticSeverity"] = {
+      ...isRecord4(baseSeverity) ? baseSeverity : {},
+      ...isRecord4(ownSeverity) ? ownSeverity : {}
+    };
+  }
+  const baseOverrides = baseEffect["overrides"];
+  const ownOverrides = ownEffect["overrides"];
+  if (Array.isArray(baseOverrides) || Array.isArray(ownOverrides)) {
+    merged["overrides"] = [
+      ...Array.isArray(baseOverrides) ? baseOverrides : [],
+      ...Array.isArray(ownOverrides) ? ownOverrides : []
+    ];
+  }
+  return own.map((entry, idx) => idx === ownIndex ? merged : entry);
+}
+var toPosix = (value) => value.replaceAll("\\", "/");
+var CONFIG_DIR = "${configDir}";
+function rebaseGlob(pattern, fromDir, toDir) {
+  if (isAbsolute2(pattern) || pattern.startsWith(CONFIG_DIR))
+    return pattern;
+  const rel = posix5.relative(toPosix(toDir), toPosix(fromDir));
+  if (rel === "" || rel === ".")
+    return pattern;
+  const joined = posix5.normalize(posix5.join(rel, toPosix(pattern)));
+  return joined === "." ? "" : joined;
+}
+function mapOverrideGlobs(plugins, rewrite) {
+  if (!Array.isArray(plugins))
+    return plugins;
+  return plugins.map((entry) => {
+    if (!isRecord4(entry) || entry["name"] !== EFFECT_LANGUAGE_SERVICE_PLUGIN)
+      return entry;
+    const overrides = entry["overrides"];
+    if (!Array.isArray(overrides))
+      return entry;
+    const rewritten = overrides.flatMap((override) => {
+      if (!isRecord4(override))
+        return [override];
+      const next = { ...override };
+      const { include, exclude } = override;
+      if (Array.isArray(include)) {
+        const globs = rewrite(include);
+        if (include.length > 0 && globs.length === 0)
+          return [];
+        next["include"] = globs;
+      }
+      if (Array.isArray(exclude)) {
+        const globs = rewrite(exclude);
+        if (exclude.length > 0 && globs.length === 0)
+          delete next["exclude"];
+        else
+          next["exclude"] = globs;
+      }
+      return [next];
+    });
+    return { ...entry, overrides: rewritten };
+  });
+}
+function rebasePluginOverrides(plugins, fromDir, toDir) {
+  if (resolve2(fromDir) === resolve2(toDir))
+    return plugins;
+  return mapOverrideGlobs(plugins, (globs) => globs.map((glob) => typeof glob === "string" ? rebaseGlob(glob, fromDir, toDir) : glob));
+}
+var segmentMatches = (glob, name) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]")}$`).test(name);
+function below(glob, dirs) {
+  const [dir, ...deeper] = dirs;
+  if (dir === undefined)
+    return glob.length === 0 ? [] : [glob.join("/")];
+  const [segment, ...rest] = glob;
+  if (segment === undefined)
+    return [];
+  if (segment === "**")
+    return [...below(rest, dirs), ...below(glob, deeper)];
+  return segmentMatches(segment, dir) ? below(rest, deeper) : [];
+}
+function resolveLeafOverrides(plugins, leafDir) {
+  const parents = leafDir === undefined ? [] : toPosix(resolve2(leafDir)).split("/").slice(1);
+  return mapOverrideGlobs(plugins, (globs) => [
+    ...new Set(globs.flatMap((glob) => {
+      if (typeof glob !== "string" || isAbsolute2(glob))
+        return [glob];
+      const own = glob.startsWith(CONFIG_DIR) ? glob.slice(CONFIG_DIR.length).replace(/^\/+/, "") : glob;
+      const segments = posix5.normalize(toPosix(own)).split("/");
+      const climbs = segments.findIndex((segment) => segment !== "..");
+      if (climbs === 0)
+        return [own];
+      if (climbs === -1 || climbs > parents.length)
+        return [];
+      return below(segments.slice(climbs), parents.slice(-climbs));
+    }))
+  ]);
+}
+var writtenAt = (root, { spec, from }) => `"extends": "${spec}" of ${posix5.relative(resolve2(root), from)}`;
+var brokenExtends = (root, unresolved) => unresolved.filter((one) => !one.uninstalled).map((one) => `${writtenAt(root, one)} resolves to nothing, so what it sets is not read: fix the path`);
+function warnUninstalled(check, root, unresolved) {
+  const said = unresolved.filter((one) => one.uninstalled).map((one) => `warning: pack-effect-ts ${check}: ${writtenAt(root, one)} was not judged, no node_modules above it holds that package: install the dependencies first`);
+  for (const line of new Set(said))
+    console.error(line);
+}
+function readChain(path, options) {
+  const chain = readLinks(path, options);
+  return { ...chain, plugins: resolveLeafOverrides(chain.plugins, dirname2(resolve2(path))) };
+}
+function readLinks(path, options, seen = new Set) {
+  const full = resolve2(path);
+  if (seen.has(full)) {
+    if (options?.strictExtends === true) {
+      throw new Error(`Circular tsconfig extends detected at ${full}`);
+    }
+    return { specs: [], plugins: undefined, compilerOptions: {}, unresolved: [] };
+  }
+  const parsed = parseJsonc(readFileSync9(full, "utf8"));
+  const raw = field(parsed, "extends");
+  const rawSpecs = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+  const specs = [];
+  for (const [idx, entry] of rawSpecs.entries()) {
+    if (typeof entry === "string") {
+      specs.push(entry);
+    } else if (options?.strictExtends === true) {
+      throw new Error(`tsconfig extends[${idx}] in ${full} must be a string`);
+    }
+  }
+  const ownOptions = field(parsed, "compilerOptions");
+  const own = field(ownOptions, "plugins");
+  let plugins;
+  const compilerOptions = {};
+  const all = [...specs];
+  const unresolved = [];
+  const owned = !full.split(/[\\/]/).includes("node_modules");
+  const nextSeen = new Set([...seen, full]);
+  const bundled = options?.packBase === undefined ? [] : Array.isArray(options.packBase) ? options.packBase : [options.packBase];
+  for (const spec of specs) {
+    const matchedBundled = bundled.find((entry) => entry.specs.includes(spec));
+    if (matchedBundled !== undefined) {
+      plugins = mergePlugins(plugins, matchedBundled.plugins);
+      continue;
+    }
+    const target = resolveExtends(dirname2(full), spec, full);
+    if (target === undefined) {
+      if (options?.strictExtends === true) {
+        throw new Error(`Unable to resolve tsconfig extends "${spec}" from ${full}`);
+      }
+      if (owned) {
+        const uninstalled = !isPath(spec) && !holdsPackage(dirname2(full), spec);
+        unresolved.push({ spec, from: full, uninstalled });
+      }
+      continue;
+    }
+    const base = readLinks(target, options, nextSeen);
+    all.push(...base.specs);
+    unresolved.push(...base.unresolved);
+    Object.assign(compilerOptions, base.compilerOptions);
+    plugins = mergePlugins(plugins, rebasePluginOverrides(base.plugins, dirname2(target), dirname2(full)));
+  }
+  Object.assign(compilerOptions, isRecord4(ownOptions) ? ownOptions : {});
+  return { specs: all, plugins: mergePlugins(plugins, own), compilerOptions, unresolved };
+}
+
+// packs/effect-ts/checks/src/install.ts
+var record2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
+function read(root, path) {
+  const text = readFileSync10(join17(root, path), "utf8");
+  return { path, text, json: record2(parseJsonc(text)) };
+}
+function manifests(root) {
+  if (!existsSync8(join17(root, "package.json")))
+    return [];
+  const top = read(root, "package.json");
+  const declared = top.json["workspaces"];
+  const nested = record2(declared)["packages"];
+  const globs = Array.isArray(declared) ? declared : Array.isArray(nested) ? nested : [];
+  return [top, ...membersOf(root, globs)];
+}
+function membersOf(root, globs) {
+  const patterns = globs.filter((glob) => typeof glob === "string");
+  const excluded = patterns.filter((glob) => glob.startsWith("!")).map((glob) => glob.slice(1));
+  const members = new Set;
+  for (const glob of patterns.filter((glob) => !glob.startsWith("!")))
+    for (const match of globSync(`${glob.replace(/\/$/, "")}/package.json`, { cwd: root })) {
+      const found = match.replaceAll("\\", "/");
+      const dir = found.slice(0, -"/package.json".length);
+      if (!found.split("/").includes("node_modules") && !excluded.some((pattern) => matchesGlob(dir, pattern)))
+        members.add(found);
+    }
+  return [...members].sort((a, b) => a < b ? -1 : 1).map((path) => read(root, path));
+}
+function pnpmMembers(root) {
+  const path = join17(root, "pnpm-workspace.yaml");
+  if (!existsSync8(path))
+    return [];
+  const globs = record2(Bun.YAML.parse(readFileSync10(path, "utf8")))["packages"];
+  return Array.isArray(globs) ? membersOf(root, globs) : [];
+}
+var PATCH = /effect-tsgo\s+patch\b([^&;|]*)/;
+var RUN_SCRIPT = /(?<![\w-])(?:bun|npm|pnpm|yarn)\s+run\s+(?:-\S+\s+)*([^\s&;|"']+)/g;
+function patchScripts(manifest) {
+  const scripts = record2(manifest.json["scripts"]);
+  const onInstall = new Set(["preinstall", "install", "postinstall", "prepare"]);
+  for (const script of onInstall) {
+    const command = scripts[script];
+    if (typeof command === "string") {
+      for (const [, next] of command.matchAll(RUN_SCRIPT))
+        if (next !== undefined)
+          onInstall.add(next);
+    }
+  }
+  return Object.entries(scripts).flatMap(([script, command]) => {
+    if (typeof command !== "string")
+      return [];
+    const runs = [...command.matchAll(new RegExp(PATCH, "g"))].map((match) => match[1] ?? "");
+    return runs.length === 0 ? [] : [{ script, command, runs, onInstall: onInstall.has(script) }];
+  });
+}
+var turnsOn = (args, flag) => new RegExp(`(?<!\\S)--${flag}(?![\\w-])(?![= ]false\\b)`).test(args);
+var turnsOff = (args, flag) => new RegExp(`(?<!\\S)(?:--no-${flag}(?![\\w-])|--${flag}[= ]false\\b)`).test(args);
+function installed(from, name) {
+  for (let dir = from;; dir = dirname3(dir)) {
+    const folder = join17(dir, "node_modules", name);
+    if (existsSync8(join17(folder, "package.json"))) {
+      const { version } = read(folder, "package.json").json;
+      return { dir: realpathSync2(folder), version: typeof version === "string" ? version : "" };
+    }
+    if (dir === dirname3(dir))
+      return;
+  }
+}
+function lintScopes(cwd) {
+  const vitePlus = installed(cwd, "vite-plus");
+  return vitePlus === undefined ? [cwd] : [cwd, vitePlus.dir];
+}
 
 // packs/effect-ts/checks/src/vite-lint.ts
 import { posix as posix7 } from "path";
@@ -13376,7 +13644,6 @@ var patchTrustedDependencies = {
   info: {
     id: "patch-trusted-dependencies",
     rules: ["ENF-16"],
-    severity: "warning",
     summary: "`effect-tsgo patch`\uAC00 \uD30C\uC77C\uC744 \uBC14\uAFB8\uB294 \uC124\uCE58\uB41C \uD328\uD0A4\uC9C0\uAC00 \uB8E8\uD2B8 `trustedDependencies`\uC5D0 \uC5C6\uC74C"
   },
   run: (_sources, _config, root) => {
@@ -13503,6 +13770,271 @@ function numericDurationBrowserEffectDeclSkip(file, config) {
   return;
 }
 
+// packs/effect-ts/checks/src/rules/numeric-duration-ast.ts
+var DURATION_TO_FNS = new Set([
+  "toMillis",
+  "toSeconds",
+  "toMinutes",
+  "toHours",
+  "toDays",
+  "toWeeks",
+  "toMicros",
+  "toNanos",
+  "toNanosUnsafe",
+  "toHrTime"
+]);
+var DURATION_CTORS = new Set([
+  "nanos",
+  "micros",
+  "millis",
+  "seconds",
+  "minutes",
+  "hours",
+  "days",
+  "weeks",
+  "fromIso",
+  "fromInput",
+  "fromInputUnsafe"
+]);
+var DURATION_TRANSFORMS = new Set([
+  "times",
+  "divide",
+  "divideUnsafe",
+  "sum",
+  "subtract",
+  "min",
+  "max"
+]);
+var DURATION_CONSTANTS = new Set(["zero", "infinity", "negativeInfinity"]);
+function importedName(node) {
+  if (node === undefined)
+    return;
+  if (node.type === "Literal") {
+    const value = Reflect.get(node, "value");
+    return typeof value === "string" ? value : undefined;
+  }
+  return name(node);
+}
+function durationBindings(file) {
+  const namespaces = new Set;
+  const toFns = new Set;
+  const ctors = new Set;
+  const transforms = new Set;
+  const constants = new Set;
+  const pipeFns = new Set;
+  for (const stmt of children(file.program, "body")) {
+    if (stmt.type !== "ImportDeclaration")
+      continue;
+    if (Reflect.get(stmt, "importKind") === "type")
+      continue;
+    const sourceNode = child(stmt, "source");
+    const source = sourceNode?.type === "Literal" ? Reflect.get(sourceNode, "value") : undefined;
+    if (source !== "effect" && source !== "effect/Duration" && source !== "effect/Function")
+      continue;
+    for (const spec of children(stmt, "specifiers")) {
+      if (Reflect.get(spec, "importKind") === "type")
+        continue;
+      const local = name(child(spec, "local"));
+      if (local === undefined)
+        continue;
+      if (spec.type === "ImportNamespaceSpecifier") {
+        if (source === "effect/Duration")
+          namespaces.add(local);
+        continue;
+      }
+      if (spec.type !== "ImportSpecifier")
+        continue;
+      const imported = importedName(child(spec, "imported"));
+      if (imported === undefined)
+        continue;
+      if (source === "effect") {
+        if (imported === "Duration")
+          namespaces.add(local);
+        else if (imported === "pipe")
+          pipeFns.add(local);
+      } else if (source === "effect/Function") {
+        if (imported === "pipe")
+          pipeFns.add(local);
+      } else {
+        if (DURATION_TO_FNS.has(imported))
+          toFns.add(local);
+        else if (DURATION_CTORS.has(imported))
+          ctors.add(local);
+        else if (DURATION_TRANSFORMS.has(imported))
+          transforms.add(local);
+        else if (DURATION_CONSTANTS.has(imported))
+          constants.add(local);
+      }
+    }
+  }
+  return { namespaces, toFns, ctors, transforms, constants, pipeFns };
+}
+function numberOf(node) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined)
+    return;
+  if (expr.type === "Literal") {
+    const value = Reflect.get(expr, "value");
+    return typeof value === "number" ? value : undefined;
+  }
+  if (expr.type === "UnaryExpression") {
+    const value = numberOf(child(expr, "argument"));
+    const operator = Reflect.get(expr, "operator");
+    if (value === undefined)
+      return;
+    return operator === "-" ? -value : operator === "+" ? value : undefined;
+  }
+  if (expr.type !== "BinaryExpression")
+    return;
+  const left = numberOf(child(expr, "left"));
+  const right = numberOf(child(expr, "right"));
+  if (left === undefined || right === undefined)
+    return;
+  const operator = Reflect.get(expr, "operator");
+  if (operator === "*")
+    return left * right;
+  if (operator === "+")
+    return left + right;
+  if (operator === "-")
+    return left - right;
+  if (operator === "/")
+    return left / right;
+  return operator === "**" ? left ** right : undefined;
+}
+function unwrapExpr(node) {
+  let current = node;
+  while (current !== undefined && (current.type === "ParenthesizedExpression" || current.type === "TSAsExpression" || current.type === "TSSatisfiesExpression" || current.type === "TSTypeAssertion" || current.type === "TSNonNullExpression")) {
+    current = child(current, "expression");
+  }
+  return current;
+}
+function isStringLiteral(node) {
+  if (node === undefined)
+    return false;
+  if (node.type === "Literal")
+    return typeof Reflect.get(node, "value") === "string";
+  return node.type === "TemplateLiteral" && children(node, "expressions").length === 0;
+}
+function isDurationMember(callee, bindings, allowedNames, namedLocals) {
+  const expr = unwrapExpr(callee);
+  if (expr === undefined)
+    return false;
+  if (expr.type === "Identifier") {
+    const id = name(expr);
+    return id !== undefined && namedLocals.has(id);
+  }
+  if (expr.type === "MemberExpression" && Reflect.get(expr, "computed") !== true) {
+    const obj = name(child(expr, "object"));
+    const prop = name(child(expr, "property"));
+    return obj !== undefined && prop !== undefined && bindings.namespaces.has(obj) && allowedNames.has(prop);
+  }
+  return false;
+}
+function durationToRef(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined)
+    return;
+  if (expr.type === "Identifier") {
+    const id = name(expr);
+    return id !== undefined && bindings.toFns.has(id) ? id : undefined;
+  }
+  if (expr.type === "MemberExpression" && Reflect.get(expr, "computed") !== true) {
+    const obj = name(child(expr, "object"));
+    const prop = name(child(expr, "property"));
+    if (obj !== undefined && prop !== undefined && bindings.namespaces.has(obj) && DURATION_TO_FNS.has(prop)) {
+      return `${obj}.${prop}`;
+    }
+  }
+  return;
+}
+function durationCtorInfo(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined || expr.type !== "CallExpression")
+    return;
+  if (!isDurationMember(child(expr, "callee"), bindings, DURATION_CTORS, bindings.ctors)) {
+    return;
+  }
+  const args = children(expr, "arguments");
+  const constant = args.length > 0 && args.every((arg) => {
+    const inner = unwrapExpr(arg);
+    return numberOf(inner) !== undefined || isStringLiteral(inner);
+  });
+  return { constant };
+}
+function isConstantDurationTransformStep(step, bindings) {
+  const expr = unwrapExpr(step);
+  if (expr === undefined || expr.type !== "CallExpression")
+    return false;
+  if (!isDurationMember(child(expr, "callee"), bindings, DURATION_TRANSFORMS, bindings.transforms)) {
+    return false;
+  }
+  const args = children(expr, "arguments");
+  return args.length > 0 && args.every((arg) => numberOf(arg) !== undefined || isConstantDurationExpr(arg, bindings));
+}
+function isConstantDurationExpr(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined)
+    return false;
+  if (numberOf(expr) !== undefined || isStringLiteral(expr))
+    return true;
+  if (expr.type === "Identifier") {
+    const id = name(expr);
+    return id !== undefined && bindings.constants.has(id);
+  }
+  if (expr.type === "MemberExpression" && Reflect.get(expr, "computed") !== true) {
+    const obj = name(child(expr, "object"));
+    const prop = name(child(expr, "property"));
+    if (obj !== undefined && prop !== undefined && bindings.namespaces.has(obj) && DURATION_CONSTANTS.has(prop)) {
+      return true;
+    }
+  }
+  const ctor = durationCtorInfo(expr, bindings);
+  return ctor !== undefined && ctor.constant;
+}
+function isDynamicDurationCtorExpr(node, bindings) {
+  const ctor = durationCtorInfo(node, bindings);
+  return ctor !== undefined && !ctor.constant;
+}
+function matchPipedUnwrap(input, steps, bindings) {
+  const lastStep = steps[steps.length - 1];
+  const fn = durationToRef(lastStep, bindings);
+  if (fn === undefined)
+    return;
+  const intermediate = steps.slice(0, -1);
+  const constant = isConstantDurationExpr(input, bindings) && intermediate.every((step) => isConstantDurationTransformStep(step, bindings));
+  const dynamicCtor = intermediate.length === 0 && isDynamicDurationCtorExpr(input, bindings);
+  return { fn, input, constant, dynamicCtor };
+}
+function extractDurationUnwrap(node, bindings) {
+  const expr = unwrapExpr(node);
+  if (expr === undefined || expr.type !== "CallExpression")
+    return;
+  const callee = unwrapExpr(child(expr, "callee"));
+  const args = children(expr, "arguments");
+  const directFn = durationToRef(callee, bindings);
+  if (directFn !== undefined && args.length === 1 && args[0] !== undefined) {
+    return {
+      fn: directFn,
+      input: args[0],
+      constant: isConstantDurationExpr(args[0], bindings),
+      dynamicCtor: isDynamicDurationCtorExpr(args[0], bindings)
+    };
+  }
+  if (callee?.type === "Identifier" && args.length >= 2 && args[0] !== undefined) {
+    const pipeName = name(callee);
+    if (pipeName !== undefined && bindings.pipeFns.has(pipeName)) {
+      return matchPipedUnwrap(args[0], args.slice(1), bindings);
+    }
+  }
+  if (callee?.type === "MemberExpression" && Reflect.get(callee, "computed") !== true && name(child(callee, "property")) === "pipe" && args.length >= 1) {
+    const obj = child(callee, "object");
+    if (obj !== undefined) {
+      return matchPipedUnwrap(obj, args, bindings);
+    }
+  }
+  return;
+}
+
 // packs/effect-ts/checks/src/rules/rule.ts
 var ownFile = () => null;
 var everySource = (_config, _root, sources) => sources.length;
@@ -13535,6 +14067,3088 @@ function runRule(rule, sources, config, root, today, hostRoot) {
   }
   return sources.flatMap((file) => byFile.get(file) ?? []);
 }
+
+// packs/effect-ts/checks/src/rules/habits.ts
+var backend = (sources, config) => sources.filter((file) => isServerBackend(file.path, config));
+var effectTimedTarget = (sources, config, rule, today) => sources.filter((file) => (isServerBackend(file.path, config) || isBrowserEffect(file.path, config)) && !isDeferredBrowserEffect(file.path, rule, config, today));
+var EFFECT_MODULE = /^(?:effect(?:\/|$)|@effect\/)/;
+var OTHER_SQL = /^(?:postgres|pg|bun:sqlite|slonik|mysql2|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/;
+var SQL_CLIENT = /(?:^|\.)(?:SqlClient|PgClient|SqliteClient|MysqlClient|MssqlClient|ClickhouseClient|LibsqlClient|D1Client)$/;
+var dotted = (node) => {
+  if (node === undefined)
+    return "";
+  if (node.type === "MemberExpression")
+    return `${dotted(child(node, "object"))}.${name(child(node, "property")) ?? ""}`;
+  if (node.type === "TSQualifiedName")
+    return `${dotted(child(node, "left"))}.${name(child(node, "right")) ?? ""}`;
+  return name(node) ?? "";
+};
+var typedClient = (node) => {
+  const type = child(child(node, "typeAnnotation") ?? node, "typeAnnotation");
+  return type?.type === "TSTypeReference" && SQL_CLIENT.test(dotted(child(type, "typeName")));
+};
+function clientNames(file) {
+  const names = new Set;
+  for (const node of walk(file.program)) {
+    let id;
+    if (node.type === "VariableDeclarator") {
+      const init = child(node, "init");
+      if (init?.type === "YieldExpression" && SQL_CLIENT.test(dotted(child(init, "argument"))))
+        id = child(node, "id");
+    } else if (node.type === "Identifier" && typedClient(node))
+      id = node;
+    else if (node.type === "TSPropertySignature" && typedClient(node))
+      id = child(node, "key");
+    const bound = name(id);
+    if (bound !== undefined)
+      names.add(bound);
+  }
+  return names;
+}
+function rowTypes(file) {
+  if (!file.text.includes("`"))
+    return [];
+  const tagged = [...walk(file.program)].filter((node) => node.type === "TaggedTemplateExpression" && child(node, "typeArguments") !== undefined);
+  if (tagged.length === 0)
+    return [];
+  const bound = clientNames(file);
+  const modules = specifiers(file).map(({ value }) => value);
+  const effectFile = modules.some((value) => EFFECT_MODULE.test(value)) && !modules.some((value) => OTHER_SQL.test(value));
+  const imported = new Set([...walk(file.program)].flatMap((node) => node.type === "ImportSpecifier" ? [name(child(node, "local"))] : []));
+  return tagged.filter((node) => {
+    const tag = child(node, "tag");
+    const called = tag?.type === "MemberExpression" ? name(child(tag, "property")) : name(tag);
+    return called !== undefined && (bound.has(called) || called === "sql" && effectFile && !imported.has(called));
+  });
+}
+var sqlRowType = {
+  perFile: ownFile,
+  info: {
+    id: "sql-row-type",
+    rules: ["SCH-2"],
+    summary: "\uD589\uC758 \uD0C0\uC785\uC744 \uC801\uAE30\uB9CC \uD558\uACE0 \uD480\uC9C0 \uC54A\uB294 `sql<T>` (config.sqlRowType). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
+  },
+  run: (sources, config) => backend(sources, config).flatMap((file) => rowTypes(file).map((node) => violation("sql-row-type", file, node, "the row type of this sql template is asserted and never decoded: query through SqlSchema (findAll, findOne, findOneOption, void) with a Schema for Result"))),
+  examined: (config, _root, sources) => backend(sources, config).length
+};
+var TIME_NAME = /(?:[a-z0-9](?:Ms|Millis|Milliseconds|Seconds|Secs|Sec|Minutes|Mins|Hours|Days)|_(?:MS|MILLIS|MILLISECONDS|SECONDS|SECS|SEC|MINUTES|MINS|HOURS|DAYS|ms|millis|milliseconds|seconds|secs|sec|minutes|mins|hours|days))$/;
+var POINT_IN_TIME = /(?:At|Since|Until)(?:Ms|Millis|Seconds|Sec)$|_(?:at|AT)_(?:ms|MS|seconds|SECONDS)$|epoch/i;
+var TIMED_CALLEES = new Map([
+  ["Effect.sleep", ([length]) => length],
+  ["Effect.timeout", ([first, second]) => second ?? first],
+  ["Schedule.spaced", ([length]) => length],
+  ["Schedule.exponential", ([base]) => base]
+]);
+function ofSchema(node) {
+  let current = node;
+  while (current !== undefined && (current.type === "CallExpression" || current.type === "MemberExpression"))
+    current = child(current, current.type === "CallExpression" ? "callee" : "object");
+  return name(current) === "Schema";
+}
+var PATTERN_CONTAINERS = new Set([
+  "ObjectPattern",
+  "ArrayPattern",
+  "Property",
+  "RestElement",
+  "AssignmentPattern",
+  "TSParameterProperty"
+]);
+var FUNCTION_NODES2 = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "TSDeclareFunction",
+  "TSEmptyBodyFunctionExpression"
+]);
+function isModuleLevelVariableDecl(ancestors) {
+  const parent = ancestors[ancestors.length - 1];
+  const grandparent = ancestors[ancestors.length - 2];
+  const greatGrandparent = ancestors[ancestors.length - 3];
+  if (parent?.type !== "VariableDeclaration")
+    return false;
+  if (grandparent?.type === "Program")
+    return true;
+  return grandparent?.type === "ExportNamedDeclaration" && greatGrandparent?.type === "Program";
+}
+function isInsideFunctionParams(node, ancestors) {
+  let current = node;
+  for (let index = ancestors.length - 1;index >= 0; index--) {
+    const ancestor = ancestors[index];
+    if (ancestor === undefined)
+      break;
+    if (PATTERN_CONTAINERS.has(ancestor.type)) {
+      current = ancestor;
+      continue;
+    }
+    if (FUNCTION_NODES2.has(ancestor.type)) {
+      return children(ancestor, "params").includes(current);
+    }
+    return false;
+  }
+  return false;
+}
+function isRestoredUnwrapDeclaration(node, ancestors) {
+  const [kind, id] = declared(node);
+  if (kind === undefined || id === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id)) {
+    return false;
+  }
+  if (kind === "class-property")
+    return true;
+  if (kind === "param-default")
+    return isInsideFunctionParams(node, ancestors);
+  return kind === "variable" && isModuleLevelVariableDecl(ancestors);
+}
+function declared(node) {
+  if (node.type === "VariableDeclarator")
+    return ["variable", name(child(node, "id")), child(node, "init")];
+  if (node.type === "AssignmentPattern")
+    return ["param-default", name(child(node, "left")), child(node, "right")];
+  if (node.type !== "Property" && node.type !== "PropertyDefinition")
+    return [undefined, undefined, undefined];
+  const key = child(node, "key");
+  const literal = key?.type === "Literal" ? Reflect.get(key, "value") : undefined;
+  return [
+    node.type === "Property" ? "property" : "class-property",
+    typeof literal === "string" ? literal : name(key),
+    child(node, "value")
+  ];
+}
+var numericDurationTargets = (sources, config, today) => effectTimedTarget(sources, config, "numeric-duration", today);
+function findUnwrappedObjectProperties(file, declSkip) {
+  const bindings = durationBindings(file);
+  if (bindings.namespaces.size === 0 && bindings.toFns.size === 0)
+    return [];
+  const skipAllDeclarations = declSkip === "main-thread" || declSkip === "pure-tsx";
+  if (skipAllDeclarations)
+    return [];
+  const skipMainThreadFn = declSkip === "main-thread-fn";
+  const found = [];
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type !== "Property")
+      continue;
+    if (skipMainThreadFn && isInsideMainThreadFunction(ancestors))
+      continue;
+    if (ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor)))
+      continue;
+    const [, key, valueNode] = declared(node);
+    if (key === undefined || valueNode === undefined || POINT_IN_TIME.test(key))
+      continue;
+    const unwrapped = extractDurationUnwrap(valueNode, bindings);
+    if (unwrapped === undefined || unwrapped.constant || unwrapped.dynamicCtor)
+      continue;
+    found.push({ node, key, fn: unwrapped.fn });
+  }
+  return found;
+}
+function findNumericDurations(file, declSkip) {
+  const bindings = durationBindings(file);
+  const hasDurationImport = bindings.namespaces.size > 0 || bindings.toFns.size > 0;
+  const skipAllDeclarations = declSkip === "main-thread" || declSkip === "pure-tsx";
+  const skipMainThreadFn = declSkip === "main-thread-fn";
+  const found = [];
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type === "CallExpression") {
+      const callee = calleeName(node) ?? "";
+      const length = TIMED_CALLEES.get(callee)?.(children(node, "arguments"));
+      const value = numberOf(length);
+      if (length !== undefined && value !== undefined && value > 0) {
+        found.push({
+          kind: "call",
+          node: length,
+          valueNode: length,
+          what: `the number given to ${callee}`,
+          name: undefined,
+          value,
+          callee,
+          ancestors
+        });
+        continue;
+      }
+      if (hasDurationImport) {
+        const unwrapped = extractDurationUnwrap(node, bindings);
+        if (unwrapped !== undefined && unwrapped.constant && !ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor))) {
+          found.push({
+            kind: "wrap-unwrap",
+            node,
+            valueNode: node,
+            what: unwrapped.fn,
+            name: undefined,
+            value: undefined,
+            callee: unwrapped.fn,
+            ancestors
+          });
+        }
+      }
+      continue;
+    }
+    if (skipAllDeclarations)
+      continue;
+    if (skipMainThreadFn && isInsideMainThreadFunction(ancestors))
+      continue;
+    const [kind, id, valueNode] = declared(node);
+    if (kind === undefined || id === undefined || valueNode === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id))
+      continue;
+    if (ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor)))
+      continue;
+    const value = numberOf(valueNode);
+    if (value !== undefined && value > 0) {
+      found.push({
+        kind,
+        node,
+        valueNode,
+        what: id,
+        name: id,
+        value,
+        callee: undefined,
+        ancestors
+      });
+      continue;
+    }
+    if (hasDurationImport && isRestoredUnwrapDeclaration(node, ancestors)) {
+      const unwrapped = extractDurationUnwrap(valueNode, bindings);
+      if (unwrapped !== undefined && !unwrapped.constant && !unwrapped.dynamicCtor) {
+        found.push({
+          kind: "restored-unwrap",
+          node,
+          valueNode,
+          what: id,
+          name: id,
+          value: undefined,
+          callee: unwrapped.fn,
+          ancestors
+        });
+      }
+    }
+  }
+  return found;
+}
+var numericDuration = {
+  perFile: ownFile,
+  info: {
+    id: "numeric-duration",
+    rules: ["SCHED-10"],
+    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790, `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790, \uC0C1\uC218 `Duration` \uC989\uC2DC \uB798\uD551-\uD574\uC81C \uBC0F \uC0C1\uC218\xB7\uAE30\uBCF8\uAC12 \uC7AC\uC800\uC7A5 (config.numericDuration). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
+  },
+  run: (sources, config, _root, today) => numericDurationTargets(sources, config, today).flatMap((file) => findNumericDurations(file, numericDurationBrowserEffectDeclSkip(file, config)).map(({ kind, node, what }) => violation("numeric-duration", file, node, kind === "wrap-unwrap" ? `${what} wraps a constant Duration only to unwrap it back to a number: store the Duration value and call Duration.toMillis only where an external API takes a number` : kind === "restored-unwrap" ? `${what} unwraps a Duration back into a number constant or default: keep the Duration value and call Duration.toMillis only where an external API takes a number` : `${what} is a length of time written as a number: store a Duration (\`Duration.seconds(30)\`), and call Duration.toMillis only where an external API takes a number`))),
+  examined: (config, _root, sources, today) => numericDurationTargets(sources, config, today).length
+};
+var ATTEMPTS = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
+var LOOPS = new Set([
+  "ForStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForOfStatement",
+  "ForInStatement"
+]);
+var FUNCTIONS = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression"
+]);
+var lastName = (node) => node?.type === "MemberExpression" ? name(child(node, "property")) : name(node);
+function counters(loop) {
+  const each = loop.type === "ForOfStatement" || loop.type === "ForInStatement";
+  const head = each ? [child(loop, "left")] : [child(loop, "init"), child(loop, "test"), child(loop, "update")];
+  const nodes = head.flatMap((part) => part === undefined ? [] : [...walk(part)]);
+  const body = child(loop, "body");
+  const counted = each || body === undefined ? [] : [...walk(body)].flatMap((node) => {
+    if (node.type === "UpdateExpression")
+      return [lastName(child(node, "argument"))];
+    const operator = node.type === "AssignmentExpression" ? Reflect.get(node, "operator") : undefined;
+    return operator === "+=" || operator === "-=" ? [lastName(child(node, "left"))] : [];
+  });
+  return [...nodes.map((node) => name(node)), ...counted].filter((one) => one !== undefined);
+}
+function yields(node) {
+  const pending = [node];
+  for (let next = pending.pop();next !== undefined; next = pending.pop()) {
+    if (next.type === "YieldExpression" && Reflect.get(next, "delegate") === true)
+      return true;
+    if (FUNCTIONS.has(next.type))
+      continue;
+    for (const value of Object.values(next))
+      for (const one of Array.isArray(value) ? value : [value])
+        if (isNode(one))
+          pending.push(one);
+  }
+  return false;
+}
+function handRetries(file) {
+  if (!file.text.includes("yield*"))
+    return [];
+  return [...walk(file.program)].filter((node) => {
+    if (!LOOPS.has(node.type) || !counters(node).some((counter) => ATTEMPTS.test(counter)))
+      return false;
+    const body = child(node, "body");
+    return body !== undefined && yields(body);
+  });
+}
+var handRetry = {
+  perFile: ownFile,
+  info: {
+    id: "hand-retry",
+    rules: ["SCHED-3"],
+    summary: "\uD69F\uC218(`attempt`\xB7`tries`\xB7`retries`)\uB97C \uC190\uC73C\uB85C \uC138\uBA70 Effect\uB97C \uB418\uD480\uC774\uD558\uB294 \uBC18\uBCF5\uBB38 (config.handRetry). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
+  },
+  run: (sources, config, _root, today) => effectTimedTarget(sources, config, "hand-retry", today).flatMap((file) => handRetries(file).map((node) => violation("hand-retry", file, node, "this loop counts attempts around an effect: Effect.retry or Effect.retryOrElse with a Schedule (`Effect.retry({ times, while })`)"))),
+  examined: (config, _root, sources, today) => effectTimedTarget(sources, config, "hand-retry", today).length
+};
+var HABIT_CHECKS = [
+  [sqlRowType, "sqlRowType"],
+  [numericDuration, "numericDuration"],
+  [handRetry, "handRetry"]
+];
+
+// packs/effect-ts/checks/src/fix-numeric-duration-plan.ts
+var UNIT_MS = {
+  millis: 1,
+  seconds: 1000,
+  minutes: 60000,
+  hours: 3600000,
+  days: 86400000
+};
+var TO_UNIT_FN = {
+  millis: "toMillis",
+  seconds: "toSeconds",
+  minutes: "toMinutes",
+  hours: "toHours",
+  days: "toDays"
+};
+var UNIT_ORDER = ["days", "hours", "minutes", "seconds", "millis"];
+var UNIT_SUFFIXES = [
+  [
+    /(?:[a-z0-9](?:Ms|Millis|Milliseconds)|_(?:MS|MILLIS|MILLISECONDS|ms|millis|milliseconds))$/,
+    "millis"
+  ],
+  [/(?:[a-z0-9](?:Seconds|Secs|Sec)|_(?:SECONDS|SECS|SEC|seconds|secs|sec))$/, "seconds"],
+  [/(?:[a-z0-9](?:Minutes|Mins)|_(?:MINUTES|MINS|minutes|mins))$/, "minutes"],
+  [/(?:[a-z0-9]Hours|_(?:HOURS|hours))$/, "hours"],
+  [/(?:[a-z0-9]Days|_(?:DAYS|days))$/, "days"]
+];
+function unitFromName(identifier) {
+  for (const [pattern, unit] of UNIT_SUFFIXES) {
+    if (pattern.test(identifier))
+      return unit;
+  }
+  return;
+}
+function formatDurationCall(value, unit, durationIdent) {
+  const totalMs = value * UNIT_MS[unit];
+  if (Number.isSafeInteger(totalMs) && totalMs > 0) {
+    for (const candidate of UNIT_ORDER) {
+      const divisor = UNIT_MS[candidate];
+      if (totalMs % divisor === 0) {
+        return `${durationIdent}.${candidate}(${totalMs / divisor})`;
+      }
+    }
+  }
+  return `${durationIdent}.${unit}(${value})`;
+}
+function hasExplicitTypeAnnotation(finding) {
+  if (finding.kind !== "variable")
+    return false;
+  const id = child(finding.node, "id");
+  return id !== undefined && child(id, "typeAnnotation") !== undefined;
+}
+var VALUE_TS_WRAPPERS = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression"
+]);
+var SKIP_TYPE_CONTAINERS = new Set([
+  "TSTypeAnnotation",
+  "TSTypeParameterDeclaration",
+  "TSTypeParameterInstantiation",
+  "TSTypeAliasDeclaration",
+  "TSInterfaceDeclaration",
+  "TSDeclareFunction",
+  "TSTypeLiteral",
+  "TSTypeReference",
+  "TSQualifiedName"
+]);
+var TRANSPARENT_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+  "TSNonNullExpression"
+]);
+function wouldLandInRestoredUnwrapTarget(node, ancestors) {
+  let expr = node;
+  let index = ancestors.length - 1;
+  while (index >= 0) {
+    const ancestor = ancestors[index];
+    if (ancestor === undefined || !TRANSPARENT_WRAPPERS.has(ancestor.type))
+      break;
+    expr = ancestor;
+    index--;
+  }
+  const holder = ancestors[index];
+  if (holder === undefined)
+    return false;
+  const holderAncestors = ancestors.slice(0, index);
+  if (!isRestoredUnwrapDeclaration(holder, holderAncestors))
+    return false;
+  if (holder.type === "VariableDeclarator")
+    return child(holder, "init") === expr;
+  if (holder.type === "PropertyDefinition")
+    return child(holder, "value") === expr;
+  if (holder.type === "AssignmentPattern")
+    return child(holder, "right") === expr;
+  return false;
+}
+function isInTypeContext(ancestors, node) {
+  let current = node;
+  for (let index = ancestors.length - 1;index >= 0; index--) {
+    const ancestor = ancestors[index];
+    if (ancestor === undefined)
+      continue;
+    if (SKIP_TYPE_CONTAINERS.has(ancestor.type))
+      return true;
+    if (ancestor.type.startsWith("TS")) {
+      if (VALUE_TS_WRAPPERS.has(ancestor.type) && child(ancestor, "expression") === current) {
+        current = ancestor;
+        continue;
+      }
+      if (ancestor.type === "TSEnumMember" && child(ancestor, "initializer") === current) {
+        current = ancestor;
+        continue;
+      }
+      return true;
+    }
+    current = ancestor;
+  }
+  return false;
+}
+function isValueReference(parent, grandparent, node) {
+  if (parent === undefined)
+    return false;
+  if (parent.type === "VariableDeclarator" && child(parent, "id") === node)
+    return false;
+  if (parent.type === "MemberExpression" && child(parent, "property") === node && Reflect.get(parent, "computed") !== true) {
+    return false;
+  }
+  if (parent.type === "Property") {
+    const computed = Reflect.get(parent, "computed") === true;
+    const shorthand = Reflect.get(parent, "shorthand") === true;
+    if (grandparent?.type === "ObjectPattern")
+      return false;
+    if (!computed && child(parent, "key") === node)
+      return false;
+    if (shorthand && child(parent, "value") === node)
+      return true;
+  }
+  if ((parent.type === "PropertyDefinition" || parent.type === "MethodDefinition") && child(parent, "key") === node && Reflect.get(parent, "computed") !== true) {
+    return false;
+  }
+  if ((parent.type === "FunctionDeclaration" || parent.type === "FunctionExpression" || parent.type === "ClassDeclaration" || parent.type === "ClassExpression") && child(parent, "id") === node) {
+    return false;
+  }
+  if (parent.type === "ImportSpecifier" || parent.type === "ImportDefaultSpecifier" || parent.type === "ImportNamespaceSpecifier" || parent.type === "ExportSpecifier" || parent.type === "LabeledStatement" || parent.type === "BreakStatement" || parent.type === "ContinueStatement" || parent.type === "MetaProperty") {
+    return false;
+  }
+  return true;
+}
+function analyzeTopLevelConst(file, ident, unit, durationIdent) {
+  let exported = false;
+  let usedInTypeQuery = false;
+  let mutated = false;
+  let wouldCreateRestoredUnwrap = false;
+  const uses = [];
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type === "ExportSpecifier") {
+      if (name(child(node, "local")) === ident)
+        exported = true;
+      continue;
+    }
+    if (node.type === "ExportDefaultDeclaration") {
+      const decl = child(node, "declaration");
+      if (decl?.type === "Identifier" && name(decl) === ident)
+        exported = true;
+      continue;
+    }
+    if (node.type === "TSTypeQuery") {
+      const exprName = child(node, "exprName");
+      if (exprName?.type === "Identifier" && name(exprName) === ident)
+        usedInTypeQuery = true;
+      continue;
+    }
+    if (node.type !== "Identifier" || name(node) !== ident)
+      continue;
+    const parent = ancestors[ancestors.length - 1];
+    const grandparent = ancestors[ancestors.length - 2];
+    if (parent?.type === "TSTypeQuery" && child(parent, "exprName") === node) {
+      usedInTypeQuery = true;
+      continue;
+    }
+    if (isInTypeContext(ancestors, node))
+      continue;
+    if (!isValueReference(parent, grandparent, node))
+      continue;
+    if (parent?.type === "AssignmentExpression" && child(parent, "left") === node || parent?.type === "UpdateExpression") {
+      mutated = true;
+      continue;
+    }
+    if (parent?.type === "Property" && Reflect.get(parent, "shorthand") === true && grandparent?.type === "ObjectExpression") {
+      uses.push({ kind: "shorthand-prop", node, container: parent });
+      continue;
+    }
+    if (parent?.type === "CallExpression") {
+      const callee = calleeName(parent) ?? "";
+      const args = children(parent, "arguments");
+      if (unit === "millis" && TIMED_CALLEES.get(callee)?.(args) === node) {
+        uses.push({ kind: "timed-arg", node, container: parent });
+        continue;
+      }
+      if (callee === `${durationIdent}.${unit}` && args.length === 1 && args[0] === node) {
+        uses.push({ kind: "same-unit-duration-ctor", node, container: parent });
+        continue;
+      }
+    }
+    if (wouldLandInRestoredUnwrapTarget(node, ancestors)) {
+      wouldCreateRestoredUnwrap = true;
+    }
+    uses.push({ kind: "value", node });
+  }
+  return { exported, usedInTypeQuery, mutated, wouldCreateRestoredUnwrap, uses };
+}
+function isTopLevelConst(finding) {
+  if (finding.kind !== "variable")
+    return false;
+  const parent = finding.ancestors[finding.ancestors.length - 1];
+  const grandparent = finding.ancestors[finding.ancestors.length - 2];
+  return parent?.type === "VariableDeclaration" && Reflect.get(parent, "kind") === "const" && grandparent?.type === "Program";
+}
+function planFileFix(file, findings, options = {}) {
+  if (findings.length === 0) {
+    return { path: file.path, rewrites: 0, skipped: [], changed: false, text: file.text };
+  }
+  if (options.canImportEffect === false) {
+    const reason = options.skipReason ?? "no-effect-dependency";
+    return {
+      path: file.path,
+      rewrites: 0,
+      skipped: findings.map((finding) => ({
+        line: lineOf(file.text, finding.node.start),
+        what: finding.what,
+        reason
+      })),
+      changed: false,
+      text: file.text
+    };
+  }
+  const bindingCounts = countAllBindings(file);
+  const importPlan = planDurationImport(file, bindingCounts);
+  const durationIdent = importPlan.ident;
+  const edits = [];
+  const skipped = [];
+  let rewrites = 0;
+  for (const finding of findings) {
+    if (finding.kind === "call" && finding.value !== undefined) {
+      edits.push({
+        start: finding.valueNode.start,
+        end: finding.valueNode.end,
+        replacement: formatDurationCall(finding.value, "millis", durationIdent)
+      });
+      rewrites++;
+      continue;
+    }
+    if (finding.kind === "wrap-unwrap") {
+      skipped.push({
+        line: lineOf(file.text, finding.node.start),
+        what: finding.what,
+        reason: "wrapped-numeric-duration"
+      });
+      continue;
+    }
+    if (finding.kind === "restored-unwrap") {
+      skipped.push({
+        line: lineOf(file.text, finding.node.start),
+        what: finding.what,
+        reason: "restored-duration-unwrap"
+      });
+      continue;
+    }
+    const ident = finding.name;
+    const unit = ident === undefined ? undefined : unitFromName(ident);
+    if (ident === undefined || unit === undefined || finding.value === undefined) {
+      skipped.push({
+        line: lineOf(file.text, finding.node.start),
+        what: finding.what,
+        reason: "unknown-unit"
+      });
+      continue;
+    }
+    if (isTopLevelConst(finding) && !hasExplicitTypeAnnotation(finding) && (bindingCounts.get(ident) ?? 0) === 1) {
+      const analysis = analyzeTopLevelConst(file, ident, unit, durationIdent);
+      const hasDurationUse = analysis.uses.some((use) => use.kind === "timed-arg" || use.kind === "same-unit-duration-ctor");
+      if (hasDurationUse && !analysis.exported && !analysis.usedInTypeQuery && !analysis.mutated && !analysis.wouldCreateRestoredUnwrap) {
+        edits.push({
+          start: finding.valueNode.start,
+          end: finding.valueNode.end,
+          replacement: formatDurationCall(finding.value, unit, durationIdent)
+        });
+        for (const use of analysis.uses) {
+          if (use.kind === "timed-arg")
+            continue;
+          if (use.kind === "same-unit-duration-ctor" && use.container !== undefined) {
+            edits.push({ start: use.container.start, end: use.container.end, replacement: ident });
+          } else if (use.kind === "shorthand-prop" && use.container !== undefined) {
+            edits.push({
+              start: use.container.start,
+              end: use.container.end,
+              replacement: `${ident}: ${durationIdent}.${TO_UNIT_FN[unit]}(${ident})`
+            });
+          } else {
+            edits.push({
+              start: use.node.start,
+              end: use.node.end,
+              replacement: `${durationIdent}.${TO_UNIT_FN[unit]}(${ident})`
+            });
+          }
+        }
+        rewrites++;
+        continue;
+      }
+    }
+    skipped.push({
+      line: lineOf(file.text, finding.node.start),
+      what: finding.what,
+      reason: "needs-duration-refactor"
+    });
+  }
+  if (rewrites === 0) {
+    return { path: file.path, rewrites: 0, skipped, changed: false, text: file.text };
+  }
+  if (importPlan.edit !== undefined)
+    edits.push(importPlan.edit);
+  const ordered = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
+  for (let index = 1;index < ordered.length; index++) {
+    const newer = ordered[index - 1];
+    const older = ordered[index];
+    if (newer !== undefined && older !== undefined && older.end > newer.start) {
+      throw new Unavailable("OVERLAPPING_EDITS", `${file.path}: overlapping edits at ${older.start}..${older.end} and ${newer.start}..${newer.end}`);
+    }
+  }
+  let text = file.text;
+  for (const edit of ordered) {
+    text = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  }
+  const verified = parseSync2(file.path, text, { preserveParens: false });
+  const parseError = verified.errors[0];
+  if (parseError !== undefined) {
+    throw new Unavailable("FIX_PARSE_FAILED", `${file.path}: rewritten source failed to parse: ${parseError.message}`);
+  }
+  return { path: file.path, rewrites, skipped, changed: text !== file.text, text };
+}
+
+// packs/effect-ts/checks/src/rules/layers.ts
+import { posix as posix8 } from "path";
+var BARREL_FILE = /^index(?:\.(?:[mc]?[jt]sx?))?$/;
+function moduleRoot(path, boundaries) {
+  if (boundaries.length === 0)
+    return;
+  const parts = path.split("/");
+  for (const pattern of boundaries) {
+    const glob = globOf(pattern);
+    for (let len = 1;len < parts.length; len++) {
+      const prefix = parts.slice(0, len).join("/");
+      if (glob.match(prefix))
+        return prefix;
+    }
+  }
+  return;
+}
+var layerOfPath = (layers, path) => layers.find((layer) => inScope(path, layer.paths));
+var admitsImport = (layers, path, specifier) => {
+  if (layers.length === 0)
+    return true;
+  const own = layerOfPath(layers, path);
+  if (own === undefined || own.empty)
+    return false;
+  const name = externalName(specifier);
+  const listed = (globs) => globs.some((glob) => globOf(glob).match(name));
+  return (own.externals.allow === undefined || listed(own.externals.allow)) && !listed(own.externals.deny);
+};
+var inOneUnit = (layers, a, b) => {
+  const own = layerOfPath(layers, a);
+  if (own === undefined || own.empty || own !== layerOfPath(layers, b))
+    return false;
+  return !(own.isolated || own.barrelOnly) || isolationUnit(own, a) === isolationUnit(own, b);
+};
+function layerOfPackage(layers, specifier) {
+  let best;
+  for (const layer of layers)
+    for (const entry of layer.packages)
+      if ((specifier === entry || specifier.startsWith(`${entry}/`)) && entry.length > (best?.length ?? -1))
+        best = { layer, length: entry.length };
+  return best?.layer;
+}
+function barrelDir(layer, path) {
+  const glob = layer.paths.find((candidate) => globOf(candidate).match(path));
+  if (glob === undefined)
+    return;
+  const segments = glob.split("/");
+  if (segments.at(-1) !== "**")
+    return posix8.dirname(path);
+  const prefixGlob = segments.slice(0, -1).join("/");
+  if (prefixGlob === "")
+    return ".";
+  const parts = path.split("/");
+  for (let length = 1;length < parts.length; length++) {
+    const prefix = parts.slice(0, length).join("/");
+    if (globOf(prefixGlob).match(prefix))
+      return prefix;
+  }
+  return;
+}
+function isBarrelTarget(layer, targetPath) {
+  const dir = barrelDir(layer, targetPath);
+  if (dir === undefined)
+    return false;
+  const rel = dir === "." ? targetPath : posix8.relative(dir, targetPath);
+  return !rel.includes("/") && BARREL_FILE.test(rel);
+}
+function expectedBarrelHint(target, targetPath, value) {
+  if (targetPath === undefined) {
+    const entry = target.packages.find((pkg) => value === pkg || value.startsWith(`${pkg}/`));
+    return entry ?? packageOf(value);
+  }
+  const dir = barrelDir(target, targetPath);
+  return dir === undefined || dir === "." ? "index.ts" : `${dir}/index.ts`;
+}
+var layerImports = {
+  info: {
+    id: "layer-imports",
+    rules: ["ENF-4", "ARC-1", "ARC-14"],
+    summary: "\uB808\uC774\uC5B4\uAC00 \uD5C8\uC6A9\uD558\uC9C0 \uC54A\uC740 \uB808\uC774\uC5B4\xB7\uC678\uBD80 \uBAA8\uB4C8 import, \uACC4\uCE35 \uBBF8\uC18C\uC18D \uC18C\uC2A4 \uD30C\uC77C, isolated \uB2E8\uC704 \uAC04 import, barrelOnly \uB0B4\uBD80 \uACBD\uB85C import, moduleBoundary \uD6A1\uB2E8 \uC0C1\uB300 import, \uC790\uAE30 \uD328\uD0A4\uC9C0 \uC774\uB984 import"
+  },
+  run: (sources, config, root) => {
+    const layers = config.layers;
+    const boundaries = config.moduleBoundary ?? [];
+    const forbidSelfPackage = config.forbidSelfPackageImport ?? false;
+    const packageNames = new Map;
+    if (layers.length === 0)
+      return [];
+    const resolve = importResolver(root);
+    const placed = new Map;
+    const layerAt = (path) => {
+      if (!placed.has(path))
+        placed.set(path, layerOfPath(layers, path));
+      return placed.get(path);
+    };
+    return sources.flatMap((file) => {
+      const own = layerAt(file.path);
+      if (own === undefined)
+        return [
+          {
+            check: "layer-imports",
+            path: file.path,
+            line: 1,
+            message: `${file.path} belongs to no layer: add it to a layer's paths in .agent-packs.yaml (layers/declared-in-config)`
+          }
+        ];
+      if (own.empty)
+        return [
+          {
+            check: "layer-imports",
+            path: file.path,
+            line: 1,
+            message: `${file.path} is in layer ${own.name}, which holds no source file: move the code out of ${own.paths.join(", ")}, or take the app out of that layer in .agent-packs.yaml once it gains the part`
+          }
+        ];
+      const srcModule = moduleRoot(file.path, boundaries);
+      return specifiers(file).flatMap(({ node, value, typeOnly }) => {
+        if (typeOnly && own.allowTypeImports)
+          return [];
+        const at = { check: "layer-imports", path: file.path, line: lineOf(file.text, node.start) };
+        let target;
+        let targetPath;
+        const to = resolve(file.path, value, typeOnly);
+        if (to.kind === "nowhere")
+          return [{ ...at, message: `${own.name} imports ${value}: ${to.why}, so its layer is not judged: fix the path or the "imports" (layers/declared-in-config)` }];
+        const specifier = to.kind === "package" ? to.specifier : value;
+        if (to.kind === "place") {
+          const resolvedOnDisk = to.file;
+          let resolved = to.path;
+          if (srcModule !== undefined && isCodeTarget(resolvedOnDisk, resolved) && resolved !== srcModule && !resolved.startsWith(`${srcModule}/`)) {
+            return [
+              {
+                ...at,
+                message: `${own.name} imports ${value} (${resolved}): ${value.startsWith(".") ? "relative import" : "import"} crosses module boundary ${srcModule}; import through its package entry instead (layers/declared-in-config)`
+              }
+            ];
+          }
+          target = layerAt(resolved);
+          if (target === undefined && resolvedOnDisk === undefined && !/\.[a-z0-9]+$/i.test(posix8.basename(resolved))) {
+            const barrelCandidate = `${resolved}/index.ts`;
+            const barrelLayer = layerAt(barrelCandidate);
+            if (barrelLayer !== undefined) {
+              resolved = barrelCandidate;
+              target = barrelLayer;
+            }
+          }
+          if (target === undefined) {
+            return isCodeTarget(resolvedOnDisk, resolved) ? [{ ...at, message: `${own.name} imports ${value} (${resolved}), which belongs to no layer: add it to a layer's paths in .agent-packs.yaml (layers/declared-in-config)` }] : [];
+          }
+          targetPath = resolved;
+        } else {
+          if (forbidSelfPackage) {
+            const ownPkg = packageNameOf(root, file.path, packageNames);
+            if (ownPkg !== undefined && packageOf(specifier) === ownPkg) {
+              const instead = resolve(file.path, "#/_", false).kind === "place" ? "`#/\u2026`" : "a relative import";
+              return [
+                {
+                  ...at,
+                  message: `${own.name} imports ${value}: file inside package ${ownPkg} may not import its own package by name; use ${instead} instead (layers/declared-in-config)`
+                }
+              ];
+            }
+          }
+          target = layerOfPackage(layers, specifier);
+        }
+        if (target !== undefined) {
+          if (target.name === own.name) {
+            const same = targetPath === undefined ? packageOf(specifier) === packageNameOf(root, file.path, packageNames) : isolationUnit(own, targetPath) === isolationUnit(own, file.path);
+            if (same)
+              return [];
+            if (own.isolated)
+              return [{ ...at, message: `${own.name} is isolated: ${file.path} imports ${value}, another unit of ${own.name}; units of ${own.name} may not import each other` }];
+            if (own.barrelOnly) {
+              const allowed = targetPath === undefined ? target.packages.includes(specifier) : isBarrelTarget(target, targetPath);
+              if (!allowed)
+                return [
+                  {
+                    ...at,
+                    message: `${own.name} imports ${value} (${target.name}): ${target.name} is barrelOnly; import through the unit's public barrel (${expectedBarrelHint(target, targetPath, value)}) instead (ARC-14)`
+                  }
+                ];
+            }
+            return [];
+          }
+          if (!own.mayImport.includes(target.name)) {
+            const allowed = own.mayImport.length === 0 ? "no other layer" : own.mayImport.join(", ");
+            return [{ ...at, message: `${own.name} imports ${value} (${target.name}): ${own.name} may import ${allowed}` }];
+          }
+          if (target.barrelOnly) {
+            const allowed = targetPath === undefined ? target.packages.includes(specifier) : isBarrelTarget(target, targetPath);
+            if (!allowed)
+              return [
+                {
+                  ...at,
+                  message: `${own.name} imports ${value} (${target.name}): ${target.name} is barrelOnly; import through the unit's public barrel (${expectedBarrelHint(target, targetPath, value)}) instead (ARC-14)`
+                }
+              ];
+          }
+          return [];
+        }
+        const name = externalName(specifier);
+        const allowedBy = own.externals.allow;
+        if (allowedBy !== undefined && !allowedBy.some((glob) => globOf(glob).match(name)))
+          return [{ ...at, message: `${own.name} imports ${value}: ${own.name} may import only ${allowedBy.join(", ")} from outside` }];
+        if (own.externals.deny.some((glob) => globOf(glob).match(name)))
+          return [{ ...at, message: `${own.name} imports ${value}: ${own.name} reaches outside only through ports` }];
+        return [];
+      });
+    });
+  },
+  examined: (config, _root, sources) => config.layers.length === 0 ? 0 : sources.length
+};
+
+// packs/effect-ts/checks/src/fix-numeric-duration.ts
+function canImportEffectInFile(root, file, config, manifestCache) {
+  if (config.layers.length > 0 && !admitsImport(config.layers, file.path, "effect")) {
+    return { ok: false, reason: "layer-forbids-effect" };
+  }
+  if (specifiers(file).some(({ value, typeOnly, names }) => packageOf(value) === "effect" && !typeOnly && (names === undefined || names.some((entry) => !entry.typeOnly)))) {
+    return { ok: true };
+  }
+  const resolvedRoot = resolve3(root);
+  for (let dir = dirname5(join19(resolvedRoot, file.path));; dir = dirname5(dir)) {
+    const pkgPath = join19(dir, "package.json");
+    if (existsSync2(pkgPath)) {
+      let json = manifestCache.get(pkgPath);
+      if (json === undefined) {
+        try {
+          json = record2(parseJsonc(readFileSync2(pkgPath, "utf8")));
+        } catch (error) {
+          const rel = relative6(resolvedRoot, pkgPath).replaceAll("\\", "/");
+          throw new Unavailable("MANIFEST_UNREADABLE", `${rel} cannot be parsed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        manifestCache.set(pkgPath, json);
+      }
+      const deps = record2(json["dependencies"]);
+      const peers = record2(json["peerDependencies"]);
+      if (typeof deps["effect"] === "string" || typeof peers["effect"] === "string") {
+        return { ok: true };
+      }
+      const isRoot = resolve3(dir) === resolvedRoot;
+      const hasWorkspaces = json["workspaces"] !== undefined;
+      if (isRoot && !hasWorkspaces) {
+        const devDeps = record2(json["devDependencies"]);
+        if (typeof devDeps["effect"] === "string")
+          return { ok: true };
+      }
+      return { ok: false, reason: "no-effect-dependency" };
+    }
+    if (resolve3(dir) === resolvedRoot || dir === dirname5(dir))
+      break;
+  }
+  return { ok: false, reason: "no-effect-dependency" };
+}
+function loadFixConfig(root) {
+  const entry = readPackEntry(root, "effect-ts");
+  const parsed = CONFIG_SCHEMA.safeParse(entry.config ?? {});
+  if (!parsed.success) {
+    const why = parsed.error.issues.map((issue) => `config${issue.path.length === 0 ? "" : `/${issue.path.join("/")}`} ${issue.message}`).join("; ");
+    throw new Unavailable("CONFIG_INVALID", `packs.effect-ts.config: ${why}`);
+  }
+  return parsed.data;
+}
+function normalizeFilterPath(root, raw) {
+  const full = resolve3(root, raw);
+  const rel = relative6(root, full).replaceAll("\\", "/");
+  if (rel === "..")
+    throw new Unavailable("PATH_OUTSIDE_ROOT", `${raw} is outside ${root}`);
+  if (rel.startsWith("../"))
+    throw new Unavailable("PATH_OUTSIDE_ROOT", `${raw} is outside ${root}`);
+  return rel === "." ? "" : rel.replace(/\/+$/, "");
+}
+function fixNumericDuration(rootInput, options) {
+  const root = resolve3(rootInput);
+  const config = loadFixConfig(root);
+  const rawPaths = options.paths ?? [];
+  const filters = [];
+  let includeAll = rawPaths.length === 0;
+  for (const raw of rawPaths) {
+    const normalized = normalizeFilterPath(root, raw);
+    const targetPath = normalized === "" ? root : join19(root, normalized);
+    if (statSync(targetPath, { throwIfNoEntry: false }) === undefined) {
+      throw new Unavailable("PATH_NOT_FOUND", `${raw} does not exist under ${root}`);
+    }
+    if (normalized === "")
+      includeAll = true;
+    else
+      filters.push(normalized);
+  }
+  const sources = loadSources(root, config.roots, config.exclude);
+  const targets = numericDurationTargets(sources, config, options.today).filter((file) => includeAll || filters.some((filter) => file.path === filter || file.path.startsWith(`${filter}/`)));
+  const manifestCache = new Map;
+  const skipped = [];
+  const unwrappedObjectProperties = [];
+  const files = [];
+  let rewrites = 0;
+  for (const file of targets) {
+    const declSkip = numericDurationBrowserEffectDeclSkip(file, config);
+    for (const item of findUnwrappedObjectProperties(file, declSkip)) {
+      unwrappedObjectProperties.push({
+        path: file.path,
+        line: lineOf(file.text, item.node.start),
+        key: item.key,
+        fn: item.fn
+      });
+    }
+    const findings = findNumericDurations(file, declSkip);
+    if (findings.length === 0)
+      continue;
+    const eligibility = canImportEffectInFile(root, file, config, manifestCache);
+    const plan = planFileFix(file, findings, {
+      canImportEffect: eligibility.ok,
+      ...eligibility.reason === undefined ? {} : { skipReason: eligibility.reason }
+    });
+    for (const item of plan.skipped)
+      skipped.push({ path: file.path, ...item });
+    if (!plan.changed)
+      continue;
+    if (options.write) {
+      writeFileSync4(join19(root, file.path), plan.text, "utf8");
+    }
+    rewrites += plan.rewrites;
+    files.push({ path: file.path, rewrites: plan.rewrites, written: options.write });
+  }
+  return {
+    root,
+    write: options.write,
+    examined: targets.length,
+    filesChanged: files.length,
+    rewrites,
+    skipped,
+    unwrappedObjectProperties,
+    files
+  };
+}
+var USAGE2 = "usage: pack-effect-ts fix numeric-duration [--root DIR] [--write] [--json] [<path>...]";
+function parseFixArgs(argv) {
+  let root = process.cwd();
+  let write = false;
+  let json = false;
+  let help = false;
+  const positional = [];
+  for (let at = 0;at < argv.length; at++) {
+    const arg = argv[at] ?? "";
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--write") {
+      write = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--root") {
+      const value = argv[++at];
+      if (value === undefined)
+        throw new Unavailable("USAGE", `--root needs a value. ${USAGE2}`);
+      root = value;
+    } else if (arg.startsWith("--root=")) {
+      root = arg.slice("--root=".length);
+    } else if (arg.startsWith("-")) {
+      throw new Unavailable("USAGE", `${arg} is not an option. ${USAGE2}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  const [rule, ...paths] = positional;
+  return { rule, root, write, json, help, paths };
+}
+function runFixCommand(argv, version) {
+  let jsonMode = argv.includes("--json");
+  const meta = { tool: "pack-effect-ts", toolVersion: version, command: "fix numeric-duration" };
+  try {
+    const parsed = parseFixArgs(argv);
+    jsonMode = parsed.json;
+    if (parsed.help || parsed.rule === undefined) {
+      if (parsed.help) {
+        console.log(USAGE2);
+        return 0;
+      }
+      throw new Unavailable("USAGE", USAGE2);
+    }
+    if (parsed.rule !== "numeric-duration") {
+      throw new Unavailable("UNKNOWN_FIX_RULE", `unknown fix rule "${parsed.rule}": supported rules: numeric-duration. ${USAGE2}`);
+    }
+    const result = fixNumericDuration(parsed.root, {
+      write: parsed.write,
+      paths: parsed.paths
+    });
+    if (parsed.json) {
+      console.log(envelope(meta, true, { data: result }));
+      return 0;
+    }
+    for (const file of result.files) {
+      console.log(`${file.written ? "wrote" : "would-write"} ${file.path} (${file.rewrites} rewrite(s))`);
+    }
+    for (const item of result.skipped) {
+      console.error(`skipped ${item.path}:${item.line} ${item.what} (${item.reason})`);
+    }
+    for (const item of result.unwrappedObjectProperties) {
+      console.error(`object-prop-unwrap ${item.path}:${item.line} ${item.key} (${item.fn})`);
+    }
+    const verb = result.write ? "wrote" : "would write";
+    const extra = [
+      result.skipped.length === 0 ? undefined : `${result.skipped.length} remaining`,
+      result.unwrappedObjectProperties.length === 0 ? undefined : `${result.unwrappedObjectProperties.length} object-prop-unwrap(s)`
+    ].filter((part) => part !== undefined);
+    console.error(`pack-effect-ts fix numeric-duration: ${result.examined} examined, ${result.rewrites} rewrite(s) across ${result.filesChanged} file(s) (${verb})${extra.length === 0 ? "" : `, ${extra.join(", ")}`}`);
+    return 0;
+  } catch (error) {
+    const code = error instanceof Unavailable ? error.code : "INTERNAL";
+    const message = error instanceof Error ? error.message : String(error);
+    if (jsonMode) {
+      console.log(envelope(meta, false, { error: { code, message } }));
+    } else {
+      console.error(`pack-effect-ts fix: ${code}: ${message}`);
+    }
+    return 2;
+  }
+}
+
+// packs/effect-ts/checks/src/pack.ts
+import { join as join36, posix as posix18 } from "path";
+
+// packs/effect-ts/checks/src/rules/internal-lint.ts
+var INTERNAL_LINT_RULES = [];
+var INTERNAL_LINT_NON_BASELINABLE = [];
+var INTERNAL_LINT_PROBES = [];
+
+// packs/effect-ts/checks/src/rules/language-service.ts
+import { dirname as dirname7, join as join22, posix as posix11, resolve as resolve5 } from "path";
+
+// packs/effect-ts/checks/src/effect-tsgo-rules.ts
+import { existsSync as existsSync9, readFileSync as readFileSync11, statSync as statSync4 } from "fs";
+import { dirname as dirname6, join as join20, resolve as resolve4 } from "path";
+import { fileURLToPath } from "url";
+var VALID_EFFECT_SEVERITIES = {
+  error: "error",
+  warning: "warning",
+  suggestion: "suggestion",
+  message: "message",
+  off: "off"
+};
+var field2 = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
+var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isFile2 = (filePath) => existsSync9(filePath) && statSync4(filePath).isFile();
+function toEffectTsgoRuleName(diagnosticKey) {
+  const kebab = diagnosticKey.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").toLowerCase();
+  return `effecttsgo/${kebab}`;
+}
+function parseEffectSeverity(diagnosticKey, severity) {
+  if (typeof severity === "string") {
+    const parsed = VALID_EFFECT_SEVERITIES[severity];
+    if (parsed !== undefined)
+      return parsed;
+  }
+  throw new Error(`tsconfig diagnosticSeverity.${diagnosticKey} has unsupported severity ${JSON.stringify(severity)}`);
+}
+function resolveEffectTsgoSchemaPath(fromFile) {
+  const files = [
+    ...fromFile !== undefined ? [resolve4(fromFile)] : [],
+    join20(process.cwd(), "package.json"),
+    fileURLToPath(import.meta.url)
+  ];
+  for (const file of files) {
+    const tsgo = installed(dirname6(file), "@effect/tsgo");
+    const schemaPath = tsgo === undefined ? undefined : join20(tsgo.dir, "schema.json");
+    if (schemaPath !== undefined && isFile2(schemaPath))
+      return schemaPath;
+  }
+  throw new Error("Unable to resolve @effect/tsgo/schema.json; install @effect/tsgo to use effectTsgo");
+}
+function loadEffectTsgoSchemaDefaults(fromFile) {
+  const schemaPath = resolveEffectTsgoSchemaPath(fromFile);
+  const parsed = parseJsonc(readFileSync11(schemaPath, "utf8"));
+  const props = field2(field2(field2(parsed, "definitions"), "effectLanguageServicePluginDiagnosticSeverityDefinition"), "properties");
+  if (!isRecord5(props) || Object.keys(props).length === 0) {
+    throw new Error(`@effect/tsgo/schema.json at ${schemaPath} is missing diagnosticSeverity default definitions`);
+  }
+  const defaults = {};
+  for (const [diagnosticKey, spec] of Object.entries(props)) {
+    defaults[toEffectTsgoRuleName(diagnosticKey)] = parseEffectSeverity(diagnosticKey, field2(spec, "default"));
+  }
+  return defaults;
+}
+
+// packs/effect-ts/checks/src/rules/typecheck.ts
+import { join as join21, posix as posix10 } from "path";
+
+// packs/effect-ts/checks/src/typecheck-commands.ts
+import { posix as posix9 } from "path";
+var UNKNOWN = "\x00";
+var NOTHING = { direct: [], parallel: [], checks: false, projects: [] };
+var TSC_PATH = /(?:^|\/)(?:\.bin\/tsc|typescript\/(?:bin|lib)\/tsc(?:\.js)?)$/;
+var NO_CHECK_FLAG = /^(?:-v|-h|--(?:version|help|all|init|showConfig|listFilesOnly))$/;
+var QUIET = {
+  echo: true,
+  printf: true,
+  grep: true,
+  egrep: true,
+  rg: true,
+  sed: true,
+  awk: true,
+  test: true,
+  "[": true,
+  "[[": true,
+  which: true,
+  type: true,
+  hash: true,
+  ls: true,
+  rm: true,
+  cp: true,
+  mv: true,
+  cat: true,
+  ln: true,
+  chmod: true,
+  mkdir: true,
+  touch: true,
+  for: true,
+  case: true,
+  select: true,
+  git: true,
+  trap: true,
+  find: true
+};
+var WRAPPERS = {
+  env: true,
+  sudo: true,
+  command: true,
+  exec: true,
+  nohup: true,
+  nice: true,
+  stdbuf: true,
+  setsid: true,
+  timeout: true,
+  "cross-env": true
+};
+var RUNNERS = { bunx: true, npx: true, pnpx: true };
+var PACKAGE_MANAGERS = { bun: true, npm: true, pnpm: true, yarn: true };
+var SHELLS = { sh: true, bash: true, zsh: true, dash: true };
+var VALUE_FLAGS = {
+  "-p": true,
+  "--package": true,
+  "--registry": true,
+  "--cwd": true,
+  "--dir": true,
+  "-C": true,
+  "--prefix": true,
+  "--filter": true,
+  "-F": true,
+  "--env-file": true,
+  "--preload": true,
+  "-r": true,
+  "--import": true,
+  "--require": true,
+  "-u": true,
+  "-n": true,
+  "-k": true,
+  "--conditions": true,
+  "--config": true
+};
+var XARGS_VALUE_FLAGS = {
+  "-P": true,
+  "-n": true,
+  "-I": true,
+  "-L": true,
+  "-d": true,
+  "-s": true,
+  "-a": true,
+  "-E": true,
+  "--max-procs": true,
+  "--max-args": true
+};
+var CONCURRENTLY_VALUE_FLAGS = {
+  "-n": true,
+  "--names": true,
+  "-c": true,
+  "--prefix-colors": true,
+  "-p": true,
+  "--prefix": true,
+  "-m": true,
+  "--max-processes": true,
+  "-s": true,
+  "--success": true
+};
+var ASSIGNMENT = /^([A-Za-z_]\w*)=([\s\S]*)$/;
+var VARIABLE = /^\$\{?([A-Za-z_]\w*)\}?$/;
+var programOf = (word) => word.slice(word.lastIndexOf("/") + 1);
+var UNREADABLE = /[$*?{}\0]/;
+var DIRECTORY_FLAGS = ["--cwd", "--dir", "-C", "--prefix"];
+var into = (cwd, to) => cwd === UNKNOWN || UNREADABLE.test(to) || to.startsWith("/") ? UNKNOWN : posix9.join(cwd, to);
+function projectNames(args) {
+  const build = args.some((arg) => arg === "-b" || arg === "--build");
+  const named = build ? args.filter((arg) => !arg.startsWith("-")) : args.flatMap((arg, at) => {
+    if (arg === "-p" || arg === "--project")
+      return [args[at + 1] ?? ""];
+    const [, joined] = /^(?:-p|--project)=(.+)$/.exec(arg) ?? [];
+    return joined === undefined ? [] : [joined];
+  });
+  if (build && named.length === 0)
+    return ["tsconfig.json"];
+  return named.filter((path) => path !== "" && !UNREADABLE.test(path));
+}
+var checksNothing = (args) => args.some((arg) => NO_CHECK_FLAG.test(arg));
+var starts = (words, args, line, cwd) => ({
+  ...NOTHING,
+  checks: true,
+  projects: projectNames(args).map((path) => ({ path, cwd, command: words.join(" "), line }))
+});
+function splitFlags(words, values = VALUE_FLAGS) {
+  let at = 0;
+  while (at < words.length) {
+    const word = words[at] ?? "";
+    if (word === "--")
+      return { flags: words.slice(0, at), rest: words.slice(at + 1) };
+    if (!word.startsWith("-") || word === "-")
+      break;
+    at += values[word] === true ? 2 : 1;
+  }
+  return { flags: words.slice(0, at), rest: words.slice(at) };
+}
+var flagValues = (flags, names) => flags.flatMap((flag, at) => {
+  const long = names.find((name) => flag.startsWith(`${name}=`));
+  if (long !== undefined)
+    return [flag.slice(long.length + 1)];
+  const next = flags[at + 1];
+  return names.includes(flag) && next !== undefined ? [next] : [];
+});
+var merge2 = (scans) => ({
+  direct: scans.flatMap((scan) => scan.direct),
+  parallel: scans.flatMap((scan) => scan.parallel),
+  checks: scans.some((scan) => scan.checks),
+  projects: scans.flatMap((scan) => scan.projects)
+});
+
+class TypecheckCommands {
+  packages;
+  checking = new Set;
+  constructor(packages) {
+    this.packages = packages;
+    for (let before = -1;before !== this.checking.size; ) {
+      before = this.checking.size;
+      for (const owner of packages)
+        for (const [script, command] of Object.entries(owner.scripts))
+          if (this.script(command, 0, owner).checks)
+            this.checking.add(`${owner.path}#${script}`);
+    }
+  }
+  get scriptNames() {
+    return new Set([...this.checking].map((entry) => entry.slice(entry.indexOf("#") + 1)));
+  }
+  script(text, line, owner) {
+    return this.source({ text, line }, { variables: new Map, functions: new Set, owner, cwd: "." });
+  }
+  words(words, line) {
+    return this.command(words, line, {
+      variables: new Map,
+      functions: new Set,
+      owner: undefined,
+      cwd: "."
+    });
+  }
+  source(source, shell) {
+    return this.jobs(parseShell(source), shell, false);
+  }
+  jobs(jobs, shell, loop) {
+    const scans = [];
+    let running = 0;
+    for (const [index, job] of jobs.entries()) {
+      const line = lineOf2(job);
+      if (isWait(job))
+        running = 0;
+      const scan = merge2(job.steps.map((step) => this.step(step, shell, loop)));
+      const next = jobs[index + 1];
+      const waited = next !== undefined && isWait(next);
+      const fans = scan.checks && (job.background && loop && !waited || running > 0);
+      if (scan.checks && job.background)
+        running += 1;
+      scans.push(fans ? { ...scan, parallel: [...scan.parallel, line] } : scan);
+    }
+    return merge2(scans);
+  }
+  step(step, shell, loop) {
+    if (step.kind === "simple")
+      return merge2([
+        ...step.substitutions.map((source) => this.source(source, shell)),
+        this.command(step.words, step.line, shell)
+      ]);
+    if (step.defines === undefined)
+      return this.apart(shell, () => this.jobs(step.body, shell, loop || step.loop));
+    const scan = this.apart(shell, () => this.jobs(step.body, shell, false));
+    if (scan.checks)
+      shell.functions.add(step.defines);
+    return { ...scan, checks: false };
+  }
+  apart(shell, read) {
+    const { cwd } = shell;
+    const scan = read();
+    shell.cwd = cwd;
+    return scan;
+  }
+  command(all, line, shell) {
+    const first = all.findIndex((word) => !ASSIGNMENT.test(word));
+    if (first === -1 || all[0] === "export" || all[0] === "readonly" || all[0] === "local" || all[0] === "declare") {
+      for (const word of all) {
+        const [, name, value] = ASSIGNMENT.exec(word) ?? [];
+        if (name !== undefined && value !== undefined)
+          shell.variables.set(name, value);
+      }
+      return NOTHING;
+    }
+    const [head = "", ...args] = all.slice(first);
+    const variable = shell.variables.get(VARIABLE.exec(head)?.[1] ?? "");
+    if (variable !== undefined) {
+      const words = variable.split(/\s+/).filter((word) => word !== "");
+      return VARIABLE.test(words[0] ?? "") ? NOTHING : this.command([...words, ...args], line, shell);
+    }
+    if (shell.functions.has(head))
+      return { ...NOTHING, checks: true };
+    if (head === "cd") {
+      shell.cwd = into(shell.cwd, args.find((arg) => !arg.startsWith("-")) ?? "$HOME");
+      return NOTHING;
+    }
+    const program = programOf(head);
+    if (program === "tsc" || TSC_PATH.test(head))
+      return checksNothing(args) ? NOTHING : { ...starts([head, ...args], args, line, shell.cwd), direct: [line] };
+    if (/^@effect\/tsgo(?:@.*)?$/.test(head) || program === "effect-tsgo") {
+      const [tool = "", ...given] = splitFlags(args).rest;
+      return /^(?:tsc|tsrs)(?:@.*)?$|^diagnostics$/.test(tool) && !checksNothing(given) ? starts([head, ...args], given, line, shell.cwd) : NOTHING;
+    }
+    if (program === "tsgo")
+      return checksNothing(args) ? NOTHING : starts([head, ...args], args, line, shell.cwd);
+    if (QUIET[program] === true)
+      return NOTHING;
+    if (RUNNERS[program] === true)
+      return this.command(splitFlags(args).rest, line, shell);
+    if (PACKAGE_MANAGERS[program] === true)
+      return this.packageManager(program, args, line, shell);
+    if (WRAPPERS[program] === true) {
+      const { flags, rest } = splitFlags(args, program === "command" ? {} : VALUE_FLAGS);
+      if (program === "command" && flags.some((flag) => /^-p*[vV]/.test(flag)))
+        return NOTHING;
+      return this.command(program === "timeout" ? rest.slice(1) : rest, line, shell);
+    }
+    if (program === "node")
+      return this.command(splitFlags(args).rest, line, shell);
+    if (SHELLS[program] === true) {
+      const at = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
+      return at === -1 ? NOTHING : this.apart(shell, () => this.source({ text: args[at + 1] ?? "", line }, shell));
+    }
+    if (program === "eval")
+      return this.source({ text: args.join(" "), line }, shell);
+    if (program === "xargs") {
+      const { flags, rest } = splitFlags(args, XARGS_VALUE_FLAGS);
+      const processes = flagValues(flags, ["-P", "--max-procs"])[0] ?? flags.map((flag) => /^-P(.+)$/.exec(flag)?.[1]).find((value) => value !== undefined) ?? "1";
+      return several(this.command(rest, line, shell), processes !== "1", line);
+    }
+    if (program === "parallel")
+      return several(this.command(splitFlags(args, { "-j": true, "--jobs": true }).rest, line, shell), true, line);
+    if (program === "concurrently") {
+      const scans = splitFlags(args, CONCURRENTLY_VALUE_FLAGS).rest.map((text) => this.source({ text, line }, shell));
+      return several(merge2(scans), scans.filter((scan) => scan.checks).length > 1, line);
+    }
+    const nested = args.findIndex((arg, at) => (arg === "tsc" || TSC_PATH.test(arg)) && args[at + 1]?.startsWith("-") === true || arg === "effect-tsgo" || RUNNERS[arg] === true || SHELLS[arg] === true && /^-[a-z]*c$/.test(args[at + 1] ?? ""));
+    return nested === -1 ? NOTHING : this.command(args.slice(nested), line, shell);
+  }
+  packageManager(manager, args, line, shell) {
+    const before = splitFlags(args);
+    const [verb = "", ...others] = before.rest;
+    const started = (flags, words) => this.apart(shell, () => {
+      const [to] = flagValues(flags, DIRECTORY_FLAGS);
+      if (to !== undefined)
+        shell.cwd = into(shell.cwd, to);
+      if (flags.some((flag) => /^(?:--filter|-F|--workspaces)(?:=|$)/.test(flag)))
+        shell.cwd = UNKNOWN;
+      return this.command(words, line, shell);
+    });
+    if (verb === "x" || verb === "exec" || verb === "dlx") {
+      const inner = splitFlags(others);
+      return started([...before.flags, ...inner.flags], inner.rest);
+    }
+    const runs = verb === "run" || verb === "run-script";
+    const after = runs ? splitFlags(others) : { flags: [], rest: before.rest };
+    const flags = [...before.flags, ...after.flags];
+    const [script = "", ...rest] = after.rest;
+    const filters = flagValues(flags, ["--filter", "-F"]);
+    const everywhere = flags.includes("--workspaces");
+    const parallel = flags.includes("--parallel");
+    const across = everywhere || filters.length > 0;
+    if (manager === "bun" && !runs && !across && !parallel && /^(?:build|test)$/.test(script))
+      return NOTHING;
+    const names = parallel ? after.rest.filter((word) => !word.startsWith("-")) : [script];
+    const elsewhere = flags.some((flag) => /^(?:--cwd|--dir|-C|--prefix)(?:=|$)/.test(flag));
+    const among = this.packages.filter((one) => {
+      if (everywhere)
+        return one !== this.packages[0];
+      if (filters.length > 0)
+        return filters.some((filter) => selects(filter, one));
+      return elsewhere || shell.owner === undefined || one === shell.owner;
+    });
+    const named = (one) => Object.keys(one.scripts).filter((name) => names.some((pattern) => new Bun.Glob(pattern).match(name)));
+    const checking = (one) => named(one).filter((name) => this.checking.has(`${one.path}#${name}`));
+    const [root] = this.packages;
+    const here = !across && !elsewhere && shell.owner === undefined && root !== undefined && named(root).length ? [root] : among;
+    if ((script === "tsc" || TSC_PATH.test(script)) && !here.some((one) => Object.hasOwn(one.scripts, script)))
+      return started(flags, [script, ...rest]);
+    const counts = here.map((one) => checking(one).length);
+    const atOnce = across ? counts.reduce((sum, count) => sum + count, 0) : Math.max(0, ...counts);
+    const fans = (across || parallel) && !flags.includes("--sequential") && atOnce > 1;
+    return several({ ...NOTHING, checks: among.some((one) => checking(one).length > 0) }, fans, line);
+  }
+}
+var several = (scan, fans, line) => scan.checks && fans ? { ...scan, parallel: [...scan.parallel, line] } : scan;
+function selects(filter, one) {
+  if (!filter.startsWith("./"))
+    return one.name !== undefined && (filter === "*" || new Bun.Glob(filter).match(one.name));
+  return new Bun.Glob(filter.slice(2).replace(/\/$/, "")).match(one.path.slice(0, -"/package.json".length));
+}
+var isWait = (job) => job.steps.some((step) => step.kind === "simple" && step.words[0] === "wait");
+function lineOf2(job) {
+  const step = job.steps[0];
+  if (step === undefined)
+    return 0;
+  if (step.kind === "simple")
+    return step.line;
+  const inner = step.body[0];
+  return inner === undefined ? 0 : lineOf2(inner);
+}
+
+// packs/effect-ts/checks/src/typecheck-scripts.ts
+var SPAWNS = {
+  spawn: "async",
+  execFile: "async",
+  exec: "async",
+  execa: "async",
+  fork: "async",
+  execaCommand: "async",
+  spawnSync: "sync",
+  execFileSync: "sync",
+  execSync: "sync",
+  execaSync: "sync",
+  execaCommandSync: "sync"
+};
+var SHELL_TEXT = {
+  exec: true,
+  execSync: true,
+  execaCommand: true,
+  execaCommandSync: true
+};
+var REPEATS = { map: true, flatMap: true, forEach: true };
+var FUNCTIONS2 = {
+  ArrowFunctionExpression: true,
+  FunctionExpression: true,
+  FunctionDeclaration: true
+};
+var LOOPS2 = {
+  ForStatement: true,
+  ForOfStatement: true,
+  ForInStatement: true,
+  WhileStatement: true,
+  DoWhileStatement: true
+};
+var TRANSPARENT = {
+  AwaitExpression: true,
+  TSAsExpression: true,
+  TSSatisfiesExpression: true,
+  TSNonNullExpression: true,
+  TSTypeAssertion: true
+};
+var FLAG = /^--?[A-Za-z][\w-]*(?:=\S*)?$/;
+var calledName = (call) => {
+  const callee = child(call, "callee");
+  return name(callee?.type === "MemberExpression" ? child(callee, "property") : callee);
+};
+
+class ToolScript {
+  file;
+  shell;
+  named = new Map;
+  commands = new Map;
+  direct = [];
+  projects = [];
+  checking = new Map;
+  constructor(file, shell) {
+    this.file = file;
+    this.shell = shell;
+    for (const node of walk(file.program)) {
+      const id = name(child(node, "id"));
+      const value = node.type === "VariableDeclarator" ? child(node, "init") : node.type === "FunctionDeclaration" ? child(node, "body") : undefined;
+      if (id !== undefined && value !== undefined && !this.named.has(id))
+        this.named.set(id, value);
+    }
+    this.collect();
+  }
+  scan() {
+    return {
+      direct: this.direct,
+      parallel: this.parallel(),
+      checks: this.reaches(this.file.program),
+      projects: this.projects
+    };
+  }
+  value(node, depth = 0) {
+    if (node === undefined || depth > 8)
+      return node;
+    if (TRANSPARENT[node.type] === true)
+      return this.value(child(node, node.type === "AwaitExpression" ? "argument" : "expression"), depth + 1);
+    const init = node.type === "Identifier" ? this.named.get(name(node) ?? "") : undefined;
+    return init === undefined ? node : this.value(init, depth + 1);
+  }
+  text(expression, depth = 0) {
+    const node = this.value(expression);
+    if (node === undefined || depth > 8)
+      return UNKNOWN;
+    if (node.type === "Literal") {
+      const literal = Reflect.get(node, "value");
+      return typeof literal === "string" ? literal : UNKNOWN;
+    }
+    if (node.type === "TemplateLiteral") {
+      const parts = children(node, "expressions");
+      return children(node, "quasis").map((quasi, at) => {
+        const cooked = Reflect.get(Object(Reflect.get(quasi, "value")), "cooked");
+        const part = parts[at];
+        return (typeof cooked === "string" ? cooked : UNKNOWN) + (part === undefined ? "" : this.text(part, depth + 1));
+      }).join("");
+    }
+    const last = node.type === "CallExpression" ? children(node, "arguments").at(-1) : undefined;
+    const called = calledName(node) ?? "";
+    if (last !== undefined && /^(?:join|resolve|which)$/.test(called))
+      return called === "which" ? this.text(last, depth + 1) : `${UNKNOWN}/${this.text(last, depth + 1)}`;
+    return UNKNOWN;
+  }
+  words(array, depth = 0) {
+    const words = [];
+    let written = false;
+    for (const element of children(array, "elements")) {
+      const spread = element.type === "SpreadElement" ? this.value(child(element, "argument")) : undefined;
+      if (spread?.type === "ArrayExpression" && depth < 4) {
+        const inner = this.words(spread, depth + 1);
+        words.push(...inner.words);
+        written ||= inner.written || this.isCommand(inner.words);
+      } else
+        words.push(element.type === "SpreadElement" ? UNKNOWN : this.text(element));
+    }
+    return { words, written };
+  }
+  isCommand(words) {
+    return words.some((word) => FLAG.test(word)) && this.shell.words(words, 1).direct.length > 0;
+  }
+  record(node, scan, started, async, written) {
+    if (!scan.checks)
+      return;
+    this.commands.set(node, { node, checks: true, started, async });
+    const line = lineOf(this.file.text, node.start);
+    this.projects.push(...scan.projects.map((project) => ({ ...project, line })));
+    if (scan.direct.length > 0 && !written)
+      this.direct.push(line);
+  }
+  collect() {
+    const taken = new Set;
+    for (const node of walk(this.file.program)) {
+      if (node.type === "TaggedTemplateExpression") {
+        const tag = child(node, "tag");
+        const quasi = child(node, "quasi");
+        if (quasi !== undefined && (name(tag) === "$" || name(tag === undefined ? undefined : child(tag, "property")) === "$"))
+          this.record(node, this.shell.script(this.text(quasi), 1), true, true, false);
+      } else if (node.type === "CallExpression") {
+        const called = calledName(node) ?? "";
+        const spawn = SPAWNS[called];
+        const [first, second] = children(node, "arguments");
+        const head = this.value(first);
+        if (first === undefined || head === undefined)
+          continue;
+        if (SHELL_TEXT[called] === true && head.type !== "ArrayExpression") {
+          this.record(node, this.shell.script(this.text(first), 1), true, spawn === "async", false);
+          continue;
+        }
+        const cmd = head.type === "ObjectExpression" ? children(head, "properties").find((property) => name(child(property, "key")) === "cmd") : undefined;
+        const list = cmd === undefined ? head : this.value(child(cmd, "value"));
+        const rest = this.value(second);
+        let words;
+        let written = false;
+        if (list?.type === "ArrayExpression") {
+          ({ words, written } = this.words(list));
+          written ||= list !== first && cmd === undefined && this.isCommand(words);
+          taken.add(list);
+        } else if (rest?.type === "ArrayExpression") {
+          const args = this.words(rest);
+          words = [this.text(first), ...args.words];
+          written = args.written;
+          taken.add(rest);
+        } else
+          words = children(node, "arguments").map((argument) => this.text(argument));
+        if (spawn === undefined && !words.some((word) => FLAG.test(word))) {
+          if (list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression")
+            continue;
+          const scan = this.shell.words(words, 1);
+          if (scan.direct.length === 0)
+            this.record(node, scan, true, false, false);
+          continue;
+        }
+        const [program = ""] = words;
+        if (spawn === undefined && list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression" && !/(?:^|\/)(?:tsc|tsgo|effect-tsgo|bunx|npx)$/.test(program))
+          continue;
+        this.record(node, this.shell.words(words, 1), true, spawn === "async", written);
+        if (written && list !== undefined)
+          taken.delete(list);
+      } else if (node.type === "ArrayExpression" && !taken.has(node)) {
+        const { words, written } = this.words(node);
+        if (this.isCommand(words) || words.length > 1 && this.shell.words(words, 1).checks && this.shell.words(words, 1).direct.length === 0)
+          this.record(node, this.shell.words(words, 1), false, false, written);
+      }
+    }
+  }
+  reaches(node, data = true) {
+    const stack = [node];
+    for (let current = stack.pop();current !== undefined; current = stack.pop()) {
+      const command = this.commands.get(current);
+      if (command !== undefined && (data || command.started))
+        return true;
+      if (current.type === "Identifier" && this.startsCheck(name(current) ?? ""))
+        return true;
+      for (const [key, value] of Object.entries(current)) {
+        if ((key === "property" || key === "key") && Reflect.get(current, "computed") !== true)
+          continue;
+        for (const item of Array.isArray(value) ? value : [value])
+          if (isNode(item))
+            stack.push(item);
+      }
+    }
+    return false;
+  }
+  startsCheck(id) {
+    const known = this.checking.get(id);
+    if (known !== undefined)
+      return known;
+    const body = this.named.get(id);
+    this.checking.set(id, false);
+    const isFunction = body !== undefined && (body.type === "BlockStatement" || [...walk(body)].some((node) => FUNCTIONS2[node.type] === true));
+    const starts = isFunction && this.reaches(body, false);
+    this.checking.set(id, starts);
+    return starts;
+  }
+  copies(node) {
+    const items = this.value(node);
+    if (items === undefined)
+      return 0;
+    if (items.type === "ConditionalExpression")
+      return Math.max(this.copies(child(items, "consequent")), this.copies(child(items, "alternate")));
+    if (items.type === "LogicalExpression")
+      return Math.max(Reflect.get(items, "operator") === "&&" ? 0 : this.copies(child(items, "left")), this.copies(child(items, "right")));
+    if (items.type === "ArrayExpression")
+      return children(items, "elements").reduce((sum, element) => sum + (element.type === "SpreadElement" ? this.copies(child(element, "argument")) : this.reaches(element) ? 1 : 0), 0);
+    const callee = items.type === "CallExpression" ? child(items, "callee") : undefined;
+    if (callee?.type === "MemberExpression" && calledName(items) === "filter")
+      return this.copies(child(callee, "object"));
+    const base = callee?.type === "MemberExpression" && REPEATS[calledName(items) ?? ""] === true ? this.value(child(callee, "object")) : undefined;
+    if (base?.type === "ArrayExpression" && !children(items, "arguments").some((argument) => this.reaches(argument)))
+      return this.copies(base);
+    return this.reaches(items) ? 2 : 0;
+  }
+  fans(call) {
+    const callee = child(call, "callee");
+    if (callee?.type !== "MemberExpression")
+      return false;
+    const object = name(child(callee, "object"));
+    const method = calledName(call) ?? "";
+    const args = children(call, "arguments");
+    if (object === "Promise" && /^(?:all|allSettled|any|race)$/.test(method))
+      return this.copies(args[0]) > 1;
+    const options = this.value(args.at(-1));
+    const concurrency = options?.type === "ObjectExpression" ? children(options, "properties").find((property) => name(child(property, "key")) === "concurrency") : undefined;
+    if (concurrency === undefined || Reflect.get(Object(child(concurrency, "value")), "value") === 1)
+      return false;
+    if (method === "all")
+      return this.copies(args[0]) > 1;
+    return args.some((argument) => argument !== args.at(-1) && this.reaches(argument));
+  }
+  parallel() {
+    const lines = [];
+    const reported = new Set;
+    for (const { node, ancestors } of walkWithAncestors(this.file.program)) {
+      if (node.type !== "CallExpression" && node.type !== "TaggedTemplateExpression")
+        continue;
+      if (ancestors.some((ancestor) => reported.has(ancestor)))
+        continue;
+      if (node.type === "CallExpression" && this.fans(node)) {
+        const items = this.value(children(node, "arguments")[0]);
+        if (items !== undefined && [...walk(items)].some((one) => reported.has(one)))
+          continue;
+      } else if (this.commands.get(node)?.async !== true || !unwaitedLoop(node, ancestors))
+        continue;
+      reported.add(node);
+      lines.push(lineOf(this.file.text, node.start));
+    }
+    return lines;
+  }
+}
+function unwaitedLoop(node, ancestors) {
+  let inner = node;
+  for (const ancestor of ancestors.toReversed()) {
+    if (LOOPS2[ancestor.type] === true && child(ancestor, "body") === inner)
+      return ![...walk(inner)].some((one) => one.type === "AwaitExpression");
+    if (FUNCTIONS2[inner.type] === true)
+      return ancestor.type === "CallExpression" && REPEATS[calledName(ancestor) ?? ""] === true;
+    inner = ancestor;
+  }
+  return false;
+}
+var scanToolScript = (file, shell) => new ToolScript(file, shell).scan();
+
+// packs/effect-ts/checks/src/rules/typecheck.ts
+var DIRECT = "no-direct-tsc";
+var PARALLEL = "no-parallel-typecheck";
+function workflowRuns2(value, inherited = ".") {
+  if (typeof value !== "object" || value === null)
+    return [];
+  const set = record2(record2(record2(value)["defaults"])["run"])["working-directory"];
+  const fallback = typeof set === "string" ? set : inherited;
+  const steps = Reflect.get(value, "steps");
+  const own = (Array.isArray(steps) ? steps : []).flatMap((step) => {
+    const { run, shell, "working-directory": directory } = record2(step);
+    return typeof run === "string" && (typeof shell !== "string" || /^(?:ba|z|da)?sh\b/.test(shell)) ? [{ run, directory: typeof directory === "string" ? directory : fallback }] : [];
+  });
+  return [
+    ...own,
+    ...Object.entries(value).flatMap(([key, item]) => key === "steps" ? [] : workflowRuns2(item, fallback))
+  ];
+}
+function workflowScan(path, text, commands) {
+  let parsed;
+  try {
+    parsed = Bun.YAML.parse(text);
+  } catch (error) {
+    throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
+  }
+  const lines = text.split(`
+`);
+  const at = (run, line) => {
+    const wanted = (run.split(`
+`)[line - 1] ?? "").trim();
+    return lines.findIndex((one) => !one.trimStart().startsWith("#") && one.includes(wanted)) + 1;
+  };
+  const scans = workflowRuns2(parsed).map(({ run, directory }) => {
+    const scan = commands.script(run.replace(/\$\{\{[\s\S]*?\}\}/g, (expression) => `EXPRESSION${`
+`.repeat(expression.split(`
+`).length - 1)}`), 1);
+    return {
+      direct: scan.direct.map((line) => at(run, line)),
+      parallel: scan.parallel.map((line) => at(run, line)),
+      projects: scan.projects.map((project) => ({
+        ...project,
+        cwd: project.cwd === UNKNOWN ? UNKNOWN : posix10.join(directory, project.cwd),
+        line: at(run, project.line)
+      }))
+    };
+  });
+  return {
+    direct: scans.flatMap((scan) => scan.direct),
+    parallel: scans.flatMap((scan) => scan.parallel),
+    checks: false,
+    projects: scans.flatMap((scan) => scan.projects)
+  };
+}
+var scanned = untilChange();
+var scanRepo = (root, check) => scanned(`${root}\x00${check}`, () => scan(root, check));
+function scan(root, check) {
+  const files = manifests(root);
+  const packages = files.map(({ path, json }) => ({
+    path,
+    name: typeof json["name"] === "string" ? json["name"] : undefined,
+    scripts: Object.fromEntries(Object.entries(record2(json["scripts"])).filter((entry) => typeof entry[1] === "string"))
+  }));
+  const commands = new TypecheckCommands(packages);
+  const scripts = files.flatMap(({ path, text }, index) => {
+    const owner = packages[index];
+    return Object.entries(owner?.scripts ?? {}).map(([script, command]) => {
+      const line = lineOfKey(text, script);
+      const { direct, parallel, checks, projects } = commands.script(command, line, owner);
+      return {
+        path,
+        script,
+        from: [posix10.dirname(path)],
+        scan: {
+          direct: direct.map(() => line),
+          parallel: parallel.map(() => line),
+          checks,
+          projects: projects.map((project) => ({ ...project, line }))
+        }
+      };
+    });
+  });
+  const scripted = [...commands.scriptNames].flatMap((name) => [name, name.split(":")[0] ?? name]);
+  const names = ["tsc", "tsgo", "--parallel", ...scripted];
+  const folders = packages.map((one) => posix10.dirname(one.path)).sort((a, b) => b.length - a.length);
+  const tools = toolScripts(root, packages).flatMap((path) => {
+    const text = readFileSync2(join21(root, path), "utf8");
+    if (!names.some((name) => text.includes(name)))
+      return [];
+    const from = [folders.find((folder) => path.startsWith(`${folder}/`)) ?? ".", "."];
+    if (/\.(?:sh|bash)$/.test(path))
+      return [{ path, from, scan: commands.script(text, 1) }];
+    let file;
+    try {
+      file = parseSource(path, text);
+    } catch (error) {
+      if (!(error instanceof Unavailable))
+        throw error;
+      if (/(?:^|\/)evals\/files\//.test(path)) {
+        console.error(`pack-effect-ts ${check}: leaves out an eval input: ${error.message}`);
+        return [];
+      }
+      const scan = { direct: [], parallel: [], checks: false, projects: [] };
+      return [{ path, from, scan, unparsed: error.message }];
+    }
+    return [{ path, from, scan: scanToolScript(file, commands) }];
+  });
+  const workflows = scanFiles(root, WORKFLOWS, []).map((path) => ({
+    path,
+    from: ["."],
+    scan: workflowScan(path, readFileSync2(join21(root, path), "utf8"), commands)
+  }));
+  return [...scripts, ...tools, ...workflows];
+}
+function projectFile(root, target) {
+  const found = statSync(join21(root, target), { throwIfNoEntry: false });
+  if (found === undefined || target.startsWith(".."))
+    return;
+  if (!found.isDirectory())
+    return target;
+  const inside = posix10.join(target, "tsconfig.json");
+  return statSync(join21(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
+}
+function namedProjects(root, exclude) {
+  const named = new Map;
+  for (const { path, script, scan, from } of scanRepo(root, DIRECT))
+    for (const project of scan.projects) {
+      if (project.cwd === UNKNOWN || project.path.startsWith("/"))
+        continue;
+      for (const folder of from) {
+        const file = projectFile(root, posix10.join(folder, project.cwd, project.path));
+        if (file === undefined)
+          continue;
+        if (!named.has(file) && !inScope(file, exclude)) {
+          const where = script === undefined ? `${path}:${project.line}` : `${path} script ${script}`;
+          named.set(file, `${where} (\`${project.command}\`)`);
+        }
+        break;
+      }
+    }
+  return named;
+}
+var examined = (_config, root) => {
+  const all = manifests(root);
+  return all.length + toolScripts(root, all).length + scanFiles(root, WORKFLOWS, []).length;
+};
+var report = (check, lines, message) => (_sources, _config, root) => scanRepo(root, check).flatMap(({ path, script, scan, unparsed }) => {
+  if (unparsed !== undefined)
+    return [
+      {
+        check,
+        path,
+        line: 0,
+        message: `${unparsed}: the type checks it starts are not judged`
+      }
+    ];
+  return lines(scan).map((line) => ({
+    check,
+    path,
+    line,
+    message: `${script === undefined ? "" : `script ${script} `}${message}`
+  }));
+});
+var noDirectTsc = {
+  info: {
+    id: DIRECT,
+    rules: ["enforcement/no-direct-tsc"],
+    summary: "package.json scripts\xB7`scripts/`\xB7`tools/`\xB7CI workflow\uC5D0\uC11C `effect-tsgo tsc` \uB300\uC2E0 `tsc`\uB97C \uC9C1\uC811 \uC2E4\uD589"
+  },
+  run: report(DIRECT, (scan) => scan.direct, "calls tsc itself: call `effect-tsgo tsc` with the same arguments, the fast compiler with the Effect diagnostics whether or not `prepare` patched node_modules"),
+  examined
+};
+var noParallelTypecheck = {
+  info: {
+    id: PARALLEL,
+    rules: ["enforcement/no-parallel-typecheck"],
+    summary: "\uD0C0\uC785 \uAC80\uC0AC \uD504\uB85C\uC138\uC2A4(`tsc`\xB7`tsgo`)\uB97C \uC5EC\uB7EC \uAC1C \uB3D9\uC2DC\uC5D0 \uB744\uC6B0\uB294 \uB798\uD37C"
+  },
+  run: report(PARALLEL, (scan) => scan.parallel, "starts several type checks at once: make one `effect-tsgo tsc --noEmit -p <tsconfig>` call over a tsconfig that includes every package"),
+  examined
+};
+
+// packs/effect-ts/checks/src/rules/language-service.ts
+var CHECK = "language-service-gate";
+var REQUIRED_BLOCKING = REQUIRED_BLOCKING_DIAGNOSTICS;
+var field3 = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
+function gateProblems(tsconfig) {
+  return languageServiceGateProblems(field3(field3(tsconfig, "compilerOptions"), "plugins"));
+}
+var ROOT_TSCONFIG = "tsconfig.json";
+var at = (path, message) => ({ check: CHECK, path, line: 0, message });
+function ownKeys(root, path) {
+  try {
+    return record2(parseJsonc(readFileSync2(join22(root, path), "utf8")));
+  } catch {
+    return {};
+  }
+}
+function solutionProjects(root, path) {
+  const { files, include, references } = ownKeys(root, path);
+  if (!Array.isArray(files) || files.length > 0 || include !== undefined || !Array.isArray(references) || references.length === 0)
+    return;
+  return references.flatMap((reference) => {
+    const to = record2(reference)["path"];
+    if (typeof to !== "string")
+      return [];
+    const target = posix11.join(posix11.dirname(path), to);
+    return [existsSync2(join22(root, target)) && statSync(join22(root, target)).isDirectory() ? posix11.join(target, ROOT_TSCONFIG) : target];
+  });
+}
+function toolConfigsOnly(root, path) {
+  const { files, include } = ownKeys(root, path);
+  const inputs = [...Array.isArray(files) ? files : [], ...Array.isArray(include) ? include : []];
+  return inputs.length > 0 && inputs.every((input) => typeof input === "string" && /\.config\.[cm]?[jt]sx?$/.test(input));
+}
+function ungatedIn(root) {
+  const all = manifests(root);
+  const members = all.slice(1).sort((a, b) => b.path.length - a.path.length);
+  const rootUsesEffect = all[0] !== undefined && usesEffect(all[0]);
+  return (path) => {
+    if (toolConfigsOnly(root, path))
+      return true;
+    const owner = members.find((member) => path.startsWith(`${posix11.dirname(member.path)}/`));
+    return owner !== undefined && !rootUsesEffect && !usesEffect(owner);
+  };
+}
+function withReferences(config, root, named, ungated, origins) {
+  const paths = new Set;
+  for (const path of named) {
+    const projects = solutionProjects(root, path);
+    if (projects === undefined)
+      paths.add(path);
+    else
+      for (const project of projects) {
+        if (inScope(project, config.exclude) || ungated(project))
+          continue;
+        const origin = origins.get(path);
+        if (origin !== undefined && !origins.has(project))
+          origins.set(project, origin);
+        named.add(project);
+      }
+  }
+  return paths;
+}
+function commandedProjects(config, root, ungated = ungatedIn(root)) {
+  const commands = new Map([...namedProjects(root, config.exclude)].filter(([path]) => !ungated(path)));
+  const paths = withReferences(config, root, new Set(commands.keys()), ungated, commands);
+  return new Map([...paths].flatMap((path) => commands.has(path) ? [[path, commands.get(path) ?? ""]] : []));
+}
+function targets(config, root) {
+  const named = new Set;
+  const missing = [];
+  const exists = (path) => existsSync2(join22(root, path));
+  for (const pattern of config.tsconfigs) {
+    if (/[*?[{]/.test(pattern))
+      for (const path of [...scanSync(pattern, { cwd: root })].sort())
+        named.add(posix11.normalize(path));
+    else if (exists(pattern))
+      named.add(posix11.normalize(pattern));
+    else
+      missing.push(at(pattern, "the configured tsconfig does not exist"));
+  }
+  const configured = config.tsconfigs.length > 0;
+  if (configured && named.size === 0 && missing.length === 0)
+    missing.push(at(DECLARATION_FILE, `config.tsconfigs (${config.tsconfigs.join(", ")}) matches no file`));
+  const nearest = (dir) => {
+    for (let folder = dir;folder !== "."; folder = posix11.dirname(folder)) {
+      const path = posix11.join(folder, ROOT_TSCONFIG);
+      if (exists(path) && !inScope(path, config.exclude))
+        return path;
+    }
+    return exists(ROOT_TSCONFIG) ? ROOT_TSCONFIG : undefined;
+  };
+  const all = manifests(root);
+  for (const manifest of all) {
+    if (!usesEffect(manifest))
+      continue;
+    const dir = posix11.dirname(manifest.path);
+    const found = nearest(dir);
+    if (found !== undefined)
+      named.add(found);
+    else if (!configured)
+      missing.push(at(manifest.path, `the package depends on Effect but neither ${posix11.join(dir, ROOT_TSCONFIG)} nor a ${ROOT_TSCONFIG} above it exists: the Effect diagnostics never reach tsc`));
+  }
+  const ungated = ungatedIn(root);
+  const commands = new Map(commandedProjects(config, root, ungated));
+  for (const path of commands.keys())
+    named.add(path);
+  return { paths: withReferences(config, root, named, ungated, commands), missing, commands };
+}
+var typeCheckedBy = (violation, commands) => {
+  const command = commands.get(violation.path);
+  return command === undefined ? violation : { ...violation, message: `${violation.message} (type-checked by ${command})` };
+};
+function judge2(root, path, unresolved = []) {
+  let chain;
+  try {
+    chain = readChain(join22(root, path));
+  } catch (error) {
+    return [at(path, `not readable as JSONC: ${String(error)}`)];
+  }
+  unresolved.push(...chain.unresolved);
+  const broken = brokenExtends(root, chain.unresolved);
+  if (broken.length > 0)
+    return broken.map((message) => at(path, message));
+  const { plugins } = chain;
+  const carried = Array.isArray(plugins) && plugins.some((entry) => record2(entry)["name"] === "@effect/language-service");
+  const problems = gateProblems({ compilerOptions: { plugins } });
+  return problems.map((problem) => at(path, carried ? problem : `${problem}. Add ${GATE_PLUGINS} to ${path}, or "extends" a tsconfig that has it`));
+}
+var languageServiceGate = {
+  info: { id: CHECK, rules: ["ENF-1", "ENF-3"], summary: "tsc\uB97C \uB9C9\uC9C0 \uBABB\uD558\uB294 Effect language service \uC124\uC815" },
+  examined: (config, root) => targets(config, root).paths.size,
+  run: (_sources, config, root) => {
+    const { paths, missing, commands } = targets(config, root);
+    const unresolved = [];
+    const found = [...paths].flatMap((path) => judge2(root, path, unresolved));
+    warnUninstalled(CHECK, root, unresolved);
+    return [...missing, ...found.map((one) => typeCheckedBy(one, commands))];
+  }
+};
+var PACKAGE_CHECK = "package-rules-as-root";
+function globMatcher(glob, exclude) {
+  let segments = posix11.normalize(glob).replace(/\/$/, "").split("/").filter((segment) => segment !== ".");
+  if (segments.at(-1) === "**") {
+    if (!exclude)
+      return () => false;
+    segments = segments.slice(0, -1);
+  }
+  const last = segments.at(-1);
+  if (last === undefined)
+    return () => true;
+  const source = segments.map((segment, at) => {
+    if (segment === "**")
+      return "(?:[^/]+/)*";
+    const name = segment.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]");
+    return at < segments.length - 1 ? `${name}/` : name;
+  }).join("");
+  const pattern = new RegExp(`^${source}${exclude || !/[*?.]/.test(last) ? "(?:/|$)" : "$"}`);
+  return (path) => pattern.test(path);
+}
+var strings = (value) => Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
+function inputsOf(path, leaf, seen = new Set) {
+  if (seen.has(path))
+    return {};
+  const own = record2(parseJsonc(readFileSync2(path, "utf8")));
+  const specs = Array.isArray(own["extends"]) ? own["extends"] : [own["extends"]];
+  let inputs = {};
+  for (const spec of strings(specs)) {
+    const base = resolveExtends(dirname7(path), spec, path);
+    if (base !== undefined)
+      inputs = { ...inputs, ...inputsOf(base, leaf, new Set([...seen, path])) };
+  }
+  for (const key of ["files", "include", "exclude"])
+    if (Array.isArray(own[key]))
+      inputs = { ...inputs, [key]: strings(own[key]).map((one) => resolve5(dirname7(path), one.replace("${configDir}", leaf))) };
+  return inputs;
+}
+function covers(tsconfig) {
+  const { files, include, exclude } = inputsOf(tsconfig, dirname7(tsconfig));
+  const included = include?.map((glob) => globMatcher(glob, false));
+  const excluded = (exclude ?? []).map((glob) => globMatcher(glob, true));
+  return (path) => files?.includes(path) === true || (included === undefined ? files === undefined : included.some((matches) => matches(path))) && !excluded.some((matches) => matches(path));
+}
+var RANK = { off: 0, message: 1, suggestion: 2, warning: 3, error: 4 };
+var byRuleName = (severity) => Object.fromEntries(Object.entries(record2(severity)).map(([name, level]) => [toEffectTsgoRuleName(name), level]));
+function levels(plugin, defaults) {
+  const declared = Array.isArray(plugin["overrides"]) ? plugin["overrides"] : [];
+  const overrides = declared.map((entry) => {
+    const { include, exclude, options } = record2(entry);
+    return {
+      include: strings(include).map((glob) => globMatcher(glob, false)),
+      exclude: strings(exclude).map((glob) => globMatcher(glob, true)),
+      severity: byRuleName(record2(options)["diagnosticSeverity"])
+    };
+  });
+  const own = { ...defaults, ...byRuleName(plugin["diagnosticSeverity"]) };
+  const level = (severity) => {
+    const ignored = plugin["diagnostics"] === false || severity === "error" && plugin["ignoreEffectErrorsInTscExitCode"] === true || severity === "warning" && plugin["ignoreEffectWarningsInTscExitCode"] === true;
+    const rank = ignored || typeof severity !== "string" ? 0 : RANK[severity] ?? 0;
+    const suggestionFails = plugin["ignoreEffectSuggestionsInTscExitCode"] === false && plugin["includeSuggestionsInTsc"] !== false;
+    return { rank, fails: rank > 2 || rank === 2 && suggestionFails };
+  };
+  return {
+    takes: (file) => overrides.flatMap(({ include, exclude }, at) => (include.length === 0 || include.some((matches) => matches(file))) && !exclude.some((matches) => matches(file)) ? [at] : []).join(),
+    of: (taken) => {
+      const severity = Object.assign({}, own, ...taken === "" ? [] : taken.split(",").map((at) => overrides[Number(at)]?.severity));
+      return new Map(Object.entries(severity).map(([name, value]) => [name, level(value)]));
+    }
+  };
+}
+var pluginIn = (plugins) => Array.isArray(plugins) ? plugins.map(record2).find((entry) => entry["name"] === "@effect/language-service") : undefined;
+function schemaDefaults(from) {
+  try {
+    return loadEffectTsgoSchemaDefaults(from);
+  } catch (error) {
+    throw new Unavailable("EFFECT_TSGO_UNAVAILABLE", `${PACKAGE_CHECK}: ${String(error)}`);
+  }
+}
+function weakerThanRoot(config, root) {
+  const { paths: judged, commands } = targets(config, root);
+  const paths = [...judged].filter((path) => path !== ROOT_TSCONFIG);
+  if (paths.length === 0 || !existsSync2(join22(root, ROOT_TSCONFIG)))
+    return [];
+  const onRoot = (message) => ({ check: PACKAGE_CHECK, path: ROOT_TSCONFIG, line: 0, message });
+  let chain;
+  try {
+    chain = readChain(join22(root, ROOT_TSCONFIG));
+  } catch (error) {
+    return [onRoot(`not readable as JSONC with its extends, so no package is held to it: ${String(error)}`)];
+  }
+  const broken = brokenExtends(root, chain.unresolved);
+  if (broken.length > 0)
+    return broken.map(onRoot);
+  const unresolved = [...chain.unresolved];
+  const rootPlugin = pluginIn(chain.plugins);
+  if (rootPlugin === undefined) {
+    warnUninstalled(PACKAGE_CHECK, root, unresolved);
+    return [];
+  }
+  const defaults = schemaDefaults(resolve5(root, ROOT_TSCONFIG));
+  const top = levels(rootPlugin, defaults);
+  const found = paths.flatMap((path) => {
+    const plugin = judge2(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join22(root, path)).plugins);
+    if (plugin === undefined)
+      return [];
+    const own = levels(plugin, defaults);
+    const dir = posix11.dirname(path);
+    const taken = covers(resolve5(root, path));
+    const seen = new Set;
+    const weaker = new Set;
+    for (const file of sourcePaths(root, dir, config.exclude)) {
+      if (!taken(resolve5(root, file)))
+        continue;
+      const above = top.takes(file);
+      const here = own.takes(posix11.relative(dir, file));
+      if (seen.has(`${above};${here}`))
+        continue;
+      seen.add(`${above};${here}`);
+      const mine = own.of(here);
+      for (const [name, { rank, fails }] of top.of(above))
+        if (fails && (mine.get(name)?.rank ?? 0) < rank)
+          weaker.add(name);
+    }
+    if (weaker.size === 0)
+      return [];
+    const names = [...weaker].sort();
+    const to = posix11.relative(dir, ROOT_TSCONFIG);
+    return [
+      {
+        check: PACKAGE_CHECK,
+        path,
+        line: 0,
+        message: `${names.length} Effect diagnostic(s) that fail ${ROOT_TSCONFIG} are lower or off here (${names.slice(0, 3).join(", ")}${names.length > 3 ? ", \u2026" : ""}), so these sources pass what the root refuses: "extends": "${to.startsWith(".") ? to : `./${to}`}" and remove the lower settings`
+      }
+    ];
+  });
+  warnUninstalled(PACKAGE_CHECK, root, unresolved);
+  return found.map((one) => typeCheckedBy(one, commands));
+}
+var packageRulesAsRoot = {
+  info: { id: PACKAGE_CHECK, rules: ["ENF-1", "ENF-13"], summary: "Effect \uD328\uD0A4\uC9C0\uC758 tsconfig\uAC00 \uB8E8\uD2B8 tsconfig.json\uBCF4\uB2E4 Effect \uC9C4\uB2E8\uC744 \uC57D\uD558\uAC8C \uB460" },
+  examined: (config, root) => existsSync2(join22(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
+  run: (_sources, config, root) => weakerThanRoot(config, root)
+};
+
+// packs/effect-ts/checks/src/rules/oxlint-scope-probes.ts
+var ID = "lint-scope";
+var lintScopeProbes = [
+  {
+    id: "lint-scope-narrowed-src-must-fail",
+    check: ID,
+    expectedRule: "ENF-17",
+    kind: "must-fail",
+    expectedMessage: /narrows lint target to \[src\]|lint skipped 1 of 2 expected code file\(s\)/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-narrow",
+        private: true,
+        scripts: { lint: "vp lint src" }
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "tools/helper.ts": `export const helper = 2;
+`
+    }
+  },
+  {
+    id: "lint-scope-prose-only-exclude-must-fail",
+    check: ID,
+    expectedRule: "ENF-17",
+    kind: "must-fail",
+    expectedMessage: /prose reason alone/,
+    configPatch: (config) => ({
+      ...config,
+      lintScope: {
+        excludes: [{ path: "packages/legacy", reason: "tests excluded" }]
+      }
+    }),
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-prose",
+        private: true,
+        scripts: { lint: "vp lint --deny-warnings" }
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "packages/legacy/old.ts": `export const old = 1;
+`
+    }
+  },
+  {
+    id: "lint-scope-oxlint-hidden-ignore-must-fail",
+    check: ID,
+    expectedRule: "ENF-17",
+    kind: "must-fail",
+    expectedMessage: /lint skipped 1 of 2 expected code file\(s\).*packages\/hidden\/secret\.ts|ignorePatterns excludes 1 unapproved code file\(s\)/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-runtime",
+        private: true
+      }),
+      ".oxlintrc.json": JSON.stringify({
+        ignorePatterns: ["packages/hidden/**"]
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "packages/hidden/secret.ts": `export const secret = 2;
+`
+    }
+  },
+  {
+    id: "lint-scope-full-coverage-must-pass",
+    check: ID,
+    expectedRule: "ENF-17",
+    kind: "must-pass",
+    configPatch: (config) => ({
+      ...config,
+      lintScope: {
+        excludes: [
+          {
+            path: "packages/gen",
+            kind: "generated",
+            generator: "codegen",
+            reason: "schema codegen output"
+          }
+        ]
+      }
+    }),
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-lint-scope-clean",
+        private: true,
+        scripts: { lint: "vp lint --deny-warnings", codegen: "bun scripts/gen.ts" }
+      }),
+      ".oxlintrc.json": JSON.stringify({
+        ignorePatterns: ["packages/gen/**"]
+      }),
+      "src/app.ts": `export const app = 1;
+`,
+      "packages/gen/out.ts": `// @generated \u2014 DO NOT EDIT
+export const out = 1;
+`
+    }
+  }
+];
+
+// packs/effect-ts/checks/src/rules/tsconfig-base.ts
+import { join as join23 } from "path";
+// packs/effect-ts/checks/tsconfig.compiler.json
+var tsconfig_compiler_default = {
+  compilerOptions: {
+    target: "ES2024",
+    module: "Preserve",
+    moduleResolution: "Bundler",
+    strict: true,
+    noEmit: true,
+    noUncheckedIndexedAccess: true,
+    exactOptionalPropertyTypes: true,
+    noImplicitOverride: true,
+    verbatimModuleSyntax: true,
+    isolatedModules: true,
+    resolveJsonModule: true,
+    allowImportingTsExtensions: true,
+    esModuleInterop: true,
+    skipLibCheck: true
+  }
+};
+
+// packs/effect-ts/checks/src/rules/tsconfig-base.ts
+var { module, moduleResolution, ...flags } = tsconfig_compiler_default.compilerOptions;
+var MODULE_PAIRS = [
+  [module, moduleResolution],
+  ["NodeNext", "NodeNext"]
+];
+var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join23(root, file)));
+var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
+var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
+var SHIPPED = new Set(["noEmit", "target"]);
+var emits = (options) => options["noEmit"] === false && (options["outDir"] !== undefined || options["declaration"] === true);
+function optionDifferences(options) {
+  const building = emits(options);
+  const differing = Object.entries(flags).flatMap(([key, value]) => building && SHIPPED.has(key) || caseBlind(options[key]) === caseBlind(value) ? [] : [`${key} is ${written(options[key])} (write ${JSON.stringify(value)})`]);
+  const pair = [options["module"], options["moduleResolution"]];
+  if (MODULE_PAIRS.some((allowed) => allowed.every((value, index) => caseBlind(pair[index]) === caseBlind(value))))
+    return differing;
+  const allowed = MODULE_PAIRS.map(([kind, resolution]) => `"${kind}" and "${resolution}"`).join(", or ");
+  return [
+    ...differing,
+    `module and moduleResolution are ${written(pair[0])} and ${written(pair[1])} (write ${allowed})`
+  ];
+}
+function difference(chain) {
+  const options = optionDifferences(chain.compilerOptions);
+  const gate = languageServiceGateProblems(chain.plugins);
+  const found = [
+    ...options.length === 0 ? [] : [`compilerOptions differ from the pack's compiler base: ${options.join(", ")}`],
+    ...gate.length === 0 ? [] : [`${gate.join("; ")}. The least block that passes: ${GATE_PLUGINS}`]
+  ];
+  return found.length === 0 ? undefined : found.join(". ");
+}
+function heldMessage(root, path) {
+  try {
+    return difference(readLinks(join23(root, path), { strictExtends: true }));
+  } catch (error) {
+    return `not readable as JSONC with its extends: ${String(error)}`;
+  }
+}
+function judged2(root, commands) {
+  const own = rootConfig(root);
+  return new Set([...own === undefined ? [] : [own], ...commands.keys()]);
+}
+var tsconfigBase = {
+  info: {
+    id: "tsconfig-base",
+    rules: ["ENF-13"],
+    summary: "\uB8E8\uD2B8 tsconfig\uC758 compilerOptions\uAC00 \uD329\uC758 \uCEF4\uD30C\uC77C\uB7EC \uBC14\uD0D5\uACFC \uB2E4\uB974\uAC70\uB098 @effect/language-service \uC124\uC815\uC774 tsc\uB97C \uB9C9\uC9C0 \uBABB\uD568"
+  },
+  run: (_sources, config, root) => {
+    const commands = commandedProjects(config, root);
+    return [...judged2(root, commands)].flatMap((path) => {
+      const message = heldMessage(root, path);
+      return message === undefined ? [] : [typeCheckedBy({ check: "tsconfig-base", path, line: 0, message }, commands)];
+    });
+  },
+  examined: (config, root) => judged2(root, commandedProjects(config, root)).size
+};
+var probe = (id, kind, compilerOptions, expectedMessage) => ({
+  id,
+  check: "tsconfig-base",
+  expectedRule: "ENF-13",
+  kind,
+  ...expectedMessage === undefined ? {} : { expectedMessage },
+  files: { "tsconfig.json": JSON.stringify({ compilerOptions }) }
+});
+var BLOCKING = {
+  name: "@effect/language-service",
+  diagnosticSeverity: Object.fromEntries(REQUIRED_BLOCKING_DIAGNOSTICS.map((name) => [name, "error"]))
+};
+var tsconfigBaseProbes = [
+  probe("tsconfig-base-missing-options-must-fail", "must-fail", { strict: true }, /noEmit is missing \(write true\)/),
+  probe("tsconfig-base-same-values-must-pass", "must-pass", {
+    ...tsconfig_compiler_default.compilerOptions,
+    plugins: [BLOCKING]
+  })
+];
+
+// packs/effect-ts/checks/src/effect-source.ts
+var readModule = (module) => `read it first: effect/${module}`;
+
+// packs/effect-ts/checks/src/rules/handmade.ts
+var buildsEffects = (file) => /\bEffect\.[a-zA-Z]/.test(file.text) && specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
+var judged3 = new WeakMap;
+var effectSources = (sources) => sources.filter((file) => {
+  let is = judged3.get(file);
+  if (is === undefined)
+    judged3.set(file, is = !isTestPath(file.path) && buildsEffects(file));
+  return is;
+});
+var dotted2 = (node) => node?.type === "MemberExpression" ? `${dotted2(child(node, "object"))}.${name(child(node, "property")) ?? ""}` : name(node) ?? "";
+function handmade(id, summary, find) {
+  const marker = `${id}:`;
+  const said = `Where Effect cannot replace it, say why above the line: \`// ${marker} <why>\``;
+  const places = new WeakMap;
+  const of = (file) => {
+    let found = places.get(file);
+    if (found === undefined)
+      places.set(file, found = find(file));
+    return found;
+  };
+  return {
+    perFile: ownFile,
+    info: { id, rules: [`enforcement/${id}`], summary: `${summary}. Effect\uB97C \uB9CC\uB4DC\uB294 \uD30C\uC77C\uB9CC \uBCF8\uB2E4` },
+    run: (sources, config) => effectSources(sources).flatMap((file) => of(file).filter(({ node }) => !marked(file, node, marker)).map(({ node, message }) => violation(id, file, node, `${message(config)}. ${said}`))),
+    marked: (sources) => effectSources(sources).reduce((total, file) => total + of(file).filter(({ node }) => marked(file, node, marker)).length, 0),
+    examined: (_config, _root, sources) => effectSources(sources).length
+  };
+}
+var LOOP = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
+var ATTEMPTS2 = /^(?:attempt\w*|tries|try|retry|retries)$/i;
+var forks = (node) => node !== undefined && dotted2(node.type === "CallExpression" ? child(node, "callee") : node).startsWith("Effect.fork");
+var isFork = (node) => node.type === "CallExpression" && (forks(node) || dotted2(child(node, "callee")).endsWith(".pipe") && children(node, "arguments").some(forks));
+var sleeps = (node, delayed) => node.type === "CallExpression" && (calleeName(node) === "Effect.sleep" || delayed && calleeName(node) === "Effect.delay");
+var waits = (part) => [...walkWithAncestors(part)].some(({ node, ancestors }) => sleeps(node, true) && !ancestors.some(isFork) && !isFork(node));
+function sleepLoops(file) {
+  if (!file.text.includes("Effect.sleep") && !file.text.includes("Effect.delay"))
+    return [];
+  const found = new Set;
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (sleeps(node, false)) {
+      const at = ancestors.findLastIndex((one) => LOOP.has(one.type) || /^For(?:Of|In)/.test(one.type));
+      const loop = ancestors[at];
+      if (loop !== undefined && LOOP.has(loop.type) && !ancestors.slice(at + 1).some(isFork)) {
+        const counted = ["init", "test", "update"].some((key) => {
+          const part = child(loop, key);
+          return part !== undefined && [...walk(part)].some((one) => one.type === "Identifier" && ATTEMPTS2.test(name(one) ?? ""));
+        });
+        if (!counted)
+          found.add(loop);
+      }
+    }
+    if (node.type === "CallExpression") {
+      if (calleeName(node) === "Effect.forever" && children(node, "arguments").some(waits))
+        found.add(node);
+      const callee = child(node, "callee");
+      const chain = [
+        callee?.type === "MemberExpression" ? child(callee, "object") : undefined,
+        ...children(node, "arguments")
+      ];
+      const forever = chain.findIndex((part) => dotted2(part) === "Effect.forever");
+      const repeated = forever === -1 ? undefined : chain[forever];
+      if (repeated !== undefined && chain.slice(0, forever).some((part) => part !== undefined && waits(part)))
+        found.add(repeated);
+    }
+    if (node.type === "VariableDeclarator") {
+      const own = name(child(node, "id"));
+      const init = child(node, "init");
+      if (own === undefined || init === undefined)
+        continue;
+      const inside = [...walk(init)];
+      if (inside.some((one) => sleeps(one, false)) && inside.some((one) => one.type === "CallExpression" && name(child(one, "callee")) === own))
+        found.add(node);
+    }
+  }
+  return [...found];
+}
+var sleepLoop = handmade("sleep-loop", "`Effect.sleep`\uC744 \uB450\uACE0 \uB3C4\uB294 \uBC18\uBCF5\uBB38\xB7`Effect.forever`\xB7\uC790\uAE30\uB97C \uB2E4\uC2DC \uBD80\uB974\uB294 \uD568\uC218 (config.sleepLoop)", (file) => sleepLoops(file).map((node) => ({
+  node,
+  message: () => `a loop that sleeps is a Schedule written by hand: Effect.repeat or Effect.retry with Schedule.spaced (\`until\`, \`while\`, \`times\`), Cron for a calendar; ${readModule("Schedule")}`
+})));
+function handedIn(file) {
+  const names = new Map;
+  for (const { node, ancestors } of walkWithAncestors(file.program)) {
+    if (node.type !== "CallExpression")
+      continue;
+    const callee = child(node, "callee");
+    if (callee?.type !== "MemberExpression" || !/^(?:add|push)$/.test(name(child(callee, "property")) ?? ""))
+      continue;
+    const argument = name(children(node, "arguments")[0]);
+    if (argument === undefined)
+      continue;
+    const at = ancestors.findLastIndex((one) => children(one, "params").some((param) => name(param) === argument));
+    if (at === -1)
+      continue;
+    const object = child(callee, "object");
+    const kept = name(object?.type === "MemberExpression" ? child(object, "property") : object);
+    if (kept === undefined)
+      continue;
+    const made = ancestors[at - 1];
+    const waiter = made?.type === "NewExpression" && name(child(made, "callee")) === "Promise";
+    names.set(kept, waiter && (names.get(kept) ?? true));
+  }
+  return names;
+}
+function listenerSets(file) {
+  if (!file.text.includes("=>"))
+    return [];
+  const kept = handedIn(file);
+  if (kept.size === 0)
+    return [];
+  const aliases = new Map([...walk(file.program)].flatMap((node) => node.type === "TSTypeAliasDeclaration" ? [[name(child(node, "id")) ?? "", child(node, "typeAnnotation")]] : []));
+  const isFunctionType = (type, depth = 0) => {
+    if (type === undefined || depth > 4)
+      return false;
+    if (type.type === "TSFunctionType")
+      return true;
+    if (type.type === "TSParenthesizedType")
+      return isFunctionType(child(type, "typeAnnotation"), depth + 1);
+    return type.type === "TSTypeReference" && isFunctionType(aliases.get(name(child(type, "typeName")) ?? ""), depth + 1);
+  };
+  const argument = (node) => {
+    const given = node === undefined ? undefined : child(node, "typeArguments");
+    return given === undefined ? undefined : children(given, "params")[0];
+  };
+  const holdsFunctions = (node, id) => {
+    const init = child(node, "init") ?? child(node, "value");
+    if (init?.type === "NewExpression" && name(child(init, "callee")) === "Set")
+      return isFunctionType(argument(init));
+    if (init?.type !== "ArrayExpression" || children(init, "elements").length > 0)
+      return false;
+    const annotation = child(id ?? node, "typeAnnotation") ?? child(node, "typeAnnotation");
+    const type = annotation === undefined ? undefined : child(annotation, "typeAnnotation");
+    if (type?.type === "TSArrayType")
+      return isFunctionType(child(type, "elementType"));
+    return type?.type === "TSTypeReference" && name(child(type, "typeName")) === "Array" && isFunctionType(argument(type));
+  };
+  return [...walk(file.program)].flatMap((node) => {
+    if (node.type !== "VariableDeclarator" && node.type !== "PropertyDefinition")
+      return [];
+    const id = child(node, node.type === "VariableDeclarator" ? "id" : "key");
+    const waiters = kept.get(name(id) ?? "");
+    return waiters !== undefined && holdsFunctions(node, id) ? [{ node, waiters }] : [];
+  });
+}
+var UI_LIBRARY = /^(?:react|react-dom|react-native|@lynx-js\/react)(?:\/|$)/;
+var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || isBrowserEffect(file.path, config) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
+var listenerSet = handmade("listener-set", "\uBD80\uB974\uB294 \uCABD\uC774 \uB9E1\uAE34 \uD568\uC218\uB97C `Set`\xB7\uBC30\uC5F4\uC5D0 \uBAA8\uC544 \uB450\uB294 \uC190 \uAD6C\uB3C5\uACFC \uB300\uAE30 \uBAA9\uB85D (config.listenerSet)", (file) => listenerSets(file).map(({ node, waiters }) => ({
+  node,
+  message: (config) => {
+    if (waiters)
+      return `waiters kept by hand: a Deferred is one value fibers wait for, a Latch a gate they pass once it opens; ${readModule("Deferred")}`;
+    return ofScreen(file, config) ? `listeners kept by hand: a UI store holds its state in reactivity/Atom (its registry subscribes and tells); ${readModule("reactivity/Atom")}` : `listeners kept by hand: SubscriptionRef for a state and its changes, PubSub for events; ${readModule("SubscriptionRef")}`;
+  }
+})));
+var EFFECT_BODY = /^Effect\.(?:gen|fn|fnUntraced|tryPromise|try|sync|promise|suspend)$/;
+var inEffect = (ancestors) => ancestors.some((node) => {
+  if (node.type !== "CallExpression")
+    return false;
+  const callee = child(node, "callee");
+  return EFFECT_BODY.test(dotted2(callee)) || callee?.type === "CallExpression" && EFFECT_BODY.test(dotted2(child(callee, "callee")));
+});
+var refusedByCompiler = (path) => /^(?:apps|packages|modules)\/[^/]+\/src\//.test(path) && !/(?:^|\/)(?:main\.ts|app-layer[^/]*\.ts)$|(?:^|\/)adapters\//.test(path);
+function boundFrom(file, from) {
+  return new Set([...walk(file.program)].flatMap((node) => {
+    if (node.type !== "ImportDeclaration" || Reflect.get(node, "importKind") === "type")
+      return [];
+    if (!from.test(String(Reflect.get(child(node, "source") ?? {}, "value"))))
+      return [];
+    return children(node, "specifiers").flatMap((one) => {
+      const local = name(child(one, "local"));
+      return local === undefined || Reflect.get(one, "importKind") === "type" ? [] : [local];
+    });
+  }));
+}
+function callsInEffect(file, from) {
+  const bound = boundFrom(file, from);
+  if (bound.size === 0)
+    return [];
+  return [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
+    if (node.type !== "CallExpression" && node.type !== "NewExpression")
+      return [];
+    const callee = child(node, "callee");
+    const of = name(callee?.type === "MemberExpression" ? child(callee, "object") : callee);
+    if (of === undefined || !bound.has(of) || !inEffect(ancestors))
+      return [];
+    const called = dotted2(callee).split(".").at(-1) ?? "";
+    if (/^create(?:Hash|Hmac)$/.test(called)) {
+      const next = ancestors.at(-1);
+      if (next?.type !== "MemberExpression" || name(child(next, "property")) !== "update")
+        return [];
+    }
+    return [{ node, called }];
+  });
+}
+var moduleOf = (called, table, otherwise) => table.find(([pattern]) => pattern.test(called))?.[1] ?? otherwise;
+var JOSE_MODULES = [
+  [/JWKSet/, "jose/Jwks"],
+  [/jwt/i, "jose/Jwt"],
+  [/(?:Encrypt|Decrypt)$/i, "jose/Jwe"],
+  [/^(?:import|export|generate|calculate)/, "jose/Jwk"],
+  [/(?:Sign|verify)$|^(?:compact|flattened|general)/i, "jose/Jws"]
+];
+var CRYPTO_MODULES = [
+  [/^random|^getRandom/, "crypto/SecureRandom"],
+  [/Hmac|^timingSafeEqual$/, "crypto/Mac"],
+  [/^(?:hkdf|pbkdf2|scrypt|argon2)/, "crypto/Kdf"],
+  [/^(?:sign|verify|createSign|createVerify|generateKey)/i, "crypto/Signature"],
+  [/Cipher|Decipher/, "crypto/Cipher"]
+];
+function callRule(id, summary, from, compiler, message) {
+  return handmade(id, summary, (file) => compiler && refusedByCompiler(file.path) ? [] : callsInEffect(file, from).map(({ node, called }) => ({
+    node,
+    message: () => message(called)
+  })));
+}
+var joseCall = callRule("jose-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `jose` (config.joseCall)", /^jose(?:\/|$)/, false, (called) => `${called} of jose is called inside an Effect: effect/jose (Jwt, Jwks, Jwk, Jws, Jwe) fails with typed errors and reads the Clock; ${readModule(moduleOf(called, JOSE_MODULES, "jose/Jwt"))}`);
+var nodeFsCall = callRule("node-fs-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:fs` (config.nodeFsCall)", /^(?:node:)?fs(?:\/promises)?$/, true, (called) => `${called} of node:fs is called inside an Effect: the FileSystem service does it; ${readModule("FileSystem")}`);
+var nodeCryptoCall = callRule("node-crypto-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:crypto` (config.nodeCryptoCall)", /^(?:node:)?crypto$/, true, (called) => `${called} of node:crypto is called inside an Effect: effect/crypto does it; ${readModule(moduleOf(called, CRYPTO_MODULES, "crypto/Digest"))}`);
+var HANDMADE_CHECKS = [
+  [sleepLoop, "sleepLoop"],
+  [listenerSet, "listenerSet"],
+  [joseCall, "joseCall"],
+  [nodeFsCall, "nodeFsCall"],
+  [nodeCryptoCall, "nodeCryptoCall"]
+];
+
+// packs/effect-ts/checks/src/rules/until-named.ts
+var UNTIL_NAMED = [
+  ...HABIT_CHECKS.map(([rule, key]) => ({
+    rule,
+    key,
+    looksAt: "are backend",
+    ifNone: "name the server folders in scopes.backend, or take the key out"
+  })),
+  ...HANDMADE_CHECKS.map(([rule, key]) => ({
+    rule,
+    key,
+    looksAt: "use Effect",
+    ifNone: "take the key out"
+  }))
+];
+
+// packs/effect-ts/checks/src/negative-controls.ts
+var BLOCKING_LS_TSCONFIG = JSON.stringify({
+  compilerOptions: {
+    strict: true,
+    plugins: [
+      {
+        name: "@effect/language-service",
+        ignoreEffectErrorsInTscExitCode: false,
+        ignoreEffectWarningsInTscExitCode: false,
+        diagnosticSeverity: Object.fromEntries(REQUIRED_BLOCKING.map((name) => [name, "error"]))
+      }
+    ]
+  }
+});
+var PROBE_REQUIRED_IMPORT = {
+  name: "probe",
+  from: ["modules/*/src/**"],
+  exclude: [],
+  perUnit: true,
+  anyOf: ["@example/module"],
+  importNames: ["defineModule"],
+  source: "negative control"
+};
+var probeScopes = (portImplementations) => ({
+  scopes: {
+    entry: [],
+    backend: ["packages/*/src/**"],
+    portImplementations,
+    browser: [],
+    browserEffect: []
+  },
+  browserEffectDefer: [],
+  layers: [],
+  layerInclude: [],
+  moduleBoundary: [],
+  reach: [],
+  requiredImports: [],
+  silentDrop: undefined,
+  sensitiveLog: undefined,
+  testNames: undefined,
+  ciWorkflow: undefined,
+  ...Object.fromEntries(UNTIL_NAMED.map(({ key }) => [key, undefined]))
+});
+var PROBE_ZOD_MANIFEST = JSON.stringify({
+  name: "probe-zod",
+  private: true,
+  dependencies: { zod: "^4.0.0" }
+});
+var PROBE_TSC_HOST_PKG = `@typescript/typescript-${process.platform}-${process.arch}`;
+var PROBE_TSC_NODE_MODULES = {
+  "node_modules/typescript/package.json": JSON.stringify({ name: "typescript", version: "7.0.2" }),
+  [`node_modules/${PROBE_TSC_HOST_PKG}/package.json`]: JSON.stringify({
+    name: PROBE_TSC_HOST_PKG,
+    version: "7.0.2"
+  })
+};
+var EFFECT_NEGATIVE_CONTROLS = [
+  {
+    id: "language-service-gate-missing-plugin-must-fail",
+    check: "language-service-gate",
+    expectedRule: "ENF-1",
+    kind: "must-fail",
+    expectedMessage: /compilerOptions\.plugins has no @effect\/language-service/,
+    files: {
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } })
+    }
+  },
+  {
+    id: "language-service-gate-blocking-must-pass",
+    check: "language-service-gate",
+    expectedRule: "ENF-1",
+    kind: "must-pass",
+    files: {
+      "tsconfig.json": BLOCKING_LS_TSCONFIG
+    }
+  },
+  ...tsconfigBaseProbes,
+  ...lintScopeProbes,
+  {
+    id: "prepare-patch-hidden-failure-must-fail",
+    check: "prepare-patch",
+    expectedRule: "ENF-16",
+    kind: "must-fail",
+    expectedMessage: /hides a failed `effect-tsgo patch`/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-prepare-patch",
+        private: true,
+        scripts: { prepare: "effect-tsgo patch --typescript --oxlint || true" }
+      })
+    }
+  },
+  {
+    id: "prepare-patch-strict-must-pass",
+    check: "prepare-patch",
+    expectedRule: "ENF-16",
+    kind: "must-pass",
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-prepare-patch-clean",
+        private: true,
+        scripts: { prepare: "effect-tsgo patch --typescript --oxlint" }
+      })
+    }
+  },
+  {
+    id: "patch-trusted-dependencies-missing-must-fail",
+    check: "patch-trusted-dependencies",
+    expectedRule: "ENF-16",
+    kind: "must-fail",
+    expectedMessage: /rewrites files of @typescript\/typescript-/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-patch-trusted",
+        private: true,
+        scripts: { prepare: "effect-tsgo patch" }
+      }),
+      ...PROBE_TSC_NODE_MODULES
+    }
+  },
+  {
+    id: "patch-trusted-dependencies-listed-must-pass",
+    check: "patch-trusted-dependencies",
+    expectedRule: "ENF-16",
+    kind: "must-pass",
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-patch-trusted-clean",
+        private: true,
+        scripts: { prepare: "effect-tsgo patch" },
+        trustedDependencies: [PROBE_TSC_HOST_PKG]
+      }),
+      ...PROBE_TSC_NODE_MODULES
+    }
+  },
+  {
+    id: "lockfile-missing-must-fail",
+    check: "lockfile",
+    expectedRule: "ENF-15",
+    kind: "must-fail",
+    expectedMessage: /no bun\.lock/,
+    files: {
+      "package.json": JSON.stringify({ name: "probe-lockfile", private: true })
+    }
+  },
+  {
+    id: "lockfile-committed-must-pass",
+    check: "lockfile",
+    expectedRule: "ENF-15",
+    kind: "must-pass",
+    files: {
+      "package.json": JSON.stringify({ name: "probe-lockfile-clean", private: true }),
+      "bun.lock": `{}
+`
+    }
+  },
+  {
+    id: "toolchain-pinned-missing-must-fail",
+    check: "toolchain-pinned",
+    expectedRule: "ENF-15",
+    kind: "must-fail",
+    expectedMessage: /no "packageManager"/,
+    files: {
+      "package.json": JSON.stringify({ name: "probe-toolchain", private: true })
+    }
+  },
+  {
+    id: "toolchain-pinned-bun-must-pass",
+    check: "toolchain-pinned",
+    expectedRule: "ENF-15",
+    kind: "must-pass",
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-toolchain-clean",
+        private: true,
+        packageManager: "bun@1.5.0"
+      })
+    }
+  },
+  ...INTERNAL_LINT_PROBES,
+  {
+    id: "no-unchecked-casts-plain-assertion-must-fail",
+    check: "no-unchecked-casts",
+    expectedRule: "STY-8",
+    kind: "must-fail",
+    expectedMessage: /type assertion nothing checks/,
+    files: {
+      "probe-cast.ts": `export const count = (value: string | number): number => value as number;
+`
+    }
+  },
+  {
+    id: "no-unchecked-casts-reason-must-pass",
+    check: "no-unchecked-casts",
+    expectedRule: "STY-8",
+    kind: "must-pass",
+    files: {
+      "probe-cast.ts": `// unchecked-cast: the probe proves that a written reason is accepted
+export const count = (value: string | number): number => value as number;
+`
+    }
+  },
+  {
+    id: "no-json-parse-call-must-fail",
+    check: "no-json-parse",
+    expectedRule: "SCH-1",
+    kind: "must-fail",
+    expectedMessage: /JSON\.parse is untyped/,
+    files: {
+      "probe-json.ts": `export const read = (text: string): unknown => JSON.parse(text);
+`
+    }
+  },
+  {
+    id: "no-json-parse-schema-must-pass",
+    check: "no-json-parse",
+    expectedRule: "SCH-1",
+    kind: "must-pass",
+    files: {
+      "probe-json.ts": `import { Schema } from "effect";
+export const read = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ a: Schema.String })));
+`
+    }
+  },
+  {
+    id: "no-json-parse-zod-schema-must-pass",
+    check: "no-json-parse",
+    expectedRule: "SCH-1",
+    kind: "must-pass",
+    files: {
+      "package.json": PROBE_ZOD_MANIFEST,
+      "probe-json.ts": `import * as z from "zod";
+const A = z.object({ a: z.string() });
+export const read = (text: string) => A.safeParse(JSON.parse(text));
+`
+    }
+  },
+  {
+    id: "no-json-parse-zod-unchecked-must-fail",
+    check: "no-json-parse",
+    expectedRule: "SCH-1",
+    kind: "must-fail",
+    expectedMessage: /z\.any\(\), z\.unknown\(\) and an outermost \.catch\(\) check nothing/,
+    files: {
+      "package.json": PROBE_ZOD_MANIFEST,
+      "probe-json.ts": `import * as z from "zod";
+export const read = (text: string): unknown => z.unknown().parse(JSON.parse(text));
+`
+    }
+  },
+  {
+    id: "no-json-parse-effect-repo-zod-form-must-fail",
+    check: "no-json-parse",
+    expectedRule: "SCH-1",
+    kind: "must-fail",
+    expectedMessage: /Schema\.fromJsonString/,
+    files: {
+      "package.json": JSON.stringify({
+        name: "probe-mixed",
+        private: true,
+        dependencies: { effect: "^4.0.0", zod: "^4.0.0" }
+      }),
+      "probe-json.ts": `import * as z from "zod";
+export const read = (text: string) => z.string().parse(JSON.parse(text));
+`
+    }
+  },
+  {
+    id: "required-imports-no-value-import-must-fail",
+    check: "required-imports",
+    expectedRule: "enforcement/required-imports",
+    kind: "must-fail",
+    expectedMessage: /modules\/b does not import defineModule from @example\/module/,
+    configPatch: (config) => ({ ...config, requiredImports: [PROBE_REQUIRED_IMPORT] }),
+    files: {
+      "modules/a/src/a.module.ts": `import { defineModule } from "@example/module";
+export const a = defineModule;
+`,
+      "modules/b/src/b.module.ts": `// import { defineModule } from "@example/module";
+import type { defineModule } from "@example/module";
+import { type defineModule as Define, ports } from "@example/module";
+export const b: typeof Define = ports;
+`,
+      "modules/b/src/b.test.ts": `import { defineModule } from "@example/module";
+export const b = defineModule;
+`
+    }
+  },
+  {
+    id: "required-imports-value-import-must-pass",
+    check: "required-imports",
+    expectedRule: "enforcement/required-imports",
+    kind: "must-pass",
+    configPatch: (config) => ({ ...config, requiredImports: [PROBE_REQUIRED_IMPORT] }),
+    files: {
+      "modules/a/src/a.module.ts": `import { defineModule as define } from "@example/module";
+export const a = define;
+`
+    }
+  },
+  {
+    id: "sensitive-log-secret-name-must-fail",
+    check: "sensitive-log",
+    expectedRule: "OBS-7",
+    kind: "must-fail",
+    expectedMessage: /"password" goes into Effect\.logInfo/,
+    configPatch: (config) => ({ ...config, sensitiveLog: { client: [], clientKeys: [] } }),
+    files: {
+      "packages/probe/src/leak.ts": `import { Effect } from "effect";
+export const seen = (password: string) => Effect.logInfo("login", { password });
+`
+    }
+  },
+  {
+    id: "sensitive-log-id-must-pass",
+    check: "sensitive-log",
+    expectedRule: "OBS-7",
+    kind: "must-pass",
+    configPatch: (config) => ({ ...config, sensitiveLog: { client: [], clientKeys: [] } }),
+    files: {
+      "packages/probe/src/ids.ts": `import { Effect } from "effect";
+export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId });
+`
+    }
+  },
+  {
+    id: "branded-ids-raw-schema-must-fail",
+    check: "branded-ids",
+    expectedRule: "SCH-6",
+    kind: "must-fail",
+    expectedMessage: /schema field "orderId" uses raw Schema\.String without Schema\.brand/,
+    configPatch: (config) => ({ ...config, brandedIds: {} }),
+    files: {
+      "packages/probe/src/order.ts": `import { Schema } from "effect";
+export const Order = Schema.Struct({ orderId: Schema.String });
+`
+    }
+  },
+  {
+    id: "branded-ids-multi-param-must-fail",
+    check: "branded-ids",
+    expectedRule: "VAL-7",
+    kind: "must-fail",
+    expectedMessage: /accepts 2 unbranded primitive ID parameters \(userId, orderId\)/,
+    configPatch: (config) => ({ ...config, brandedIds: {} }),
+    files: {
+      "packages/probe/src/assign.ts": "export const assign = (userId: string, orderId: string): string => `${userId}:${orderId}`;\n"
+    }
+  },
+  {
+    id: "branded-ids-branded-must-pass",
+    check: "branded-ids",
+    expectedRule: "SCH-6",
+    kind: "must-pass",
+    configPatch: (config) => ({ ...config, brandedIds: {} }),
+    files: {
+      "packages/probe/src/order.ts": `import { Schema } from "effect";
+const OrderId = Schema.NonEmptyString.pipe(Schema.brand("OrderId"));
+type OrderId = typeof OrderId.Type;
+export const Order = Schema.Struct({ orderId: OrderId });
+export const read = (orderId: OrderId): string => orderId;
+`
+    }
+  },
+  {
+    id: "scope-reads-nothing-dead-pattern-must-fail",
+    check: "scope-reads-nothing",
+    expectedRule: "ENF-5",
+    kind: "must-fail",
+    expectedMessage: /scopes\.portImplementations: `packages\/probe\/src\/ports\/\*\*` matches no file/,
+    configPatch: (config) => ({ ...config, ...probeScopes(["packages/probe/src/ports/**"]) }),
+    files: { "packages/probe/src/probe.ts": `export const probe = 1;
+` }
+  },
+  {
+    id: "scope-reads-nothing-empty-list-must-pass",
+    check: "scope-reads-nothing",
+    expectedRule: "ENF-5",
+    kind: "must-pass",
+    configPatch: (config) => ({ ...config, ...probeScopes([]) }),
+    files: { "packages/probe/src/probe.ts": `export const probe = 1;
+` }
+  },
+  ...tsStackPolicyNegativeControls(),
+  ...toolchainConsistencyNegativeControls("ENF-15", ["bun"])
+];
 
 // packs/effect-ts/checks/src/rules/boundaries.ts
 var backendBody = (file, config) => isServerBackend(file.path, config) && !inScope(file.path, config.scopes.entry);
@@ -13673,14 +17287,14 @@ function bindingsOf(program) {
   const zodTyped = new Set(annotated.filter((node) => namesZod(child(node, "typeAnnotation"))).map((node) => name(node) ?? ""));
   return { inits, imports, zodTyped };
 }
-var FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+var FUNCTIONS3 = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 function returnsOf(fn) {
   const body = child(fn, "body");
   if (body === undefined)
     return [];
   if (body.type !== "BlockStatement")
     return [body];
-  return [...walkWithAncestors(body)].flatMap(({ node, ancestors }) => node.type === "ReturnStatement" && !ancestors.some((outer) => FUNCTIONS.has(outer.type)) ? [child(node, "argument") ?? node] : []);
+  return [...walkWithAncestors(body)].flatMap(({ node, ancestors }) => node.type === "ReturnStatement" && !ancestors.some((outer) => FUNCTIONS3.has(outer.type)) ? [child(node, "argument") ?? node] : []);
 }
 function rootOf(node) {
   const bare = unwrap(node);
@@ -13706,31 +17320,31 @@ function isSchemaRoot(root, bindings, workspace, seen = new Set) {
   const fromSchema = (value) => isSchemaRoot(rootOf(value), bindings, workspace, next);
   return inits.every((init) => {
     const value = unwrap(init) ?? init;
-    if (!FUNCTIONS.has(value.type))
+    if (!FUNCTIONS3.has(value.type))
       return fromSchema(value);
     const returned = returnsOf(value);
     return returned.length > 0 && returned.every(fromSchema);
   });
 }
-function checksNothing(expression, bindings, seen = new Set) {
+function checksNothing2(expression, bindings, seen = new Set) {
   const node = unwrap(expression);
   if (node === undefined || seen.has(node))
     return false;
   const next = new Set(seen).add(node);
   if (node.type === "Identifier")
-    return (bindings.inits.get(name(node) ?? "") ?? []).some((init) => checksNothing(init, bindings, next));
+    return (bindings.inits.get(name(node) ?? "") ?? []).some((init) => checksNothing2(init, bindings, next));
   if (node.type !== "CallExpression")
     return false;
   const callee = unwrap(child(node, "callee"));
   const args = children(node, "arguments");
   if (callee?.type === "Identifier") {
-    const factories = (bindings.inits.get(name(callee) ?? "") ?? []).map((init) => unwrap(init) ?? init).filter((init) => FUNCTIONS.has(init.type));
-    if (factories.some((factory) => returnsOf(factory).some((value) => checksNothing(value, bindings, next))))
+    const factories = (bindings.inits.get(name(callee) ?? "") ?? []).map((init) => unwrap(init) ?? init).filter((init) => FUNCTIONS3.has(init.type));
+    if (factories.some((factory) => returnsOf(factory).some((value) => checksNothing2(value, bindings, next))))
       return true;
     const called = bindings.imports.get(name(callee) ?? "")?.exported ?? name(callee) ?? "";
     if (called === "catch" || UNCHECKED.has(called) && args.length === 0)
       return true;
-    return HOLLOW.has(called) && checksNothing(args[0], bindings, next);
+    return HOLLOW.has(called) && checksNothing2(args[0], bindings, next);
   }
   if (callee?.type !== "MemberExpression")
     return false;
@@ -13744,7 +17358,7 @@ function checksNothing(expression, bindings, seen = new Set) {
     return false;
   const imported = bindings.imports.get(name(object) ?? "");
   const namespace = name(object) === "z" || imported !== undefined && fromZod(imported.source) && (imported.exported ?? "z") === "z";
-  return checksNothing(object, bindings, next) || namespace && checksNothing(args[0], bindings, next);
+  return checksNothing2(object, bindings, next) || namespace && checksNothing2(args[0], bindings, next);
 }
 function readBySchema(node, ancestors, bindings, workspace) {
   const call = ancestors.at(-1);
@@ -13759,7 +17373,7 @@ function readBySchema(node, ancestors, bindings, workspace) {
   const schema = child(callee, "object");
   const root = rootOf(schema);
   const held = root?.type === "ThisExpression" ? unwrap(schema)?.type !== "ThisExpression" : isSchemaRoot(root, bindings, workspace);
-  return held && !checksNothing(schema, bindings);
+  return held && !checksNothing2(schema, bindings);
 }
 function jsonReaders(root) {
   const all = everyManifest(root);
@@ -14069,1153 +17683,6 @@ var effectFnPortMethods = {
   examined: (config, _root, sources) => portFiles(sources, config).length
 };
 
-// packs/effect-ts/checks/src/rules/language-service.ts
-import { dirname as dirname6, join as join21, posix as posix10, resolve as resolve4 } from "path";
-
-// packs/effect-ts/checks/src/effect-tsgo-rules.ts
-import { existsSync as existsSync9, readFileSync as readFileSync11, statSync as statSync4 } from "fs";
-import { dirname as dirname5, join as join19, resolve as resolve3 } from "path";
-import { fileURLToPath } from "url";
-var VALID_EFFECT_SEVERITIES = {
-  error: "error",
-  warning: "warning",
-  suggestion: "suggestion",
-  message: "message",
-  off: "off"
-};
-var field2 = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
-var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var isFile2 = (filePath) => existsSync9(filePath) && statSync4(filePath).isFile();
-function toEffectTsgoRuleName(diagnosticKey) {
-  const kebab = diagnosticKey.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").toLowerCase();
-  return `effecttsgo/${kebab}`;
-}
-function parseEffectSeverity(diagnosticKey, severity) {
-  if (typeof severity === "string") {
-    const parsed = VALID_EFFECT_SEVERITIES[severity];
-    if (parsed !== undefined)
-      return parsed;
-  }
-  throw new Error(`tsconfig diagnosticSeverity.${diagnosticKey} has unsupported severity ${JSON.stringify(severity)}`);
-}
-function resolveEffectTsgoSchemaPath(fromFile) {
-  const files = [
-    ...fromFile !== undefined ? [resolve3(fromFile)] : [],
-    join19(process.cwd(), "package.json"),
-    fileURLToPath(import.meta.url)
-  ];
-  for (const file of files) {
-    const tsgo = installed(dirname5(file), "@effect/tsgo");
-    const schemaPath = tsgo === undefined ? undefined : join19(tsgo.dir, "schema.json");
-    if (schemaPath !== undefined && isFile2(schemaPath))
-      return schemaPath;
-  }
-  throw new Error("Unable to resolve @effect/tsgo/schema.json; install @effect/tsgo to use effectTsgo");
-}
-function loadEffectTsgoSchemaDefaults(fromFile) {
-  const schemaPath = resolveEffectTsgoSchemaPath(fromFile);
-  const parsed = parseJsonc(readFileSync11(schemaPath, "utf8"));
-  const props = field2(field2(field2(parsed, "definitions"), "effectLanguageServicePluginDiagnosticSeverityDefinition"), "properties");
-  if (!isRecord5(props) || Object.keys(props).length === 0) {
-    throw new Error(`@effect/tsgo/schema.json at ${schemaPath} is missing diagnosticSeverity default definitions`);
-  }
-  const defaults = {};
-  for (const [diagnosticKey, spec] of Object.entries(props)) {
-    defaults[toEffectTsgoRuleName(diagnosticKey)] = parseEffectSeverity(diagnosticKey, field2(spec, "default"));
-  }
-  return defaults;
-}
-
-// packs/effect-ts/checks/src/rules/typecheck.ts
-import { join as join20, posix as posix9 } from "path";
-
-// packs/effect-ts/checks/src/typecheck-commands.ts
-import { posix as posix8 } from "path";
-var UNKNOWN = "\x00";
-var NOTHING = { direct: [], parallel: [], checks: false, projects: [] };
-var TSC_PATH = /(?:^|\/)(?:\.bin\/tsc|typescript\/(?:bin|lib)\/tsc(?:\.js)?)$/;
-var NO_CHECK_FLAG = /^(?:-v|-h|--(?:version|help|all|init|showConfig|listFilesOnly))$/;
-var QUIET = {
-  echo: true,
-  printf: true,
-  grep: true,
-  egrep: true,
-  rg: true,
-  sed: true,
-  awk: true,
-  test: true,
-  "[": true,
-  "[[": true,
-  which: true,
-  type: true,
-  hash: true,
-  ls: true,
-  rm: true,
-  cp: true,
-  mv: true,
-  cat: true,
-  ln: true,
-  chmod: true,
-  mkdir: true,
-  touch: true,
-  for: true,
-  case: true,
-  select: true,
-  git: true,
-  trap: true,
-  find: true
-};
-var WRAPPERS = {
-  env: true,
-  sudo: true,
-  command: true,
-  exec: true,
-  nohup: true,
-  nice: true,
-  stdbuf: true,
-  setsid: true,
-  timeout: true,
-  "cross-env": true
-};
-var RUNNERS = { bunx: true, npx: true, pnpx: true };
-var PACKAGE_MANAGERS = { bun: true, npm: true, pnpm: true, yarn: true };
-var SHELLS = { sh: true, bash: true, zsh: true, dash: true };
-var VALUE_FLAGS = {
-  "-p": true,
-  "--package": true,
-  "--registry": true,
-  "--cwd": true,
-  "--dir": true,
-  "-C": true,
-  "--prefix": true,
-  "--filter": true,
-  "-F": true,
-  "--env-file": true,
-  "--preload": true,
-  "-r": true,
-  "--import": true,
-  "--require": true,
-  "-u": true,
-  "-n": true,
-  "-k": true,
-  "--conditions": true,
-  "--config": true
-};
-var XARGS_VALUE_FLAGS = {
-  "-P": true,
-  "-n": true,
-  "-I": true,
-  "-L": true,
-  "-d": true,
-  "-s": true,
-  "-a": true,
-  "-E": true,
-  "--max-procs": true,
-  "--max-args": true
-};
-var CONCURRENTLY_VALUE_FLAGS = {
-  "-n": true,
-  "--names": true,
-  "-c": true,
-  "--prefix-colors": true,
-  "-p": true,
-  "--prefix": true,
-  "-m": true,
-  "--max-processes": true,
-  "-s": true,
-  "--success": true
-};
-var ASSIGNMENT = /^([A-Za-z_]\w*)=([\s\S]*)$/;
-var VARIABLE = /^\$\{?([A-Za-z_]\w*)\}?$/;
-var programOf = (word) => word.slice(word.lastIndexOf("/") + 1);
-var UNREADABLE = /[$*?{}\0]/;
-var DIRECTORY_FLAGS = ["--cwd", "--dir", "-C", "--prefix"];
-var into = (cwd, to) => cwd === UNKNOWN || UNREADABLE.test(to) || to.startsWith("/") ? UNKNOWN : posix8.join(cwd, to);
-function projectNames(args) {
-  const build = args.some((arg) => arg === "-b" || arg === "--build");
-  const named = build ? args.filter((arg) => !arg.startsWith("-")) : args.flatMap((arg, at) => {
-    if (arg === "-p" || arg === "--project")
-      return [args[at + 1] ?? ""];
-    const [, joined] = /^(?:-p|--project)=(.+)$/.exec(arg) ?? [];
-    return joined === undefined ? [] : [joined];
-  });
-  if (build && named.length === 0)
-    return ["tsconfig.json"];
-  return named.filter((path) => path !== "" && !UNREADABLE.test(path));
-}
-var checksNothing2 = (args) => args.some((arg) => NO_CHECK_FLAG.test(arg));
-var starts = (words, args, line, cwd) => ({
-  ...NOTHING,
-  checks: true,
-  projects: projectNames(args).map((path) => ({ path, cwd, command: words.join(" "), line }))
-});
-function splitFlags(words, values = VALUE_FLAGS) {
-  let at = 0;
-  while (at < words.length) {
-    const word = words[at] ?? "";
-    if (word === "--")
-      return { flags: words.slice(0, at), rest: words.slice(at + 1) };
-    if (!word.startsWith("-") || word === "-")
-      break;
-    at += values[word] === true ? 2 : 1;
-  }
-  return { flags: words.slice(0, at), rest: words.slice(at) };
-}
-var flagValues = (flags, names) => flags.flatMap((flag, at) => {
-  const long = names.find((name) => flag.startsWith(`${name}=`));
-  if (long !== undefined)
-    return [flag.slice(long.length + 1)];
-  const next = flags[at + 1];
-  return names.includes(flag) && next !== undefined ? [next] : [];
-});
-var merge2 = (scans) => ({
-  direct: scans.flatMap((scan) => scan.direct),
-  parallel: scans.flatMap((scan) => scan.parallel),
-  checks: scans.some((scan) => scan.checks),
-  projects: scans.flatMap((scan) => scan.projects)
-});
-
-class TypecheckCommands {
-  packages;
-  checking = new Set;
-  constructor(packages) {
-    this.packages = packages;
-    for (let before = -1;before !== this.checking.size; ) {
-      before = this.checking.size;
-      for (const owner of packages)
-        for (const [script, command] of Object.entries(owner.scripts))
-          if (this.script(command, 0, owner).checks)
-            this.checking.add(`${owner.path}#${script}`);
-    }
-  }
-  get scriptNames() {
-    return new Set([...this.checking].map((entry) => entry.slice(entry.indexOf("#") + 1)));
-  }
-  script(text, line, owner) {
-    return this.source({ text, line }, { variables: new Map, functions: new Set, owner, cwd: "." });
-  }
-  words(words, line) {
-    return this.command(words, line, {
-      variables: new Map,
-      functions: new Set,
-      owner: undefined,
-      cwd: "."
-    });
-  }
-  source(source, shell) {
-    return this.jobs(parseShell(source), shell, false);
-  }
-  jobs(jobs, shell, loop) {
-    const scans = [];
-    let running = 0;
-    for (const [index, job] of jobs.entries()) {
-      const line = lineOf2(job);
-      if (isWait(job))
-        running = 0;
-      const scan = merge2(job.steps.map((step) => this.step(step, shell, loop)));
-      const next = jobs[index + 1];
-      const waited = next !== undefined && isWait(next);
-      const fans = scan.checks && (job.background && loop && !waited || running > 0);
-      if (scan.checks && job.background)
-        running += 1;
-      scans.push(fans ? { ...scan, parallel: [...scan.parallel, line] } : scan);
-    }
-    return merge2(scans);
-  }
-  step(step, shell, loop) {
-    if (step.kind === "simple")
-      return merge2([
-        ...step.substitutions.map((source) => this.source(source, shell)),
-        this.command(step.words, step.line, shell)
-      ]);
-    if (step.defines === undefined)
-      return this.apart(shell, () => this.jobs(step.body, shell, loop || step.loop));
-    const scan = this.apart(shell, () => this.jobs(step.body, shell, false));
-    if (scan.checks)
-      shell.functions.add(step.defines);
-    return { ...scan, checks: false };
-  }
-  apart(shell, read) {
-    const { cwd } = shell;
-    const scan = read();
-    shell.cwd = cwd;
-    return scan;
-  }
-  command(all, line, shell) {
-    const first = all.findIndex((word) => !ASSIGNMENT.test(word));
-    if (first === -1 || all[0] === "export" || all[0] === "readonly" || all[0] === "local" || all[0] === "declare") {
-      for (const word of all) {
-        const [, name, value] = ASSIGNMENT.exec(word) ?? [];
-        if (name !== undefined && value !== undefined)
-          shell.variables.set(name, value);
-      }
-      return NOTHING;
-    }
-    const [head = "", ...args] = all.slice(first);
-    const variable = shell.variables.get(VARIABLE.exec(head)?.[1] ?? "");
-    if (variable !== undefined) {
-      const words = variable.split(/\s+/).filter((word) => word !== "");
-      return VARIABLE.test(words[0] ?? "") ? NOTHING : this.command([...words, ...args], line, shell);
-    }
-    if (shell.functions.has(head))
-      return { ...NOTHING, checks: true };
-    if (head === "cd") {
-      shell.cwd = into(shell.cwd, args.find((arg) => !arg.startsWith("-")) ?? "$HOME");
-      return NOTHING;
-    }
-    const program = programOf(head);
-    if (program === "tsc" || TSC_PATH.test(head))
-      return checksNothing2(args) ? NOTHING : { ...starts([head, ...args], args, line, shell.cwd), direct: [line] };
-    if (/^@effect\/tsgo(?:@.*)?$/.test(head) || program === "effect-tsgo") {
-      const [tool = "", ...given] = splitFlags(args).rest;
-      return /^(?:tsc|tsrs)(?:@.*)?$|^diagnostics$/.test(tool) && !checksNothing2(given) ? starts([head, ...args], given, line, shell.cwd) : NOTHING;
-    }
-    if (program === "tsgo")
-      return checksNothing2(args) ? NOTHING : starts([head, ...args], args, line, shell.cwd);
-    if (QUIET[program] === true)
-      return NOTHING;
-    if (RUNNERS[program] === true)
-      return this.command(splitFlags(args).rest, line, shell);
-    if (PACKAGE_MANAGERS[program] === true)
-      return this.packageManager(program, args, line, shell);
-    if (WRAPPERS[program] === true) {
-      const { flags, rest } = splitFlags(args, program === "command" ? {} : VALUE_FLAGS);
-      if (program === "command" && flags.some((flag) => /^-p*[vV]/.test(flag)))
-        return NOTHING;
-      return this.command(program === "timeout" ? rest.slice(1) : rest, line, shell);
-    }
-    if (program === "node")
-      return this.command(splitFlags(args).rest, line, shell);
-    if (SHELLS[program] === true) {
-      const at = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
-      return at === -1 ? NOTHING : this.apart(shell, () => this.source({ text: args[at + 1] ?? "", line }, shell));
-    }
-    if (program === "eval")
-      return this.source({ text: args.join(" "), line }, shell);
-    if (program === "xargs") {
-      const { flags, rest } = splitFlags(args, XARGS_VALUE_FLAGS);
-      const processes = flagValues(flags, ["-P", "--max-procs"])[0] ?? flags.map((flag) => /^-P(.+)$/.exec(flag)?.[1]).find((value) => value !== undefined) ?? "1";
-      return several(this.command(rest, line, shell), processes !== "1", line);
-    }
-    if (program === "parallel")
-      return several(this.command(splitFlags(args, { "-j": true, "--jobs": true }).rest, line, shell), true, line);
-    if (program === "concurrently") {
-      const scans = splitFlags(args, CONCURRENTLY_VALUE_FLAGS).rest.map((text) => this.source({ text, line }, shell));
-      return several(merge2(scans), scans.filter((scan) => scan.checks).length > 1, line);
-    }
-    const nested = args.findIndex((arg, at) => (arg === "tsc" || TSC_PATH.test(arg)) && args[at + 1]?.startsWith("-") === true || arg === "effect-tsgo" || RUNNERS[arg] === true || SHELLS[arg] === true && /^-[a-z]*c$/.test(args[at + 1] ?? ""));
-    return nested === -1 ? NOTHING : this.command(args.slice(nested), line, shell);
-  }
-  packageManager(manager, args, line, shell) {
-    const before = splitFlags(args);
-    const [verb = "", ...others] = before.rest;
-    const started = (flags, words) => this.apart(shell, () => {
-      const [to] = flagValues(flags, DIRECTORY_FLAGS);
-      if (to !== undefined)
-        shell.cwd = into(shell.cwd, to);
-      if (flags.some((flag) => /^(?:--filter|-F|--workspaces)(?:=|$)/.test(flag)))
-        shell.cwd = UNKNOWN;
-      return this.command(words, line, shell);
-    });
-    if (verb === "x" || verb === "exec" || verb === "dlx") {
-      const inner = splitFlags(others);
-      return started([...before.flags, ...inner.flags], inner.rest);
-    }
-    const runs = verb === "run" || verb === "run-script";
-    const after = runs ? splitFlags(others) : { flags: [], rest: before.rest };
-    const flags = [...before.flags, ...after.flags];
-    const [script = "", ...rest] = after.rest;
-    const filters = flagValues(flags, ["--filter", "-F"]);
-    const everywhere = flags.includes("--workspaces");
-    const parallel = flags.includes("--parallel");
-    const across = everywhere || filters.length > 0;
-    if (manager === "bun" && !runs && !across && !parallel && /^(?:build|test)$/.test(script))
-      return NOTHING;
-    const names = parallel ? after.rest.filter((word) => !word.startsWith("-")) : [script];
-    const elsewhere = flags.some((flag) => /^(?:--cwd|--dir|-C|--prefix)(?:=|$)/.test(flag));
-    const among = this.packages.filter((one) => {
-      if (everywhere)
-        return one !== this.packages[0];
-      if (filters.length > 0)
-        return filters.some((filter) => selects(filter, one));
-      return elsewhere || shell.owner === undefined || one === shell.owner;
-    });
-    const named = (one) => Object.keys(one.scripts).filter((name) => names.some((pattern) => new Bun.Glob(pattern).match(name)));
-    const checking = (one) => named(one).filter((name) => this.checking.has(`${one.path}#${name}`));
-    const [root] = this.packages;
-    const here = !across && !elsewhere && shell.owner === undefined && root !== undefined && named(root).length ? [root] : among;
-    if ((script === "tsc" || TSC_PATH.test(script)) && !here.some((one) => Object.hasOwn(one.scripts, script)))
-      return started(flags, [script, ...rest]);
-    const counts = here.map((one) => checking(one).length);
-    const atOnce = across ? counts.reduce((sum, count) => sum + count, 0) : Math.max(0, ...counts);
-    const fans = (across || parallel) && !flags.includes("--sequential") && atOnce > 1;
-    return several({ ...NOTHING, checks: among.some((one) => checking(one).length > 0) }, fans, line);
-  }
-}
-var several = (scan, fans, line) => scan.checks && fans ? { ...scan, parallel: [...scan.parallel, line] } : scan;
-function selects(filter, one) {
-  if (!filter.startsWith("./"))
-    return one.name !== undefined && (filter === "*" || new Bun.Glob(filter).match(one.name));
-  return new Bun.Glob(filter.slice(2).replace(/\/$/, "")).match(one.path.slice(0, -"/package.json".length));
-}
-var isWait = (job) => job.steps.some((step) => step.kind === "simple" && step.words[0] === "wait");
-function lineOf2(job) {
-  const step = job.steps[0];
-  if (step === undefined)
-    return 0;
-  if (step.kind === "simple")
-    return step.line;
-  const inner = step.body[0];
-  return inner === undefined ? 0 : lineOf2(inner);
-}
-
-// packs/effect-ts/checks/src/typecheck-scripts.ts
-var SPAWNS = {
-  spawn: "async",
-  execFile: "async",
-  exec: "async",
-  execa: "async",
-  fork: "async",
-  execaCommand: "async",
-  spawnSync: "sync",
-  execFileSync: "sync",
-  execSync: "sync",
-  execaSync: "sync",
-  execaCommandSync: "sync"
-};
-var SHELL_TEXT = {
-  exec: true,
-  execSync: true,
-  execaCommand: true,
-  execaCommandSync: true
-};
-var REPEATS = { map: true, flatMap: true, forEach: true };
-var FUNCTIONS2 = {
-  ArrowFunctionExpression: true,
-  FunctionExpression: true,
-  FunctionDeclaration: true
-};
-var LOOPS = {
-  ForStatement: true,
-  ForOfStatement: true,
-  ForInStatement: true,
-  WhileStatement: true,
-  DoWhileStatement: true
-};
-var TRANSPARENT = {
-  AwaitExpression: true,
-  TSAsExpression: true,
-  TSSatisfiesExpression: true,
-  TSNonNullExpression: true,
-  TSTypeAssertion: true
-};
-var FLAG = /^--?[A-Za-z][\w-]*(?:=\S*)?$/;
-var calledName = (call) => {
-  const callee = child(call, "callee");
-  return name(callee?.type === "MemberExpression" ? child(callee, "property") : callee);
-};
-
-class ToolScript {
-  file;
-  shell;
-  named = new Map;
-  commands = new Map;
-  direct = [];
-  projects = [];
-  checking = new Map;
-  constructor(file, shell) {
-    this.file = file;
-    this.shell = shell;
-    for (const node of walk(file.program)) {
-      const id = name(child(node, "id"));
-      const value = node.type === "VariableDeclarator" ? child(node, "init") : node.type === "FunctionDeclaration" ? child(node, "body") : undefined;
-      if (id !== undefined && value !== undefined && !this.named.has(id))
-        this.named.set(id, value);
-    }
-    this.collect();
-  }
-  scan() {
-    return {
-      direct: this.direct,
-      parallel: this.parallel(),
-      checks: this.reaches(this.file.program),
-      projects: this.projects
-    };
-  }
-  value(node, depth = 0) {
-    if (node === undefined || depth > 8)
-      return node;
-    if (TRANSPARENT[node.type] === true)
-      return this.value(child(node, node.type === "AwaitExpression" ? "argument" : "expression"), depth + 1);
-    const init = node.type === "Identifier" ? this.named.get(name(node) ?? "") : undefined;
-    return init === undefined ? node : this.value(init, depth + 1);
-  }
-  text(expression, depth = 0) {
-    const node = this.value(expression);
-    if (node === undefined || depth > 8)
-      return UNKNOWN;
-    if (node.type === "Literal") {
-      const literal = Reflect.get(node, "value");
-      return typeof literal === "string" ? literal : UNKNOWN;
-    }
-    if (node.type === "TemplateLiteral") {
-      const parts = children(node, "expressions");
-      return children(node, "quasis").map((quasi, at) => {
-        const cooked = Reflect.get(Object(Reflect.get(quasi, "value")), "cooked");
-        const part = parts[at];
-        return (typeof cooked === "string" ? cooked : UNKNOWN) + (part === undefined ? "" : this.text(part, depth + 1));
-      }).join("");
-    }
-    const last = node.type === "CallExpression" ? children(node, "arguments").at(-1) : undefined;
-    const called = calledName(node) ?? "";
-    if (last !== undefined && /^(?:join|resolve|which)$/.test(called))
-      return called === "which" ? this.text(last, depth + 1) : `${UNKNOWN}/${this.text(last, depth + 1)}`;
-    return UNKNOWN;
-  }
-  words(array, depth = 0) {
-    const words = [];
-    let written = false;
-    for (const element of children(array, "elements")) {
-      const spread = element.type === "SpreadElement" ? this.value(child(element, "argument")) : undefined;
-      if (spread?.type === "ArrayExpression" && depth < 4) {
-        const inner = this.words(spread, depth + 1);
-        words.push(...inner.words);
-        written ||= inner.written || this.isCommand(inner.words);
-      } else
-        words.push(element.type === "SpreadElement" ? UNKNOWN : this.text(element));
-    }
-    return { words, written };
-  }
-  isCommand(words) {
-    return words.some((word) => FLAG.test(word)) && this.shell.words(words, 1).direct.length > 0;
-  }
-  record(node, scan, started, async, written) {
-    if (!scan.checks)
-      return;
-    this.commands.set(node, { node, checks: true, started, async });
-    const line = lineOf(this.file.text, node.start);
-    this.projects.push(...scan.projects.map((project) => ({ ...project, line })));
-    if (scan.direct.length > 0 && !written)
-      this.direct.push(line);
-  }
-  collect() {
-    const taken = new Set;
-    for (const node of walk(this.file.program)) {
-      if (node.type === "TaggedTemplateExpression") {
-        const tag = child(node, "tag");
-        const quasi = child(node, "quasi");
-        if (quasi !== undefined && (name(tag) === "$" || name(tag === undefined ? undefined : child(tag, "property")) === "$"))
-          this.record(node, this.shell.script(this.text(quasi), 1), true, true, false);
-      } else if (node.type === "CallExpression") {
-        const called = calledName(node) ?? "";
-        const spawn = SPAWNS[called];
-        const [first, second] = children(node, "arguments");
-        const head = this.value(first);
-        if (first === undefined || head === undefined)
-          continue;
-        if (SHELL_TEXT[called] === true && head.type !== "ArrayExpression") {
-          this.record(node, this.shell.script(this.text(first), 1), true, spawn === "async", false);
-          continue;
-        }
-        const cmd = head.type === "ObjectExpression" ? children(head, "properties").find((property) => name(child(property, "key")) === "cmd") : undefined;
-        const list = cmd === undefined ? head : this.value(child(cmd, "value"));
-        const rest = this.value(second);
-        let words;
-        let written = false;
-        if (list?.type === "ArrayExpression") {
-          ({ words, written } = this.words(list));
-          written ||= list !== first && cmd === undefined && this.isCommand(words);
-          taken.add(list);
-        } else if (rest?.type === "ArrayExpression") {
-          const args = this.words(rest);
-          words = [this.text(first), ...args.words];
-          written = args.written;
-          taken.add(rest);
-        } else
-          words = children(node, "arguments").map((argument) => this.text(argument));
-        if (spawn === undefined && !words.some((word) => FLAG.test(word))) {
-          if (list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression")
-            continue;
-          const scan = this.shell.words(words, 1);
-          if (scan.direct.length === 0)
-            this.record(node, scan, true, false, false);
-          continue;
-        }
-        const [program = ""] = words;
-        if (spawn === undefined && list?.type !== "ArrayExpression" && rest?.type !== "ArrayExpression" && !/(?:^|\/)(?:tsc|tsgo|effect-tsgo|bunx|npx)$/.test(program))
-          continue;
-        this.record(node, this.shell.words(words, 1), true, spawn === "async", written);
-        if (written && list !== undefined)
-          taken.delete(list);
-      } else if (node.type === "ArrayExpression" && !taken.has(node)) {
-        const { words, written } = this.words(node);
-        if (this.isCommand(words) || words.length > 1 && this.shell.words(words, 1).checks && this.shell.words(words, 1).direct.length === 0)
-          this.record(node, this.shell.words(words, 1), false, false, written);
-      }
-    }
-  }
-  reaches(node, data = true) {
-    const stack = [node];
-    for (let current = stack.pop();current !== undefined; current = stack.pop()) {
-      const command = this.commands.get(current);
-      if (command !== undefined && (data || command.started))
-        return true;
-      if (current.type === "Identifier" && this.startsCheck(name(current) ?? ""))
-        return true;
-      for (const [key, value] of Object.entries(current)) {
-        if ((key === "property" || key === "key") && Reflect.get(current, "computed") !== true)
-          continue;
-        for (const item of Array.isArray(value) ? value : [value])
-          if (isNode(item))
-            stack.push(item);
-      }
-    }
-    return false;
-  }
-  startsCheck(id) {
-    const known = this.checking.get(id);
-    if (known !== undefined)
-      return known;
-    const body = this.named.get(id);
-    this.checking.set(id, false);
-    const isFunction = body !== undefined && (body.type === "BlockStatement" || [...walk(body)].some((node) => FUNCTIONS2[node.type] === true));
-    const starts = isFunction && this.reaches(body, false);
-    this.checking.set(id, starts);
-    return starts;
-  }
-  copies(node) {
-    const items = this.value(node);
-    if (items === undefined)
-      return 0;
-    if (items.type === "ConditionalExpression")
-      return Math.max(this.copies(child(items, "consequent")), this.copies(child(items, "alternate")));
-    if (items.type === "LogicalExpression")
-      return Math.max(Reflect.get(items, "operator") === "&&" ? 0 : this.copies(child(items, "left")), this.copies(child(items, "right")));
-    if (items.type === "ArrayExpression")
-      return children(items, "elements").reduce((sum, element) => sum + (element.type === "SpreadElement" ? this.copies(child(element, "argument")) : this.reaches(element) ? 1 : 0), 0);
-    const callee = items.type === "CallExpression" ? child(items, "callee") : undefined;
-    if (callee?.type === "MemberExpression" && calledName(items) === "filter")
-      return this.copies(child(callee, "object"));
-    const base = callee?.type === "MemberExpression" && REPEATS[calledName(items) ?? ""] === true ? this.value(child(callee, "object")) : undefined;
-    if (base?.type === "ArrayExpression" && !children(items, "arguments").some((argument) => this.reaches(argument)))
-      return this.copies(base);
-    return this.reaches(items) ? 2 : 0;
-  }
-  fans(call) {
-    const callee = child(call, "callee");
-    if (callee?.type !== "MemberExpression")
-      return false;
-    const object = name(child(callee, "object"));
-    const method = calledName(call) ?? "";
-    const args = children(call, "arguments");
-    if (object === "Promise" && /^(?:all|allSettled|any|race)$/.test(method))
-      return this.copies(args[0]) > 1;
-    const options = this.value(args.at(-1));
-    const concurrency = options?.type === "ObjectExpression" ? children(options, "properties").find((property) => name(child(property, "key")) === "concurrency") : undefined;
-    if (concurrency === undefined || Reflect.get(Object(child(concurrency, "value")), "value") === 1)
-      return false;
-    if (method === "all")
-      return this.copies(args[0]) > 1;
-    return args.some((argument) => argument !== args.at(-1) && this.reaches(argument));
-  }
-  parallel() {
-    const lines = [];
-    const reported = new Set;
-    for (const { node, ancestors } of walkWithAncestors(this.file.program)) {
-      if (node.type !== "CallExpression" && node.type !== "TaggedTemplateExpression")
-        continue;
-      if (ancestors.some((ancestor) => reported.has(ancestor)))
-        continue;
-      if (node.type === "CallExpression" && this.fans(node)) {
-        const items = this.value(children(node, "arguments")[0]);
-        if (items !== undefined && [...walk(items)].some((one) => reported.has(one)))
-          continue;
-      } else if (this.commands.get(node)?.async !== true || !unwaitedLoop(node, ancestors))
-        continue;
-      reported.add(node);
-      lines.push(lineOf(this.file.text, node.start));
-    }
-    return lines;
-  }
-}
-function unwaitedLoop(node, ancestors) {
-  let inner = node;
-  for (const ancestor of ancestors.toReversed()) {
-    if (LOOPS[ancestor.type] === true && child(ancestor, "body") === inner)
-      return ![...walk(inner)].some((one) => one.type === "AwaitExpression");
-    if (FUNCTIONS2[inner.type] === true)
-      return ancestor.type === "CallExpression" && REPEATS[calledName(ancestor) ?? ""] === true;
-    inner = ancestor;
-  }
-  return false;
-}
-var scanToolScript = (file, shell) => new ToolScript(file, shell).scan();
-
-// packs/effect-ts/checks/src/rules/typecheck.ts
-var DIRECT = "no-direct-tsc";
-var PARALLEL = "no-parallel-typecheck";
-function workflowRuns2(value, inherited = ".") {
-  if (typeof value !== "object" || value === null)
-    return [];
-  const set = record2(record2(record2(value)["defaults"])["run"])["working-directory"];
-  const fallback = typeof set === "string" ? set : inherited;
-  const steps = Reflect.get(value, "steps");
-  const own = (Array.isArray(steps) ? steps : []).flatMap((step) => {
-    const { run, shell, "working-directory": directory } = record2(step);
-    return typeof run === "string" && (typeof shell !== "string" || /^(?:ba|z|da)?sh\b/.test(shell)) ? [{ run, directory: typeof directory === "string" ? directory : fallback }] : [];
-  });
-  return [
-    ...own,
-    ...Object.entries(value).flatMap(([key, item]) => key === "steps" ? [] : workflowRuns2(item, fallback))
-  ];
-}
-function workflowScan(path, text, commands) {
-  let parsed;
-  try {
-    parsed = Bun.YAML.parse(text);
-  } catch (error) {
-    throw new Unavailable("YAML_INVALID", `${path} is not YAML: ${String(error)}`);
-  }
-  const lines = text.split(`
-`);
-  const at = (run, line) => {
-    const wanted = (run.split(`
-`)[line - 1] ?? "").trim();
-    return lines.findIndex((one) => !one.trimStart().startsWith("#") && one.includes(wanted)) + 1;
-  };
-  const scans = workflowRuns2(parsed).map(({ run, directory }) => {
-    const scan = commands.script(run.replace(/\$\{\{[\s\S]*?\}\}/g, (expression) => `EXPRESSION${`
-`.repeat(expression.split(`
-`).length - 1)}`), 1);
-    return {
-      direct: scan.direct.map((line) => at(run, line)),
-      parallel: scan.parallel.map((line) => at(run, line)),
-      projects: scan.projects.map((project) => ({
-        ...project,
-        cwd: project.cwd === UNKNOWN ? UNKNOWN : posix9.join(directory, project.cwd),
-        line: at(run, project.line)
-      }))
-    };
-  });
-  return {
-    direct: scans.flatMap((scan) => scan.direct),
-    parallel: scans.flatMap((scan) => scan.parallel),
-    checks: false,
-    projects: scans.flatMap((scan) => scan.projects)
-  };
-}
-var scanned = untilChange();
-var scanRepo = (root, check) => scanned(`${root}\x00${check}`, () => scan(root, check));
-function scan(root, check) {
-  const files = manifests(root);
-  const packages = files.map(({ path, json }) => ({
-    path,
-    name: typeof json["name"] === "string" ? json["name"] : undefined,
-    scripts: Object.fromEntries(Object.entries(record2(json["scripts"])).filter((entry) => typeof entry[1] === "string"))
-  }));
-  const commands = new TypecheckCommands(packages);
-  const scripts = files.flatMap(({ path, text }, index) => {
-    const owner = packages[index];
-    return Object.entries(owner?.scripts ?? {}).map(([script, command]) => {
-      const line = lineOfKey(text, script);
-      const { direct, parallel, checks, projects } = commands.script(command, line, owner);
-      return {
-        path,
-        script,
-        from: [posix9.dirname(path)],
-        scan: {
-          direct: direct.map(() => line),
-          parallel: parallel.map(() => line),
-          checks,
-          projects: projects.map((project) => ({ ...project, line }))
-        }
-      };
-    });
-  });
-  const scripted = [...commands.scriptNames].flatMap((name) => [name, name.split(":")[0] ?? name]);
-  const names = ["tsc", "tsgo", "--parallel", ...scripted];
-  const folders = packages.map((one) => posix9.dirname(one.path)).sort((a, b) => b.length - a.length);
-  const tools = toolScripts(root, packages).flatMap((path) => {
-    const text = readFileSync2(join20(root, path), "utf8");
-    if (!names.some((name) => text.includes(name)))
-      return [];
-    const from = [folders.find((folder) => path.startsWith(`${folder}/`)) ?? ".", "."];
-    if (/\.(?:sh|bash)$/.test(path))
-      return [{ path, from, scan: commands.script(text, 1) }];
-    let file;
-    try {
-      file = parseSource(path, text);
-    } catch (error) {
-      if (!(error instanceof Unavailable))
-        throw error;
-      if (/(?:^|\/)evals\/files\//.test(path)) {
-        console.error(`pack-effect-ts ${check}: leaves out an eval input: ${error.message}`);
-        return [];
-      }
-      const scan = { direct: [], parallel: [], checks: false, projects: [] };
-      return [{ path, from, scan, unparsed: error.message }];
-    }
-    return [{ path, from, scan: scanToolScript(file, commands) }];
-  });
-  const workflows = scanFiles(root, WORKFLOWS, []).map((path) => ({
-    path,
-    from: ["."],
-    scan: workflowScan(path, readFileSync2(join20(root, path), "utf8"), commands)
-  }));
-  return [...scripts, ...tools, ...workflows];
-}
-function projectFile(root, target) {
-  const found = statSync(join20(root, target), { throwIfNoEntry: false });
-  if (found === undefined || target.startsWith(".."))
-    return;
-  if (!found.isDirectory())
-    return target;
-  const inside = posix9.join(target, "tsconfig.json");
-  return statSync(join20(root, inside), { throwIfNoEntry: false })?.isFile() === true ? inside : undefined;
-}
-function namedProjects(root, exclude) {
-  const named = new Map;
-  for (const { path, script, scan, from } of scanRepo(root, DIRECT))
-    for (const project of scan.projects) {
-      if (project.cwd === UNKNOWN || project.path.startsWith("/"))
-        continue;
-      for (const folder of from) {
-        const file = projectFile(root, posix9.join(folder, project.cwd, project.path));
-        if (file === undefined)
-          continue;
-        if (!named.has(file) && !inScope(file, exclude)) {
-          const where = script === undefined ? `${path}:${project.line}` : `${path} script ${script}`;
-          named.set(file, `${where} (\`${project.command}\`)`);
-        }
-        break;
-      }
-    }
-  return named;
-}
-var examined = (_config, root) => {
-  const all = manifests(root);
-  return all.length + toolScripts(root, all).length + scanFiles(root, WORKFLOWS, []).length;
-};
-var report = (check, lines, message) => (_sources, _config, root) => scanRepo(root, check).flatMap(({ path, script, scan, unparsed }) => {
-  if (unparsed !== undefined)
-    return [
-      {
-        check,
-        path,
-        line: 0,
-        message: `${unparsed}: the type checks it starts are not judged`
-      }
-    ];
-  return lines(scan).map((line) => ({
-    check,
-    path,
-    line,
-    message: `${script === undefined ? "" : `script ${script} `}${message}`
-  }));
-});
-var noDirectTsc = {
-  info: {
-    id: DIRECT,
-    rules: ["enforcement/no-direct-tsc"],
-    summary: "package.json scripts\xB7`scripts/`\xB7`tools/`\xB7CI workflow\uC5D0\uC11C `effect-tsgo tsc` \uB300\uC2E0 `tsc`\uB97C \uC9C1\uC811 \uC2E4\uD589"
-  },
-  run: report(DIRECT, (scan) => scan.direct, "calls tsc itself: call `effect-tsgo tsc` with the same arguments, the fast compiler with the Effect diagnostics whether or not `prepare` patched node_modules"),
-  examined
-};
-var noParallelTypecheck = {
-  info: {
-    id: PARALLEL,
-    rules: ["enforcement/no-parallel-typecheck"],
-    summary: "\uD0C0\uC785 \uAC80\uC0AC \uD504\uB85C\uC138\uC2A4(`tsc`\xB7`tsgo`)\uB97C \uC5EC\uB7EC \uAC1C \uB3D9\uC2DC\uC5D0 \uB744\uC6B0\uB294 \uB798\uD37C"
-  },
-  run: report(PARALLEL, (scan) => scan.parallel, "starts several type checks at once: make one `effect-tsgo tsc --noEmit -p <tsconfig>` call over a tsconfig that includes every package"),
-  examined
-};
-
-// packs/effect-ts/checks/src/rules/language-service.ts
-var CHECK = "language-service-gate";
-var REQUIRED_BLOCKING = REQUIRED_BLOCKING_DIAGNOSTICS;
-var field3 = (value, key) => typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
-function gateProblems(tsconfig) {
-  return languageServiceGateProblems(field3(field3(tsconfig, "compilerOptions"), "plugins"));
-}
-var ROOT_TSCONFIG = "tsconfig.json";
-var at = (path, message) => ({ check: CHECK, path, line: 0, message });
-function ownKeys(root, path) {
-  try {
-    return record2(parseJsonc(readFileSync2(join21(root, path), "utf8")));
-  } catch {
-    return {};
-  }
-}
-function solutionProjects(root, path) {
-  const { files, include, references } = ownKeys(root, path);
-  if (!Array.isArray(files) || files.length > 0 || include !== undefined || !Array.isArray(references) || references.length === 0)
-    return;
-  return references.flatMap((reference) => {
-    const to = record2(reference)["path"];
-    if (typeof to !== "string")
-      return [];
-    const target = posix10.join(posix10.dirname(path), to);
-    return [existsSync2(join21(root, target)) && statSync(join21(root, target)).isDirectory() ? posix10.join(target, ROOT_TSCONFIG) : target];
-  });
-}
-function toolConfigsOnly(root, path) {
-  const { files, include } = ownKeys(root, path);
-  const inputs = [...Array.isArray(files) ? files : [], ...Array.isArray(include) ? include : []];
-  return inputs.length > 0 && inputs.every((input) => typeof input === "string" && /\.config\.[cm]?[jt]sx?$/.test(input));
-}
-function ungatedIn(root) {
-  const all = manifests(root);
-  const members = all.slice(1).sort((a, b) => b.path.length - a.path.length);
-  const rootUsesEffect = all[0] !== undefined && usesEffect(all[0]);
-  return (path) => {
-    if (toolConfigsOnly(root, path))
-      return true;
-    const owner = members.find((member) => path.startsWith(`${posix10.dirname(member.path)}/`));
-    return owner !== undefined && !rootUsesEffect && !usesEffect(owner);
-  };
-}
-function withReferences(config, root, named, ungated, origins) {
-  const paths = new Set;
-  for (const path of named) {
-    const projects = solutionProjects(root, path);
-    if (projects === undefined)
-      paths.add(path);
-    else
-      for (const project of projects) {
-        if (inScope(project, config.exclude) || ungated(project))
-          continue;
-        const origin = origins.get(path);
-        if (origin !== undefined && !origins.has(project))
-          origins.set(project, origin);
-        named.add(project);
-      }
-  }
-  return paths;
-}
-function commandedProjects(config, root, ungated = ungatedIn(root)) {
-  const commands = new Map([...namedProjects(root, config.exclude)].filter(([path]) => !ungated(path)));
-  const paths = withReferences(config, root, new Set(commands.keys()), ungated, commands);
-  return new Map([...paths].flatMap((path) => commands.has(path) ? [[path, commands.get(path) ?? ""]] : []));
-}
-function targets(config, root) {
-  const named = new Set;
-  const missing = [];
-  const exists = (path) => existsSync2(join21(root, path));
-  for (const pattern of config.tsconfigs) {
-    if (/[*?[{]/.test(pattern))
-      for (const path of [...scanSync(pattern, { cwd: root })].sort())
-        named.add(posix10.normalize(path));
-    else if (exists(pattern))
-      named.add(posix10.normalize(pattern));
-    else
-      missing.push(at(pattern, "the configured tsconfig does not exist"));
-  }
-  const configured = config.tsconfigs.length > 0;
-  if (configured && named.size === 0 && missing.length === 0)
-    missing.push(at(DECLARATION_FILE, `config.tsconfigs (${config.tsconfigs.join(", ")}) matches no file`));
-  const nearest = (dir) => {
-    for (let folder = dir;folder !== "."; folder = posix10.dirname(folder)) {
-      const path = posix10.join(folder, ROOT_TSCONFIG);
-      if (exists(path) && !inScope(path, config.exclude))
-        return path;
-    }
-    return exists(ROOT_TSCONFIG) ? ROOT_TSCONFIG : undefined;
-  };
-  const all = manifests(root);
-  for (const manifest of all) {
-    if (!usesEffect(manifest))
-      continue;
-    const dir = posix10.dirname(manifest.path);
-    const found = nearest(dir);
-    if (found !== undefined)
-      named.add(found);
-    else if (!configured)
-      missing.push(at(manifest.path, `the package depends on Effect but neither ${posix10.join(dir, ROOT_TSCONFIG)} nor a ${ROOT_TSCONFIG} above it exists: the Effect diagnostics never reach tsc`));
-  }
-  const ungated = ungatedIn(root);
-  const commands = new Map(commandedProjects(config, root, ungated));
-  for (const path of commands.keys())
-    named.add(path);
-  return { paths: withReferences(config, root, named, ungated, commands), missing, commands };
-}
-var typeCheckedBy = (violation, commands) => {
-  const command = commands.get(violation.path);
-  return command === undefined ? violation : { ...violation, message: `${violation.message} (type-checked by ${command})` };
-};
-function judge2(root, path, unresolved = []) {
-  let chain;
-  try {
-    chain = readChain(join21(root, path));
-  } catch (error) {
-    return [at(path, `not readable as JSONC: ${String(error)}`)];
-  }
-  unresolved.push(...chain.unresolved);
-  const broken = brokenExtends(root, chain.unresolved);
-  if (broken.length > 0)
-    return broken.map((message) => at(path, message));
-  const { plugins } = chain;
-  const carried = Array.isArray(plugins) && plugins.some((entry) => record2(entry)["name"] === "@effect/language-service");
-  const problems = gateProblems({ compilerOptions: { plugins } });
-  return problems.map((problem) => at(path, carried ? problem : `${problem}. Add ${GATE_PLUGINS} to ${path}, or "extends" a tsconfig that has it`));
-}
-var languageServiceGate = {
-  info: { id: CHECK, rules: ["ENF-1", "ENF-3"], summary: "tsc\uB97C \uB9C9\uC9C0 \uBABB\uD558\uB294 Effect language service \uC124\uC815" },
-  examined: (config, root) => targets(config, root).paths.size,
-  run: (_sources, config, root) => {
-    const { paths, missing, commands } = targets(config, root);
-    const unresolved = [];
-    const found = [...paths].flatMap((path) => judge2(root, path, unresolved));
-    warnUninstalled(CHECK, root, unresolved);
-    return [...missing, ...found.map((one) => typeCheckedBy(one, commands))];
-  }
-};
-var PACKAGE_CHECK = "package-rules-as-root";
-function globMatcher(glob, exclude) {
-  let segments = posix10.normalize(glob).replace(/\/$/, "").split("/").filter((segment) => segment !== ".");
-  if (segments.at(-1) === "**") {
-    if (!exclude)
-      return () => false;
-    segments = segments.slice(0, -1);
-  }
-  const last = segments.at(-1);
-  if (last === undefined)
-    return () => true;
-  const source = segments.map((segment, at) => {
-    if (segment === "**")
-      return "(?:[^/]+/)*";
-    const name = segment.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]");
-    return at < segments.length - 1 ? `${name}/` : name;
-  }).join("");
-  const pattern = new RegExp(`^${source}${exclude || !/[*?.]/.test(last) ? "(?:/|$)" : "$"}`);
-  return (path) => pattern.test(path);
-}
-var strings = (value) => Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
-function inputsOf(path, leaf, seen = new Set) {
-  if (seen.has(path))
-    return {};
-  const own = record2(parseJsonc(readFileSync2(path, "utf8")));
-  const specs = Array.isArray(own["extends"]) ? own["extends"] : [own["extends"]];
-  let inputs = {};
-  for (const spec of strings(specs)) {
-    const base = resolveExtends(dirname6(path), spec, path);
-    if (base !== undefined)
-      inputs = { ...inputs, ...inputsOf(base, leaf, new Set([...seen, path])) };
-  }
-  for (const key of ["files", "include", "exclude"])
-    if (Array.isArray(own[key]))
-      inputs = { ...inputs, [key]: strings(own[key]).map((one) => resolve4(dirname6(path), one.replace("${configDir}", leaf))) };
-  return inputs;
-}
-function covers(tsconfig) {
-  const { files, include, exclude } = inputsOf(tsconfig, dirname6(tsconfig));
-  const included = include?.map((glob) => globMatcher(glob, false));
-  const excluded = (exclude ?? []).map((glob) => globMatcher(glob, true));
-  return (path) => files?.includes(path) === true || (included === undefined ? files === undefined : included.some((matches) => matches(path))) && !excluded.some((matches) => matches(path));
-}
-var RANK = { off: 0, message: 1, suggestion: 2, warning: 3, error: 4 };
-var byRuleName = (severity) => Object.fromEntries(Object.entries(record2(severity)).map(([name, level]) => [toEffectTsgoRuleName(name), level]));
-function levels(plugin, defaults) {
-  const declared = Array.isArray(plugin["overrides"]) ? plugin["overrides"] : [];
-  const overrides = declared.map((entry) => {
-    const { include, exclude, options } = record2(entry);
-    return {
-      include: strings(include).map((glob) => globMatcher(glob, false)),
-      exclude: strings(exclude).map((glob) => globMatcher(glob, true)),
-      severity: byRuleName(record2(options)["diagnosticSeverity"])
-    };
-  });
-  const own = { ...defaults, ...byRuleName(plugin["diagnosticSeverity"]) };
-  const level = (severity) => {
-    const ignored = plugin["diagnostics"] === false || severity === "error" && plugin["ignoreEffectErrorsInTscExitCode"] === true || severity === "warning" && plugin["ignoreEffectWarningsInTscExitCode"] === true;
-    const rank = ignored || typeof severity !== "string" ? 0 : RANK[severity] ?? 0;
-    const suggestionFails = plugin["ignoreEffectSuggestionsInTscExitCode"] === false && plugin["includeSuggestionsInTsc"] !== false;
-    return { rank, fails: rank > 2 || rank === 2 && suggestionFails };
-  };
-  return {
-    takes: (file) => overrides.flatMap(({ include, exclude }, at) => (include.length === 0 || include.some((matches) => matches(file))) && !exclude.some((matches) => matches(file)) ? [at] : []).join(),
-    of: (taken) => {
-      const severity = Object.assign({}, own, ...taken === "" ? [] : taken.split(",").map((at) => overrides[Number(at)]?.severity));
-      return new Map(Object.entries(severity).map(([name, value]) => [name, level(value)]));
-    }
-  };
-}
-var pluginIn = (plugins) => Array.isArray(plugins) ? plugins.map(record2).find((entry) => entry["name"] === "@effect/language-service") : undefined;
-function schemaDefaults(from) {
-  try {
-    return loadEffectTsgoSchemaDefaults(from);
-  } catch (error) {
-    throw new Unavailable("EFFECT_TSGO_UNAVAILABLE", `${PACKAGE_CHECK}: ${String(error)}`);
-  }
-}
-function weakerThanRoot(config, root) {
-  const { paths: judged, commands } = targets(config, root);
-  const paths = [...judged].filter((path) => path !== ROOT_TSCONFIG);
-  if (paths.length === 0 || !existsSync2(join21(root, ROOT_TSCONFIG)))
-    return [];
-  const onRoot = (message) => ({ check: PACKAGE_CHECK, path: ROOT_TSCONFIG, line: 0, message });
-  let chain;
-  try {
-    chain = readChain(join21(root, ROOT_TSCONFIG));
-  } catch (error) {
-    return [onRoot(`not readable as JSONC with its extends, so no package is held to it: ${String(error)}`)];
-  }
-  const broken = brokenExtends(root, chain.unresolved);
-  if (broken.length > 0)
-    return broken.map(onRoot);
-  const unresolved = [...chain.unresolved];
-  const rootPlugin = pluginIn(chain.plugins);
-  if (rootPlugin === undefined) {
-    warnUninstalled(PACKAGE_CHECK, root, unresolved);
-    return [];
-  }
-  const defaults = schemaDefaults(resolve4(root, ROOT_TSCONFIG));
-  const top = levels(rootPlugin, defaults);
-  const found = paths.flatMap((path) => {
-    const plugin = judge2(root, path, unresolved).length > 0 ? undefined : pluginIn(readChain(join21(root, path)).plugins);
-    if (plugin === undefined)
-      return [];
-    const own = levels(plugin, defaults);
-    const dir = posix10.dirname(path);
-    const taken = covers(resolve4(root, path));
-    const seen = new Set;
-    const weaker = new Set;
-    for (const file of sourcePaths(root, dir, config.exclude)) {
-      if (!taken(resolve4(root, file)))
-        continue;
-      const above = top.takes(file);
-      const here = own.takes(posix10.relative(dir, file));
-      if (seen.has(`${above};${here}`))
-        continue;
-      seen.add(`${above};${here}`);
-      const mine = own.of(here);
-      for (const [name, { rank, fails }] of top.of(above))
-        if (fails && (mine.get(name)?.rank ?? 0) < rank)
-          weaker.add(name);
-    }
-    if (weaker.size === 0)
-      return [];
-    const names = [...weaker].sort();
-    const to = posix10.relative(dir, ROOT_TSCONFIG);
-    return [
-      {
-        check: PACKAGE_CHECK,
-        path,
-        line: 0,
-        message: `${names.length} Effect diagnostic(s) that fail ${ROOT_TSCONFIG} are lower or off here (${names.slice(0, 3).join(", ")}${names.length > 3 ? ", \u2026" : ""}), so these sources pass what the root refuses: "extends": "${to.startsWith(".") ? to : `./${to}`}" and remove the lower settings`
-      }
-    ];
-  });
-  warnUninstalled(PACKAGE_CHECK, root, unresolved);
-  return found.map((one) => typeCheckedBy(one, commands));
-}
-var packageRulesAsRoot = {
-  info: { id: PACKAGE_CHECK, rules: ["ENF-1", "ENF-13"], summary: "Effect \uD328\uD0A4\uC9C0\uC758 tsconfig\uAC00 \uB8E8\uD2B8 tsconfig.json\uBCF4\uB2E4 Effect \uC9C4\uB2E8\uC744 \uC57D\uD558\uAC8C \uB460" },
-  examined: (config, root) => existsSync2(join21(root, ROOT_TSCONFIG)) ? targets(config, root).paths.size : 0,
-  run: (_sources, config, root) => weakerThanRoot(config, root)
-};
-
 // packs/effect-ts/checks/src/rules/cycles.ts
 var byPath = (a, b) => a.file.path < b.file.path ? -1 : 1;
 function graphOf(sources, root, exclude) {
@@ -15346,450 +17813,8 @@ var importCycles = {
   examined: everySource
 };
 
-// packs/effect-ts/checks/src/rules/layers.ts
-import { posix as posix11 } from "path";
-var BARREL_FILE = /^index(?:\.(?:[mc]?[jt]sx?))?$/;
-function moduleRoot(path, boundaries) {
-  if (boundaries.length === 0)
-    return;
-  const parts = path.split("/");
-  for (const pattern of boundaries) {
-    const glob = globOf(pattern);
-    for (let len = 1;len < parts.length; len++) {
-      const prefix = parts.slice(0, len).join("/");
-      if (glob.match(prefix))
-        return prefix;
-    }
-  }
-  return;
-}
-var layerOfPath = (layers, path) => layers.find((layer) => inScope(path, layer.paths));
-var admitsImport = (layers, path, specifier) => {
-  if (layers.length === 0)
-    return true;
-  const own = layerOfPath(layers, path);
-  if (own === undefined || own.empty)
-    return false;
-  const name = externalName(specifier);
-  const listed = (globs) => globs.some((glob) => globOf(glob).match(name));
-  return (own.externals.allow === undefined || listed(own.externals.allow)) && !listed(own.externals.deny);
-};
-var inOneUnit = (layers, a, b) => {
-  const own = layerOfPath(layers, a);
-  if (own === undefined || own.empty || own !== layerOfPath(layers, b))
-    return false;
-  return !(own.isolated || own.barrelOnly) || isolationUnit(own, a) === isolationUnit(own, b);
-};
-function layerOfPackage(layers, specifier) {
-  let best;
-  for (const layer of layers)
-    for (const entry of layer.packages)
-      if ((specifier === entry || specifier.startsWith(`${entry}/`)) && entry.length > (best?.length ?? -1))
-        best = { layer, length: entry.length };
-  return best?.layer;
-}
-function barrelDir(layer, path) {
-  const glob = layer.paths.find((candidate) => globOf(candidate).match(path));
-  if (glob === undefined)
-    return;
-  const segments = glob.split("/");
-  if (segments.at(-1) !== "**")
-    return posix11.dirname(path);
-  const prefixGlob = segments.slice(0, -1).join("/");
-  if (prefixGlob === "")
-    return ".";
-  const parts = path.split("/");
-  for (let length = 1;length < parts.length; length++) {
-    const prefix = parts.slice(0, length).join("/");
-    if (globOf(prefixGlob).match(prefix))
-      return prefix;
-  }
-  return;
-}
-function isBarrelTarget(layer, targetPath) {
-  const dir = barrelDir(layer, targetPath);
-  if (dir === undefined)
-    return false;
-  const rel = dir === "." ? targetPath : posix11.relative(dir, targetPath);
-  return !rel.includes("/") && BARREL_FILE.test(rel);
-}
-function expectedBarrelHint(target, targetPath, value) {
-  if (targetPath === undefined) {
-    const entry = target.packages.find((pkg) => value === pkg || value.startsWith(`${pkg}/`));
-    return entry ?? packageOf(value);
-  }
-  const dir = barrelDir(target, targetPath);
-  return dir === undefined || dir === "." ? "index.ts" : `${dir}/index.ts`;
-}
-var layerImports = {
-  info: {
-    id: "layer-imports",
-    rules: ["ENF-4", "ARC-1", "ARC-14"],
-    summary: "\uB808\uC774\uC5B4\uAC00 \uD5C8\uC6A9\uD558\uC9C0 \uC54A\uC740 \uB808\uC774\uC5B4\xB7\uC678\uBD80 \uBAA8\uB4C8 import, \uACC4\uCE35 \uBBF8\uC18C\uC18D \uC18C\uC2A4 \uD30C\uC77C, isolated \uB2E8\uC704 \uAC04 import, barrelOnly \uB0B4\uBD80 \uACBD\uB85C import, moduleBoundary \uD6A1\uB2E8 \uC0C1\uB300 import, \uC790\uAE30 \uD328\uD0A4\uC9C0 \uC774\uB984 import"
-  },
-  run: (sources, config, root) => {
-    const layers = config.layers;
-    const boundaries = config.moduleBoundary ?? [];
-    const forbidSelfPackage = config.forbidSelfPackageImport ?? false;
-    const packageNames = new Map;
-    if (layers.length === 0)
-      return [];
-    const resolve = importResolver(root);
-    const placed = new Map;
-    const layerAt = (path) => {
-      if (!placed.has(path))
-        placed.set(path, layerOfPath(layers, path));
-      return placed.get(path);
-    };
-    return sources.flatMap((file) => {
-      const own = layerAt(file.path);
-      if (own === undefined)
-        return [
-          {
-            check: "layer-imports",
-            path: file.path,
-            line: 1,
-            message: `${file.path} belongs to no layer: add it to a layer's paths in .agent-packs.yaml (layers/declared-in-config)`
-          }
-        ];
-      if (own.empty)
-        return [
-          {
-            check: "layer-imports",
-            path: file.path,
-            line: 1,
-            message: `${file.path} is in layer ${own.name}, which holds no source file: move the code out of ${own.paths.join(", ")}, or take the app out of that layer in .agent-packs.yaml once it gains the part`
-          }
-        ];
-      const srcModule = moduleRoot(file.path, boundaries);
-      return specifiers(file).flatMap(({ node, value, typeOnly }) => {
-        if (typeOnly && own.allowTypeImports)
-          return [];
-        const at = { check: "layer-imports", path: file.path, line: lineOf(file.text, node.start) };
-        let target;
-        let targetPath;
-        const to = resolve(file.path, value, typeOnly);
-        if (to.kind === "nowhere")
-          return [{ ...at, message: `${own.name} imports ${value}: ${to.why}, so its layer is not judged: fix the path or the "imports" (layers/declared-in-config)` }];
-        const specifier = to.kind === "package" ? to.specifier : value;
-        if (to.kind === "place") {
-          const resolvedOnDisk = to.file;
-          let resolved = to.path;
-          if (srcModule !== undefined && isCodeTarget(resolvedOnDisk, resolved) && resolved !== srcModule && !resolved.startsWith(`${srcModule}/`)) {
-            return [
-              {
-                ...at,
-                message: `${own.name} imports ${value} (${resolved}): ${value.startsWith(".") ? "relative import" : "import"} crosses module boundary ${srcModule}; import through its package entry instead (layers/declared-in-config)`
-              }
-            ];
-          }
-          target = layerAt(resolved);
-          if (target === undefined && resolvedOnDisk === undefined && !/\.[a-z0-9]+$/i.test(posix11.basename(resolved))) {
-            const barrelCandidate = `${resolved}/index.ts`;
-            const barrelLayer = layerAt(barrelCandidate);
-            if (barrelLayer !== undefined) {
-              resolved = barrelCandidate;
-              target = barrelLayer;
-            }
-          }
-          if (target === undefined) {
-            return isCodeTarget(resolvedOnDisk, resolved) ? [{ ...at, message: `${own.name} imports ${value} (${resolved}), which belongs to no layer: add it to a layer's paths in .agent-packs.yaml (layers/declared-in-config)` }] : [];
-          }
-          targetPath = resolved;
-        } else {
-          if (forbidSelfPackage) {
-            const ownPkg = packageNameOf(root, file.path, packageNames);
-            if (ownPkg !== undefined && packageOf(specifier) === ownPkg) {
-              const instead = resolve(file.path, "#/_", false).kind === "place" ? "`#/\u2026`" : "a relative import";
-              return [
-                {
-                  ...at,
-                  message: `${own.name} imports ${value}: file inside package ${ownPkg} may not import its own package by name; use ${instead} instead (layers/declared-in-config)`
-                }
-              ];
-            }
-          }
-          target = layerOfPackage(layers, specifier);
-        }
-        if (target !== undefined) {
-          if (target.name === own.name) {
-            const same = targetPath === undefined ? packageOf(specifier) === packageNameOf(root, file.path, packageNames) : isolationUnit(own, targetPath) === isolationUnit(own, file.path);
-            if (same)
-              return [];
-            if (own.isolated)
-              return [{ ...at, message: `${own.name} is isolated: ${file.path} imports ${value}, another unit of ${own.name}; units of ${own.name} may not import each other` }];
-            if (own.barrelOnly) {
-              const allowed = targetPath === undefined ? target.packages.includes(specifier) : isBarrelTarget(target, targetPath);
-              if (!allowed)
-                return [
-                  {
-                    ...at,
-                    message: `${own.name} imports ${value} (${target.name}): ${target.name} is barrelOnly; import through the unit's public barrel (${expectedBarrelHint(target, targetPath, value)}) instead (ARC-14)`
-                  }
-                ];
-            }
-            return [];
-          }
-          if (!own.mayImport.includes(target.name)) {
-            const allowed = own.mayImport.length === 0 ? "no other layer" : own.mayImport.join(", ");
-            return [{ ...at, message: `${own.name} imports ${value} (${target.name}): ${own.name} may import ${allowed}` }];
-          }
-          if (target.barrelOnly) {
-            const allowed = targetPath === undefined ? target.packages.includes(specifier) : isBarrelTarget(target, targetPath);
-            if (!allowed)
-              return [
-                {
-                  ...at,
-                  message: `${own.name} imports ${value} (${target.name}): ${target.name} is barrelOnly; import through the unit's public barrel (${expectedBarrelHint(target, targetPath, value)}) instead (ARC-14)`
-                }
-              ];
-          }
-          return [];
-        }
-        const name = externalName(specifier);
-        const allowedBy = own.externals.allow;
-        if (allowedBy !== undefined && !allowedBy.some((glob) => globOf(glob).match(name)))
-          return [{ ...at, message: `${own.name} imports ${value}: ${own.name} may import only ${allowedBy.join(", ")} from outside` }];
-        if (own.externals.deny.some((glob) => globOf(glob).match(name)))
-          return [{ ...at, message: `${own.name} imports ${value}: ${own.name} reaches outside only through ports` }];
-        return [];
-      });
-    });
-  },
-  examined: (config, _root, sources) => config.layers.length === 0 ? 0 : sources.length
-};
-
-// packs/effect-ts/checks/src/effect-source.ts
-var readModule = (module) => `read it first: effect/${module}`;
-
-// packs/effect-ts/checks/src/rules/handmade.ts
-var buildsEffects = (file) => /\bEffect\.[a-zA-Z]/.test(file.text) && specifiers(file).some(({ value }) => effectFamily(packageOf(value)));
-var judged2 = new WeakMap;
-var effectSources = (sources) => sources.filter((file) => {
-  let is = judged2.get(file);
-  if (is === undefined)
-    judged2.set(file, is = !isTestPath(file.path) && buildsEffects(file));
-  return is;
-});
-var dotted = (node) => node?.type === "MemberExpression" ? `${dotted(child(node, "object"))}.${name(child(node, "property")) ?? ""}` : name(node) ?? "";
-function handmade(id, summary, find) {
-  const marker = `${id}:`;
-  const said = `Where Effect cannot replace it, say why above the line: \`// ${marker} <why>\``;
-  const places = new WeakMap;
-  const of = (file) => {
-    let found = places.get(file);
-    if (found === undefined)
-      places.set(file, found = find(file));
-    return found;
-  };
-  return {
-    perFile: ownFile,
-    info: { id, rules: [`enforcement/${id}`], summary: `${summary}. Effect\uB97C \uB9CC\uB4DC\uB294 \uD30C\uC77C\uB9CC \uBCF8\uB2E4` },
-    run: (sources, config) => effectSources(sources).flatMap((file) => of(file).filter(({ node }) => !marked(file, node, marker)).map(({ node, message }) => violation(id, file, node, `${message(config)}. ${said}`))),
-    marked: (sources) => effectSources(sources).reduce((total, file) => total + of(file).filter(({ node }) => marked(file, node, marker)).length, 0),
-    examined: (_config, _root, sources) => effectSources(sources).length
-  };
-}
-var LOOP = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
-var ATTEMPTS = /^(?:attempt\w*|tries|try|retry|retries)$/i;
-var forks = (node) => node !== undefined && dotted(node.type === "CallExpression" ? child(node, "callee") : node).startsWith("Effect.fork");
-var isFork = (node) => node.type === "CallExpression" && (forks(node) || dotted(child(node, "callee")).endsWith(".pipe") && children(node, "arguments").some(forks));
-var sleeps = (node, delayed) => node.type === "CallExpression" && (calleeName(node) === "Effect.sleep" || delayed && calleeName(node) === "Effect.delay");
-var waits = (part) => [...walkWithAncestors(part)].some(({ node, ancestors }) => sleeps(node, true) && !ancestors.some(isFork) && !isFork(node));
-function sleepLoops(file) {
-  if (!file.text.includes("Effect.sleep") && !file.text.includes("Effect.delay"))
-    return [];
-  const found = new Set;
-  for (const { node, ancestors } of walkWithAncestors(file.program)) {
-    if (sleeps(node, false)) {
-      const at = ancestors.findLastIndex((one) => LOOP.has(one.type) || /^For(?:Of|In)/.test(one.type));
-      const loop = ancestors[at];
-      if (loop !== undefined && LOOP.has(loop.type) && !ancestors.slice(at + 1).some(isFork)) {
-        const counted = ["init", "test", "update"].some((key) => {
-          const part = child(loop, key);
-          return part !== undefined && [...walk(part)].some((one) => one.type === "Identifier" && ATTEMPTS.test(name(one) ?? ""));
-        });
-        if (!counted)
-          found.add(loop);
-      }
-    }
-    if (node.type === "CallExpression") {
-      if (calleeName(node) === "Effect.forever" && children(node, "arguments").some(waits))
-        found.add(node);
-      const callee = child(node, "callee");
-      const chain = [
-        callee?.type === "MemberExpression" ? child(callee, "object") : undefined,
-        ...children(node, "arguments")
-      ];
-      const forever = chain.findIndex((part) => dotted(part) === "Effect.forever");
-      const repeated = forever === -1 ? undefined : chain[forever];
-      if (repeated !== undefined && chain.slice(0, forever).some((part) => part !== undefined && waits(part)))
-        found.add(repeated);
-    }
-    if (node.type === "VariableDeclarator") {
-      const own = name(child(node, "id"));
-      const init = child(node, "init");
-      if (own === undefined || init === undefined)
-        continue;
-      const inside = [...walk(init)];
-      if (inside.some((one) => sleeps(one, false)) && inside.some((one) => one.type === "CallExpression" && name(child(one, "callee")) === own))
-        found.add(node);
-    }
-  }
-  return [...found];
-}
-var sleepLoop = handmade("sleep-loop", "`Effect.sleep`\uC744 \uB450\uACE0 \uB3C4\uB294 \uBC18\uBCF5\uBB38\xB7`Effect.forever`\xB7\uC790\uAE30\uB97C \uB2E4\uC2DC \uBD80\uB974\uB294 \uD568\uC218 (config.sleepLoop)", (file) => sleepLoops(file).map((node) => ({
-  node,
-  message: () => `a loop that sleeps is a Schedule written by hand: Effect.repeat or Effect.retry with Schedule.spaced (\`until\`, \`while\`, \`times\`), Cron for a calendar; ${readModule("Schedule")}`
-})));
-function handedIn(file) {
-  const names = new Map;
-  for (const { node, ancestors } of walkWithAncestors(file.program)) {
-    if (node.type !== "CallExpression")
-      continue;
-    const callee = child(node, "callee");
-    if (callee?.type !== "MemberExpression" || !/^(?:add|push)$/.test(name(child(callee, "property")) ?? ""))
-      continue;
-    const argument = name(children(node, "arguments")[0]);
-    if (argument === undefined)
-      continue;
-    const at = ancestors.findLastIndex((one) => children(one, "params").some((param) => name(param) === argument));
-    if (at === -1)
-      continue;
-    const object = child(callee, "object");
-    const kept = name(object?.type === "MemberExpression" ? child(object, "property") : object);
-    if (kept === undefined)
-      continue;
-    const made = ancestors[at - 1];
-    const waiter = made?.type === "NewExpression" && name(child(made, "callee")) === "Promise";
-    names.set(kept, waiter && (names.get(kept) ?? true));
-  }
-  return names;
-}
-function listenerSets(file) {
-  if (!file.text.includes("=>"))
-    return [];
-  const kept = handedIn(file);
-  if (kept.size === 0)
-    return [];
-  const aliases = new Map([...walk(file.program)].flatMap((node) => node.type === "TSTypeAliasDeclaration" ? [[name(child(node, "id")) ?? "", child(node, "typeAnnotation")]] : []));
-  const isFunctionType = (type, depth = 0) => {
-    if (type === undefined || depth > 4)
-      return false;
-    if (type.type === "TSFunctionType")
-      return true;
-    if (type.type === "TSParenthesizedType")
-      return isFunctionType(child(type, "typeAnnotation"), depth + 1);
-    return type.type === "TSTypeReference" && isFunctionType(aliases.get(name(child(type, "typeName")) ?? ""), depth + 1);
-  };
-  const argument = (node) => {
-    const given = node === undefined ? undefined : child(node, "typeArguments");
-    return given === undefined ? undefined : children(given, "params")[0];
-  };
-  const holdsFunctions = (node, id) => {
-    const init = child(node, "init") ?? child(node, "value");
-    if (init?.type === "NewExpression" && name(child(init, "callee")) === "Set")
-      return isFunctionType(argument(init));
-    if (init?.type !== "ArrayExpression" || children(init, "elements").length > 0)
-      return false;
-    const annotation = child(id ?? node, "typeAnnotation") ?? child(node, "typeAnnotation");
-    const type = annotation === undefined ? undefined : child(annotation, "typeAnnotation");
-    if (type?.type === "TSArrayType")
-      return isFunctionType(child(type, "elementType"));
-    return type?.type === "TSTypeReference" && name(child(type, "typeName")) === "Array" && isFunctionType(argument(type));
-  };
-  return [...walk(file.program)].flatMap((node) => {
-    if (node.type !== "VariableDeclarator" && node.type !== "PropertyDefinition")
-      return [];
-    const id = child(node, node.type === "VariableDeclarator" ? "id" : "key");
-    const waiters = kept.get(name(id) ?? "");
-    return waiters !== undefined && holdsFunctions(node, id) ? [{ node, waiters }] : [];
-  });
-}
-var UI_LIBRARY = /^(?:react|react-dom|react-native|@lynx-js\/react)(?:\/|$)/;
-var ofScreen = (file, config) => inScope(file.path, config.scopes.browser) || isBrowserEffect(file.path, config) || specifiers(file).some(({ value }) => UI_LIBRARY.test(value));
-var listenerSet = handmade("listener-set", "\uBD80\uB974\uB294 \uCABD\uC774 \uB9E1\uAE34 \uD568\uC218\uB97C `Set`\xB7\uBC30\uC5F4\uC5D0 \uBAA8\uC544 \uB450\uB294 \uC190 \uAD6C\uB3C5\uACFC \uB300\uAE30 \uBAA9\uB85D (config.listenerSet)", (file) => listenerSets(file).map(({ node, waiters }) => ({
-  node,
-  message: (config) => {
-    if (waiters)
-      return `waiters kept by hand: a Deferred is one value fibers wait for, a Latch a gate they pass once it opens; ${readModule("Deferred")}`;
-    return ofScreen(file, config) ? `listeners kept by hand: a UI store holds its state in reactivity/Atom (its registry subscribes and tells); ${readModule("reactivity/Atom")}` : `listeners kept by hand: SubscriptionRef for a state and its changes, PubSub for events; ${readModule("SubscriptionRef")}`;
-  }
-})));
-var EFFECT_BODY = /^Effect\.(?:gen|fn|fnUntraced|tryPromise|try|sync|promise|suspend)$/;
-var inEffect = (ancestors) => ancestors.some((node) => {
-  if (node.type !== "CallExpression")
-    return false;
-  const callee = child(node, "callee");
-  return EFFECT_BODY.test(dotted(callee)) || callee?.type === "CallExpression" && EFFECT_BODY.test(dotted(child(callee, "callee")));
-});
-var refusedByCompiler = (path) => /^(?:apps|packages|modules)\/[^/]+\/src\//.test(path) && !/(?:^|\/)(?:main\.ts|app-layer[^/]*\.ts)$|(?:^|\/)adapters\//.test(path);
-function boundFrom(file, from) {
-  return new Set([...walk(file.program)].flatMap((node) => {
-    if (node.type !== "ImportDeclaration" || Reflect.get(node, "importKind") === "type")
-      return [];
-    if (!from.test(String(Reflect.get(child(node, "source") ?? {}, "value"))))
-      return [];
-    return children(node, "specifiers").flatMap((one) => {
-      const local = name(child(one, "local"));
-      return local === undefined || Reflect.get(one, "importKind") === "type" ? [] : [local];
-    });
-  }));
-}
-function callsInEffect(file, from) {
-  const bound = boundFrom(file, from);
-  if (bound.size === 0)
-    return [];
-  return [...walkWithAncestors(file.program)].flatMap(({ node, ancestors }) => {
-    if (node.type !== "CallExpression" && node.type !== "NewExpression")
-      return [];
-    const callee = child(node, "callee");
-    const of = name(callee?.type === "MemberExpression" ? child(callee, "object") : callee);
-    if (of === undefined || !bound.has(of) || !inEffect(ancestors))
-      return [];
-    const called = dotted(callee).split(".").at(-1) ?? "";
-    if (/^create(?:Hash|Hmac)$/.test(called)) {
-      const next = ancestors.at(-1);
-      if (next?.type !== "MemberExpression" || name(child(next, "property")) !== "update")
-        return [];
-    }
-    return [{ node, called }];
-  });
-}
-var moduleOf = (called, table, otherwise) => table.find(([pattern]) => pattern.test(called))?.[1] ?? otherwise;
-var JOSE_MODULES = [
-  [/JWKSet/, "jose/Jwks"],
-  [/jwt/i, "jose/Jwt"],
-  [/(?:Encrypt|Decrypt)$/i, "jose/Jwe"],
-  [/^(?:import|export|generate|calculate)/, "jose/Jwk"],
-  [/(?:Sign|verify)$|^(?:compact|flattened|general)/i, "jose/Jws"]
-];
-var CRYPTO_MODULES = [
-  [/^random|^getRandom/, "crypto/SecureRandom"],
-  [/Hmac|^timingSafeEqual$/, "crypto/Mac"],
-  [/^(?:hkdf|pbkdf2|scrypt|argon2)/, "crypto/Kdf"],
-  [/^(?:sign|verify|createSign|createVerify|generateKey)/i, "crypto/Signature"],
-  [/Cipher|Decipher/, "crypto/Cipher"]
-];
-function callRule(id, summary, from, compiler, message) {
-  return handmade(id, summary, (file) => compiler && refusedByCompiler(file.path) ? [] : callsInEffect(file, from).map(({ node, called }) => ({
-    node,
-    message: () => message(called)
-  })));
-}
-var joseCall = callRule("jose-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `jose` (config.joseCall)", /^jose(?:\/|$)/, false, (called) => `${called} of jose is called inside an Effect: effect/jose (Jwt, Jwks, Jwk, Jws, Jwe) fails with typed errors and reads the Clock; ${readModule(moduleOf(called, JOSE_MODULES, "jose/Jwt"))}`);
-var nodeFsCall = callRule("node-fs-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:fs` (config.nodeFsCall)", /^(?:node:)?fs(?:\/promises)?$/, true, (called) => `${called} of node:fs is called inside an Effect: the FileSystem service does it; ${readModule("FileSystem")}`);
-var nodeCryptoCall = callRule("node-crypto-call", "Effect \uC548\uC5D0\uC11C \uBD80\uB974\uB294 `node:crypto` (config.nodeCryptoCall)", /^(?:node:)?crypto$/, true, (called) => `${called} of node:crypto is called inside an Effect: effect/crypto does it; ${readModule(moduleOf(called, CRYPTO_MODULES, "crypto/Digest"))}`);
-var HANDMADE_CHECKS = [
-  [sleepLoop, "sleepLoop"],
-  [listenerSet, "listenerSet"],
-  [joseCall, "joseCall"],
-  [nodeFsCall, "nodeFsCall"],
-  [nodeCryptoCall, "nodeCryptoCall"]
-];
-
 // packs/effect-ts/checks/src/rules/reach.ts
-import { join as join22, posix as posix12 } from "path";
+import { join as join24, posix as posix12 } from "path";
 function resolverOf(root, workspace) {
   const resolve = importResolver(root);
   const targets = new Map;
@@ -15819,7 +17844,7 @@ function getOrParse(root, path, cache) {
   const cached = cache.get(path);
   if (cached !== undefined)
     return cached;
-  const full = join22(root, path);
+  const full = join24(root, path);
   if (!existsSync2(full))
     return;
   const parsed = parseSource(path, readFileSync2(full, "utf8"));
@@ -15963,245 +17988,8 @@ var layerReach = {
   }
 };
 
-// packs/effect-ts/checks/src/rules/habits.ts
-var backend = (sources, config) => sources.filter((file) => isServerBackend(file.path, config));
-var effectTimedTarget = (sources, config, rule, today) => sources.filter((file) => (isServerBackend(file.path, config) || isBrowserEffect(file.path, config)) && !isDeferredBrowserEffect(file.path, rule, config, today));
-var EFFECT_MODULE = /^(?:effect(?:\/|$)|@effect\/)/;
-var OTHER_SQL = /^(?:postgres|pg|bun:sqlite|slonik|mysql2|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/;
-var SQL_CLIENT = /(?:^|\.)(?:SqlClient|PgClient|SqliteClient|MysqlClient|MssqlClient|ClickhouseClient|LibsqlClient|D1Client)$/;
-var dotted2 = (node) => {
-  if (node === undefined)
-    return "";
-  if (node.type === "MemberExpression")
-    return `${dotted2(child(node, "object"))}.${name(child(node, "property")) ?? ""}`;
-  if (node.type === "TSQualifiedName")
-    return `${dotted2(child(node, "left"))}.${name(child(node, "right")) ?? ""}`;
-  return name(node) ?? "";
-};
-var typedClient = (node) => {
-  const type = child(child(node, "typeAnnotation") ?? node, "typeAnnotation");
-  return type?.type === "TSTypeReference" && SQL_CLIENT.test(dotted2(child(type, "typeName")));
-};
-function clientNames(file) {
-  const names = new Set;
-  for (const node of walk(file.program)) {
-    let id;
-    if (node.type === "VariableDeclarator") {
-      const init = child(node, "init");
-      if (init?.type === "YieldExpression" && SQL_CLIENT.test(dotted2(child(init, "argument"))))
-        id = child(node, "id");
-    } else if (node.type === "Identifier" && typedClient(node))
-      id = node;
-    else if (node.type === "TSPropertySignature" && typedClient(node))
-      id = child(node, "key");
-    const bound = name(id);
-    if (bound !== undefined)
-      names.add(bound);
-  }
-  return names;
-}
-function rowTypes(file) {
-  if (!file.text.includes("`"))
-    return [];
-  const tagged = [...walk(file.program)].filter((node) => node.type === "TaggedTemplateExpression" && child(node, "typeArguments") !== undefined);
-  if (tagged.length === 0)
-    return [];
-  const bound = clientNames(file);
-  const modules = specifiers(file).map(({ value }) => value);
-  const effectFile = modules.some((value) => EFFECT_MODULE.test(value)) && !modules.some((value) => OTHER_SQL.test(value));
-  const imported = new Set([...walk(file.program)].flatMap((node) => node.type === "ImportSpecifier" ? [name(child(node, "local"))] : []));
-  return tagged.filter((node) => {
-    const tag = child(node, "tag");
-    const called = tag?.type === "MemberExpression" ? name(child(tag, "property")) : name(tag);
-    return called !== undefined && (bound.has(called) || called === "sql" && effectFile && !imported.has(called));
-  });
-}
-var sqlRowType = {
-  perFile: ownFile,
-  info: {
-    id: "sql-row-type",
-    rules: ["SCH-2"],
-    summary: "\uD589\uC758 \uD0C0\uC785\uC744 \uC801\uAE30\uB9CC \uD558\uACE0 \uD480\uC9C0 \uC54A\uB294 `sql<T>` (config.sqlRowType). backend \uD30C\uC77C\uB9CC \uBCF8\uB2E4"
-  },
-  run: (sources, config) => backend(sources, config).flatMap((file) => rowTypes(file).map((node) => violation("sql-row-type", file, node, "the row type of this sql template is asserted and never decoded: query through SqlSchema (findAll, findOne, findOneOption, void) with a Schema for Result"))),
-  examined: (config, _root, sources) => backend(sources, config).length
-};
-var TIME_NAME = /(?:[a-z0-9](?:Ms|Millis|Milliseconds|Seconds|Secs|Sec|Minutes|Mins|Hours|Days)|_(?:MS|MILLIS|MILLISECONDS|SECONDS|SECS|SEC|MINUTES|MINS|HOURS|DAYS|ms|millis|milliseconds|seconds|secs|sec|minutes|mins|hours|days))$/;
-var POINT_IN_TIME = /(?:At|Since|Until)(?:Ms|Millis|Seconds|Sec)$|_(?:at|AT)_(?:ms|MS|seconds|SECONDS)$|epoch/i;
-function numberOf(node) {
-  if (node === undefined)
-    return;
-  if (node.type === "Literal") {
-    const value = Reflect.get(node, "value");
-    return typeof value === "number" ? value : undefined;
-  }
-  if (node.type === "UnaryExpression") {
-    const value = numberOf(child(node, "argument"));
-    const operator = Reflect.get(node, "operator");
-    if (value === undefined)
-      return;
-    return operator === "-" ? -value : operator === "+" ? value : undefined;
-  }
-  if (node.type !== "BinaryExpression")
-    return;
-  const left = numberOf(child(node, "left"));
-  const right = numberOf(child(node, "right"));
-  if (left === undefined || right === undefined)
-    return;
-  const operator = Reflect.get(node, "operator");
-  if (operator === "*")
-    return left * right;
-  if (operator === "+")
-    return left + right;
-  if (operator === "-")
-    return left - right;
-  if (operator === "/")
-    return left / right;
-  return operator === "**" ? left ** right : undefined;
-}
-var TIMED = new Map([
-  ["Effect.sleep", ([length]) => length],
-  ["Effect.timeout", ([first, second]) => second ?? first],
-  ["Schedule.spaced", ([length]) => length],
-  ["Schedule.exponential", ([base]) => base]
-]);
-function ofSchema(node) {
-  let current = node;
-  while (current !== undefined && (current.type === "CallExpression" || current.type === "MemberExpression"))
-    current = child(current, current.type === "CallExpression" ? "callee" : "object");
-  return name(current) === "Schema";
-}
-function declared(node) {
-  if (node.type === "VariableDeclarator")
-    return [name(child(node, "id")), child(node, "init")];
-  if (node.type === "AssignmentPattern")
-    return [name(child(node, "left")), child(node, "right")];
-  if (node.type !== "Property" && node.type !== "PropertyDefinition")
-    return [undefined, undefined];
-  const key = child(node, "key");
-  const literal = key?.type === "Literal" ? Reflect.get(key, "value") : undefined;
-  return [typeof literal === "string" ? literal : name(key), child(node, "value")];
-}
-function numericDurations(file, declSkip) {
-  const skipAllDeclarations = declSkip === "main-thread" || declSkip === "pure-tsx";
-  const skipMainThreadFn = declSkip === "main-thread-fn";
-  const found = [];
-  for (const { node, ancestors } of walkWithAncestors(file.program)) {
-    if (node.type === "CallExpression") {
-      const callee = calleeName(node) ?? "";
-      const length = TIMED.get(callee)?.(children(node, "arguments"));
-      if (length !== undefined && (numberOf(length) ?? 0) > 0)
-        found.push({ node: length, what: `the number given to ${callee}` });
-      continue;
-    }
-    if (skipAllDeclarations)
-      continue;
-    if (skipMainThreadFn && isInsideMainThreadFunction(ancestors))
-      continue;
-    const [id, value] = declared(node);
-    if (id === undefined || !TIME_NAME.test(id) || POINT_IN_TIME.test(id) || (numberOf(value) ?? 0) <= 0)
-      continue;
-    if (ancestors.some((ancestor) => ancestor.type === "CallExpression" && ofSchema(ancestor)))
-      continue;
-    found.push({ node, what: id });
-  }
-  return found;
-}
-var numericDuration = {
-  perFile: ownFile,
-  info: {
-    id: "numeric-duration",
-    rules: ["SCHED-10"],
-    summary: "`\u2026Ms`\xB7`\u2026_SECONDS` \uAC19\uC740 \uC774\uB984\uC758 \uC22B\uC790\uC640 `Effect.sleep` \uB4F1\uC5D0 \uBC14\uB85C \uC801\uC740 \uC22B\uC790 (config.numericDuration). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
-  },
-  run: (sources, config, _root, today) => effectTimedTarget(sources, config, "numeric-duration", today).flatMap((file) => numericDurations(file, numericDurationBrowserEffectDeclSkip(file, config)).map(({ node, what }) => violation("numeric-duration", file, node, `${what} is a length of time written as a number: write it as a Duration (\`Duration.seconds(30)\`), and Duration.toMillis where an API takes a number`))),
-  examined: (config, _root, sources, today) => effectTimedTarget(sources, config, "numeric-duration", today).length
-};
-var ATTEMPTS2 = /(?:^(?:attempts?|tries|retry|retries)|[a-z0-9](?:Attempts?|Tries|Retry|Retries))(?:Count|No|Number|Index)?$/;
-var LOOPS2 = new Set([
-  "ForStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-  "ForOfStatement",
-  "ForInStatement"
-]);
-var FUNCTIONS3 = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression"
-]);
-var lastName = (node) => node?.type === "MemberExpression" ? name(child(node, "property")) : name(node);
-function counters(loop) {
-  const each = loop.type === "ForOfStatement" || loop.type === "ForInStatement";
-  const head = each ? [child(loop, "left")] : [child(loop, "init"), child(loop, "test"), child(loop, "update")];
-  const nodes = head.flatMap((part) => part === undefined ? [] : [...walk(part)]);
-  const body = child(loop, "body");
-  const counted = each || body === undefined ? [] : [...walk(body)].flatMap((node) => {
-    if (node.type === "UpdateExpression")
-      return [lastName(child(node, "argument"))];
-    const operator = node.type === "AssignmentExpression" ? Reflect.get(node, "operator") : undefined;
-    return operator === "+=" || operator === "-=" ? [lastName(child(node, "left"))] : [];
-  });
-  return [...nodes.map((node) => name(node)), ...counted].filter((one) => one !== undefined);
-}
-function yields(node) {
-  const pending = [node];
-  for (let next = pending.pop();next !== undefined; next = pending.pop()) {
-    if (next.type === "YieldExpression" && Reflect.get(next, "delegate") === true)
-      return true;
-    if (FUNCTIONS3.has(next.type))
-      continue;
-    for (const value of Object.values(next))
-      for (const one of Array.isArray(value) ? value : [value])
-        if (isNode(one))
-          pending.push(one);
-  }
-  return false;
-}
-function handRetries(file) {
-  if (!file.text.includes("yield*"))
-    return [];
-  return [...walk(file.program)].filter((node) => {
-    if (!LOOPS2.has(node.type) || !counters(node).some((counter) => ATTEMPTS2.test(counter)))
-      return false;
-    const body = child(node, "body");
-    return body !== undefined && yields(body);
-  });
-}
-var handRetry = {
-  perFile: ownFile,
-  info: {
-    id: "hand-retry",
-    rules: ["SCHED-3"],
-    summary: "\uD69F\uC218(`attempt`\xB7`tries`\xB7`retries`)\uB97C \uC190\uC73C\uB85C \uC138\uBA70 Effect\uB97C \uB418\uD480\uC774\uD558\uB294 \uBC18\uBCF5\uBB38 (config.handRetry). backend\xB7browserEffect \uD30C\uC77C\uC744 \uBCF8\uB2E4"
-  },
-  run: (sources, config, _root, today) => effectTimedTarget(sources, config, "hand-retry", today).flatMap((file) => handRetries(file).map((node) => violation("hand-retry", file, node, "this loop counts attempts around an effect: Effect.retry or Effect.retryOrElse with a Schedule (`Effect.retry({ times, while })`)"))),
-  examined: (config, _root, sources, today) => effectTimedTarget(sources, config, "hand-retry", today).length
-};
-var HABIT_CHECKS = [
-  [sqlRowType, "sqlRowType"],
-  [numericDuration, "numericDuration"],
-  [handRetry, "handRetry"]
-];
-
-// packs/effect-ts/checks/src/rules/until-named.ts
-var UNTIL_NAMED = [
-  ...HABIT_CHECKS.map(([rule, key]) => ({
-    rule,
-    key,
-    looksAt: "are backend",
-    ifNone: "name the server folders in scopes.backend, or take the key out"
-  })),
-  ...HANDMADE_CHECKS.map(([rule, key]) => ({
-    rule,
-    key,
-    looksAt: "use Effect",
-    ifNone: "take the key out"
-  }))
-];
-
 // packs/effect-ts/checks/src/rules/required-imports.ts
-var ID = "required-imports";
+var ID2 = "required-imports";
 var CONFIG_KEY = "packs.effect-ts.config.requiredImports";
 var namesUnitDirectory = (glob) => {
   const segments = glob.split("/");
@@ -16280,7 +18068,7 @@ function judgeRequiredImports(sources, config, root) {
     }
     if (units.size === 0)
       violations.push({
-        check: ID,
+        check: ID2,
         path: ".agent-packs.yaml",
         line: 0,
         message: `requiredImports/${row.name}: ${area} matches no source file, so nothing shows the import of ${wanted}: point from at the code or remove the row ${why}`
@@ -16290,7 +18078,7 @@ function judgeRequiredImports(sources, config, root) {
       if (members.some((file) => specifiers(file).some((one) => proves(file, one))))
         continue;
       violations.push({
-        check: ID,
+        check: ID2,
         path: members[0]?.path ?? unit,
         line: 1,
         message: `requiredImports/${row.name}: ${unit} does not import ${wanted} ${why}`
@@ -16302,7 +18090,7 @@ function judgeRequiredImports(sources, config, root) {
 }
 var requiredImports = {
   info: {
-    id: ID,
+    id: ID2,
     rules: ["enforcement/required-imports"],
     summary: "`requiredImports` \uD589\uC758 \uC601\uC5ED(`perUnit`\uC774\uBA74 \uB2E8\uC704\uB9C8\uB2E4)\uC774 \uC815\uD55C \uD328\uD0A4\uC9C0\uB97C \uAC12\uC73C\uB85C import\uD558\uC9C0 \uC54A\uC74C"
   },
@@ -16311,14 +18099,14 @@ var requiredImports = {
 };
 
 // packs/effect-ts/checks/src/rules/scopes.ts
-import { join as join26 } from "path";
+import { join as join28 } from "path";
 
 // packs/effect-ts/checks/src/rules/oxlint-scope.ts
-import { join as join25, posix as posix15, relative as relative6, resolve as resolve6 } from "path";
+import { join as join27, posix as posix15, relative as relative7, resolve as resolve7 } from "path";
 
 // packs/effect-ts/checks/src/rules/oxlint-scope-commands.ts
-import { dirname as dirname7, join as join23, posix as posix13, resolve as resolve5 } from "path";
-var ID2 = "lint-scope";
+import { dirname as dirname8, join as join25, posix as posix13, resolve as resolve6 } from "path";
+var ID3 = "lint-scope";
 var CONFIG_KEY2 = "packs.effect-ts.config.lintScope.excludes";
 var GENERATED_SUFFIX = /\.(?:gen|generated)\.[cm]?[jt]sx?$/;
 var PRIMARY_LINT_SCRIPTS = new Set(["lint", "check", "lint:all", "ci"]);
@@ -16525,7 +18313,7 @@ function collectLintCommands(root, allManifests, violations) {
   const maskedScripts = new Set;
   for (const wfPath of scanFiles(root, WORKFLOWS, [])) {
     try {
-      const parsed = Bun.YAML.parse(readFileSync2(join23(root, wfPath), "utf8"));
+      const parsed = Bun.YAML.parse(readFileSync2(join25(root, wfPath), "utf8"));
       for (const { run, dir, continueOnError } of workflowRunStrings(parsed, ".")) {
         const stepRefs = new Map;
         out.push(...commandsInJobs(parseShell({ text: run, line: 1 }), dir, wfPath, 1, wfPath, stepRefs, knownScripts, continueOnError));
@@ -16537,7 +18325,7 @@ function collectLintCommands(root, allManifests, violations) {
       }
     } catch (error) {
       violations.push({
-        check: ID2,
+        check: ID3,
         path: wfPath,
         line: 1,
         message: `${wfPath} is not valid YAML: ${String(error)}`
@@ -16582,7 +18370,7 @@ function checkInlineDisableDirectives(root, expectedLinted, violations) {
   for (const rel of expectedLinted) {
     if (GENERATED_SUFFIX.test(rel))
       continue;
-    const full = join23(root, rel);
+    const full = join25(root, rel);
     if (!existsSync2(full))
       continue;
     const text = readFileSync2(full, "utf8");
@@ -16596,7 +18384,7 @@ function checkInlineDisableDirectives(root, expectedLinted, violations) {
       const rules = rawTail.split(/[\s,]+/).map((r) => r.trim()).filter((r) => r.length > 0 && !r.startsWith("--"));
       if (rules.length === 0) {
         violations.push({
-          check: ID2,
+          check: ID3,
           path: rel,
           line: comment.line,
           message: `${rel}:${comment.line} uses a blanket lint-disable comment (${match[1]}-disable with no rule name): remove the suppression and fix the underlying violation`
@@ -16606,7 +18394,7 @@ function checkInlineDisableDirectives(root, expectedLinted, violations) {
       const forbidden = rules.filter((rule) => FORBIDDEN_INLINE_RULES.has(rule) || rule.startsWith("effecttsgo/"));
       if (forbidden.length > 0) {
         violations.push({
-          check: ID2,
+          check: ID3,
           path: rel,
           line: comment.line,
           message: `${rel}:${comment.line} suppresses locked lint rule(s) [${forbidden.join(", ")}] via inline ${match[1]}-disable comment: remove the suppression and fix the code`
@@ -16618,7 +18406,7 @@ function checkInlineDisableDirectives(root, expectedLinted, violations) {
 function checkCommandFlagsAndMasking(cmd, expectedLinted, matcherOf, violations) {
   if (cmd.masked === true) {
     violations.push({
-      check: ID2,
+      check: ID3,
       path: cmd.path,
       line: cmd.line,
       message: `${cmd.by} masks lint failures (e.g. \`|| true\`, \`; true\`, or \`continue-on-error: true\`): let lint exit non-zero on findings`
@@ -16654,7 +18442,7 @@ function checkCommandFlagsAndMasking(cmd, expectedLinted, matcherOf, violations)
         const matched = expectedLinted.filter(matcherOf(pat));
         if (matched.length > 0) {
           violations.push({
-            check: ID2,
+            check: ID3,
             path: cmd.path,
             line: cmd.line,
             message: `${cmd.by} excludes ${matched.length} unapproved file(s) via \`--ignore-pattern ${pat}\` (first: ${matched[0]}): remove CLI ignore or declare in ${CONFIG_KEY2}`
@@ -16667,7 +18455,7 @@ function checkCommandFlagsAndMasking(cmd, expectedLinted, matcherOf, violations)
       const matched = expectedLinted.filter(matcherOf(pat));
       if (matched.length > 0) {
         violations.push({
-          check: ID2,
+          check: ID3,
           path: cmd.path,
           line: cmd.line,
           message: `${cmd.by} excludes ${matched.length} unapproved file(s) via \`--ignore-pattern=${pat}\` (first: ${matched[0]}): remove CLI ignore or declare in ${CONFIG_KEY2}`
@@ -16678,7 +18466,7 @@ function checkCommandFlagsAndMasking(cmd, expectedLinted, matcherOf, violations)
     if (flag !== undefined && val !== undefined) {
       if (WEAKENED_CATEGORIES.has(val) || FORBIDDEN_INLINE_RULES.has(val) || val.startsWith("effecttsgo/")) {
         violations.push({
-          check: ID2,
+          check: ID3,
           path: cmd.path,
           line: cmd.line,
           message: `${cmd.by} weakens lint via \`${flag} ${val}\`: remove CLI rule/category weakening so required rules stay "error"`
@@ -16700,12 +18488,12 @@ function effectiveTargetsOf(cmd) {
   return cmd.targets.map((target) => posix13.join(normDir, target));
 }
 function findAncestorBin(startDir, binName) {
-  let cur = resolve5(startDir);
+  let cur = resolve6(startDir);
   for (let depth = 0;depth < 8; depth++) {
-    const candidate = join23(cur, "node_modules", ".bin", binName);
+    const candidate = join25(cur, "node_modules", ".bin", binName);
     if (existsSync2(candidate))
       return candidate;
-    const parent = dirname7(cur);
+    const parent = dirname8(cur);
     if (parent === cur)
       break;
     cur = parent;
@@ -16755,7 +18543,7 @@ function resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommand
     const valid = bin === "oxlint" || bin === "vp" && cmd[1] === "lint";
     if (!valid) {
       violations.push({
-        check: ID2,
+        check: ID3,
         path: ".agent-packs.yaml",
         line: 0,
         message: `packs.effect-ts.config.lintScope.command must invoke \`vp lint\` or \`oxlint\`, got "${cmd.join(" ")}"`
@@ -16765,10 +18553,10 @@ function resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommand
     return { argv: cmd, cwd: root, display: cmd.join(" ") };
   }
   const rootLintCmd = lintCommands.find((cmd) => cmd.path === "package.json" && cmd.by.includes('"lint"')) ?? lintCommands.find((cmd) => cmd.path === "package.json");
-  const localVp = join23(root, "node_modules", ".bin", "vp");
-  const localOxlint = join23(root, "node_modules", ".bin", "oxlint");
+  const localVp = join25(root, "node_modules", ".bin", "vp");
+  const localOxlint = join25(root, "node_modules", ".bin", "oxlint");
   if (rootLintCmd !== undefined) {
-    const cwd = rootLintCmd.dir === "." ? root : join23(root, rootLintCmd.dir);
+    const cwd = rootLintCmd.dir === "." ? root : join25(root, rootLintCmd.dir);
     if (rootLintCmd.tool === "vp" && existsSync2(localVp)) {
       const args = ["lint", ...sanitizeLintArgs(rootLintCmd.rawArgs)];
       return { argv: [localVp, ...args], cwd, display: `vp ${args.join(" ")}` };
@@ -16806,8 +18594,8 @@ function resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommand
 }
 
 // packs/effect-ts/checks/src/rules/oxlint-scope-config.ts
-import { join as join24, posix as posix14 } from "path";
-var ID3 = "lint-scope";
+import { join as join26, posix as posix14 } from "path";
+var ID4 = "lint-scope";
 var CONFIG_KEY3 = "packs.effect-ts.config.lintScope.excludes";
 var REACT_PACKAGES = new Set(["react", "react-dom", "@lynx-js/react"]);
 var TEST_PATTERN_RE = /(?:^|\/)(?:test|tests|__tests__|e2e)(?:\/|$)|\.(?:test|spec|e2e)\./;
@@ -16822,7 +18610,7 @@ function canonicalLockedRule(key) {
   return LOCKED_RULE_CANONICAL[key] ?? (key.startsWith("effecttsgo/") ? key : undefined);
 }
 var PRESET_SPECIFIER_RE = /(?:^|\/)pack-effect-ts\/vite-preset(?:\.js)?$/;
-function unwrapExpr(node) {
+function unwrapExpr2(node) {
   let cur = node;
   while (cur.type === "TSAsExpression" || cur.type === "TSSatisfiesExpression" || cur.type === "TSTypeAssertion" || cur.type === "TSNonNullExpression" || cur.type === "ParenthesizedExpression") {
     const inner = child(cur, "expression");
@@ -16833,14 +18621,14 @@ function unwrapExpr(node) {
   return cur;
 }
 function booleanLiteralValue(node) {
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "Literal")
     return;
   const value = Reflect.get(inner, "value");
   return typeof value === "boolean" ? value : undefined;
 }
 function numberLiteralValue(node) {
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "Literal")
     return;
   const value = Reflect.get(inner, "value");
@@ -16857,7 +18645,7 @@ function propertyKeyName(prop) {
 function arrayElements(node) {
   if (node === undefined)
     return [];
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "ArrayExpression")
     return [];
   const raw = Reflect.get(inner, "elements");
@@ -16868,7 +18656,7 @@ function arrayElements(node) {
 function objectEntries(node) {
   if (node === undefined)
     return [];
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type !== "ObjectExpression")
     return [];
   const raw = Reflect.get(inner, "properties");
@@ -16906,7 +18694,7 @@ function collectTopLevelBindings(program) {
   return bindings;
 }
 function resolveNode(node, env, seen = new Set) {
-  const inner = unwrapExpr(node);
+  const inner = unwrapExpr2(node);
   if (inner.type === "Identifier") {
     const idName = name(inner);
     if (idName !== undefined && !seen.has(idName)) {
@@ -16990,7 +18778,7 @@ function checkRulesObjectAst(rulesNode, filePath, text, env, violations, seen = 
       const level = astRuleLevel(val, env);
       if (level === undefined || isLoweredRuleLevel(level)) {
         violations.push({
-          check: ID3,
+          check: ID4,
           path: filePath,
           line: lineOf(text, entry.start),
           message: `${filePath} lowers required preset rule "${key}" (${canonical}) to ${JSON.stringify(level ?? "dynamic")}: remove the override so "${canonical}" stays "error"`
@@ -17020,7 +18808,7 @@ function checkRulesObjectJson(rulesObj, filePath, violations) {
       continue;
     if (isLoweredRuleLevel(level)) {
       violations.push({
-        check: ID3,
+        check: ID4,
         path: filePath,
         line: 1,
         message: `${filePath} lowers required preset rule "${key}" (${canonical}) to ${JSON.stringify(level)}: remove the override so "${canonical}" stays "error"`
@@ -17044,7 +18832,7 @@ function checkIgnoreNodeAst(val, key, filePath, text, env, expectedLinted, match
       continue;
     const isTest = TEST_PATTERN_RE.test(lit.value);
     violations.push({
-      check: ID3,
+      check: ID4,
       path: filePath,
       line: lit.line,
       message: isTest ? `${filePath} excludes ${matchedUnverified.length} test file(s) via "${lit.value}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY3}` : `${filePath} ${key} excludes ${matchedUnverified.length} unapproved code file(s) via "${lit.value}" (first: ${matchedUnverified[0]}): remove ${key} or declare a verified generated/approved entry in ${CONFIG_KEY3}`
@@ -17081,7 +18869,7 @@ function repoUsesReact(allManifests) {
   return false;
 }
 function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLinted, matcherOf, violations) {
-  const text = readFileSync2(join24(root, vitePath), "utf8");
+  const text = readFileSync2(join26(root, vitePath), "utf8");
   const parsed = parseSource(vitePath, text);
   const env = collectTopLevelBindings(parsed.program);
   const definePresetNames = new Set(["definePreset"]);
@@ -17176,7 +18964,7 @@ function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLin
                 hasReactPlugin = true;
               if (!pluginNames.includes("typescript")) {
                 violations.push({
-                  check: ID3,
+                  check: ID4,
                   path: vitePath,
                   line: lineOf(text, lintProp.start),
                   message: `${vitePath} lint.plugins omits required "typescript" plugin: keep "typescript" enabled so typescript/no-explicit-any and TypeScript rules run`
@@ -17184,7 +18972,7 @@ function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLin
               }
             } else {
               violations.push({
-                check: ID3,
+                check: ID4,
                 path: vitePath,
                 line: lineOf(text, lintProp.start),
                 message: `${vitePath} lint.plugins uses a dynamic expression that cannot be verified to include "typescript": declare a static plugin array including "typescript"`
@@ -17218,7 +19006,7 @@ function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLin
   }
   if (!vitePath.includes("/") && config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests) && usesPreset && !hasReactOptionTrue && !hasReactPlugin) {
     violations.push({
-      check: ID3,
+      check: ID4,
       path: vitePath,
       line: 1,
       message: `${vitePath} uses the pack-effect-ts vite preset in a React repository without enabling the react plugin: pass \`react: true\` to definePreset() (or include "react" in lint.plugins) so react-hooks/exhaustive-deps runs`
@@ -17227,7 +19015,7 @@ function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLin
 }
 function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConfig, expectedLinted, matcherOf, violations) {
   try {
-    const parsed = record2(parseJsonc(readFileSync2(join24(root, jsonPath), "utf8")));
+    const parsed = record2(parseJsonc(readFileSync2(join26(root, jsonPath), "utf8")));
     const ignores = parsed["ignorePatterns"];
     if (Array.isArray(ignores)) {
       for (const pat of ignores) {
@@ -17238,7 +19026,7 @@ function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConf
         if (matchedUnverified.length > 0) {
           const isTest = TEST_PATTERN_RE.test(pat);
           violations.push({
-            check: ID3,
+            check: ID4,
             path: jsonPath,
             line: 1,
             message: isTest ? `${jsonPath} excludes ${matchedUnverified.length} test file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY3}` : `${jsonPath} ignorePatterns excludes ${matchedUnverified.length} unapproved code file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove ignorePatterns or declare a verified generated/approved entry in ${CONFIG_KEY3}`
@@ -17249,7 +19037,7 @@ function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConf
     const plugins = parsed["plugins"];
     if (Array.isArray(plugins) && !plugins.includes("typescript")) {
       violations.push({
-        check: ID3,
+        check: ID4,
         path: jsonPath,
         line: 1,
         message: `${jsonPath} plugins omits required "typescript" plugin: keep "typescript" enabled so typescript/no-explicit-any and TypeScript rules run`
@@ -17265,7 +19053,7 @@ function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConf
       const hasReact = Array.isArray(plugins) && plugins.includes("react");
       if (!hasReact) {
         violations.push({
-          check: ID3,
+          check: ID4,
           path: jsonPath,
           line: 1,
           message: `${jsonPath} configures oxlint in a React repository without enabling the "react" plugin: add "react" to plugins so react-hooks/exhaustive-deps runs`
@@ -17274,7 +19062,7 @@ function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConf
     }
   } catch (error) {
     violations.push({
-      check: ID3,
+      check: ID4,
       path: jsonPath,
       line: 1,
       message: `${jsonPath} is not valid JSONC: ${String(error)}`
@@ -17283,7 +19071,7 @@ function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConf
 }
 
 // packs/effect-ts/checks/src/rules/oxlint-scope.ts
-var ID4 = "lint-scope";
+var ID5 = "lint-scope";
 var CONFIG_KEY4 = "packs.effect-ts.config.lintScope.excludes";
 var VITE_CONFIGS2 = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `vite.config.${ext}`);
 var OXLINT_JSON_CONFIGS = [".oxlintrc.json", "oxlint.json"];
@@ -17324,7 +19112,7 @@ function isInsidePackageDist(root, rel) {
       continue;
     if (i === 0)
       return true;
-    const pkgParent = join25(root, ...dirs.slice(0, i), "package.json");
+    const pkgParent = join27(root, ...dirs.slice(0, i), "package.json");
     if (existsSync2(pkgParent))
       return true;
   }
@@ -17332,7 +19120,7 @@ function isInsidePackageDist(root, rel) {
 }
 function repoCodeFiles(root, sources) {
   let raw;
-  if (existsSync2(join25(root, ".git"))) {
+  if (existsSync2(join27(root, ".git"))) {
     const listed = Bun.spawnSync([
       "git",
       "ls-files",
@@ -17360,7 +19148,7 @@ function repoCodeFiles(root, sources) {
     if (!CODE_EXT.test(norm) || BUILTIN_NON_SOURCE.test(norm) || isInsidePackageDist(root, norm)) {
       continue;
     }
-    if (lstatSync(join25(root, norm), { throwIfNoEntry: false })?.isFile())
+    if (lstatSync(join27(root, norm), { throwIfNoEntry: false })?.isFile())
       seen.add(norm);
   }
   if (sources !== undefined) {
@@ -17369,7 +19157,7 @@ function repoCodeFiles(root, sources) {
       if (!CODE_EXT.test(norm) || BUILTIN_NON_SOURCE.test(norm) || isInsidePackageDist(root, norm)) {
         continue;
       }
-      if (lstatSync(join25(root, norm), { throwIfNoEntry: false })?.isFile())
+      if (lstatSync(join27(root, norm), { throwIfNoEntry: false })?.isFile())
         seen.add(norm);
     }
   }
@@ -17391,7 +19179,7 @@ function matcherOf(pattern) {
 function hasGeneratedHeader(root, relPath) {
   if (GENERATED_SUFFIX2.test(relPath))
     return true;
-  const full = join25(root, relPath);
+  const full = join27(root, relPath);
   if (!existsSync2(full))
     return false;
   const lines = readFileSync2(full, "utf8").split(`
@@ -17404,7 +19192,7 @@ function generatorExists(root, generator, allManifests) {
     if (typeof scripts[generator] === "string")
       return true;
   }
-  return lstatSync(join25(root, generator), { throwIfNoEntry: false })?.isFile() === true;
+  return lstatSync(join27(root, generator), { throwIfNoEntry: false })?.isFile() === true;
 }
 function validateExcludes(root, expectedFiles, excludes, allManifests, today, violations) {
   const verified = new Set;
@@ -17412,7 +19200,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
     const normPath = entry.path.replaceAll("\\", "/").trim();
     if (WHOLE_REPO_PATTERN.test(normPath)) {
       violations.push({
-        check: ID4,
+        check: ID5,
         path: ".agent-packs.yaml",
         line: 0,
         key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17423,7 +19211,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
     const matched = expectedFiles.filter(matcherOf(entry.path));
     if (matched.length === 0) {
       violations.push({
-        check: ID4,
+        check: ID5,
         path: ".agent-packs.yaml",
         line: 0,
         key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17433,7 +19221,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
     }
     if (expectedFiles.length > 1 && matched.length === expectedFiles.length && /[*?[\]{}]/.test(normPath)) {
       violations.push({
-        check: ID4,
+        check: ID5,
         path: ".agent-packs.yaml",
         line: 0,
         key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17444,7 +19232,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
     if (entry.kind === "generated") {
       if (entry.generator === undefined || entry.generator.trim() === "") {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17454,7 +19242,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       }
       if (GENERIC_GENERATOR_SCRIPTS.has(entry.generator)) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17464,7 +19252,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       }
       if (!generatorExists(root, entry.generator, allManifests)) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17475,7 +19263,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       const unverified = matched.filter((file) => !hasGeneratedHeader(root, file));
       if (unverified.length > 0) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17491,7 +19279,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       const approval = entry.approval?.trim();
       if (approval === undefined || !APPROVAL_REF.test(approval) || PLACEHOLDER_DIR_HEX.test(approval)) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17501,7 +19289,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       }
       if (entry.expires === undefined || !ISO_DATE_RE.test(entry.expires)) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17511,7 +19299,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       }
       if (entry.expires < today) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: ".agent-packs.yaml",
           line: 0,
           key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17524,7 +19312,7 @@ function validateExcludes(root, expectedFiles, excludes, allManifests, today, vi
       continue;
     }
     violations.push({
-      check: ID4,
+      check: ID5,
       path: ".agent-packs.yaml",
       line: 0,
       key: `.agent-packs.yaml#lint-scope:${entry.path}`,
@@ -17569,16 +19357,16 @@ function lintCommandArgv(argv) {
   return ["env", ...AGENT_ENV_VARS.flatMap((key) => ["-u", key]), ...argv];
 }
 function parseObservedFiles(stdout, cwd, root) {
-  const realRoot = existsSync2(root) ? realpathSync(root) : resolve6(root);
+  const realRoot = existsSync2(root) ? realpathSync(root) : resolve7(root);
   const observed = new Set;
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line.length === 0)
       continue;
-    const resolved = resolve6(cwd, line);
-    let rel = relative6(root, resolved).replaceAll("\\", "/");
+    const resolved = resolve7(cwd, line);
+    let rel = relative7(root, resolved).replaceAll("\\", "/");
     if (rel.startsWith("../") || rel === "..") {
-      const realRel = relative6(realRoot, resolved).replaceAll("\\", "/");
+      const realRel = relative7(realRoot, resolved).replaceAll("\\", "/");
       if (!realRel.startsWith("../") && realRel !== "..")
         rel = realRel;
     }
@@ -17601,15 +19389,15 @@ function discoverConfigFiles(root, patterns, verifiedExcluded) {
 }
 var lintScope = {
   info: {
-    id: ID4,
+    id: ID5,
     rules: ["ENF-17"],
     summary: "vp lint\xB7oxlint\uAC00 \uC800\uC7A5\uC18C\uC758 \uCF54\uB4DC \uD30C\uC77C\uBCF4\uB2E4 \uC801\uAC8C \uBCF4\uAC70\uB098, \uACBD\uB85C\uB97C \uC881\uD788\uAC70\uB098, \uADDC\uCE59\uC744 \uB044\uAC70\uB098, \uC778\uB77C\uC778 \uC5B5\uC81C\xB7CLI \uC57D\uD654\xB7\uC885\uB8CC\uCF54\uB4DC \uC740\uD3D0\uB97C \uC4F0\uAC70\uB098, \uAC80\uC99D\xB7\uC2B9\uC778 \uC5C6\uC774 \uC81C\uC678\uD558\uAC70\uB098, React/TS \uD50C\uB7EC\uADF8\uC778\uC744 \uBE60\uB728\uB9BC"
   },
   run: (sources, config, root, todayArg, hostRoot) => {
     const allManifests = manifests(root);
-    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join25(root, one)));
-    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join25(root, one)));
-    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join25(root, one)));
+    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join27(root, one)));
+    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join27(root, one)));
+    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join27(root, one)));
     const violations = [];
     const lintCommands = collectLintCommands(root, allManifests, violations);
     const hasLintSetup = vitePath !== undefined || oxlintPath !== undefined || oxlintJsPath !== undefined || lintCommands.length > 0 || config.lintScope !== undefined;
@@ -17628,7 +19416,7 @@ var lintScope = {
       const uncovered = expectedLinted.filter((file) => !targetMatchers.some((m) => m(file)));
       if (uncovered.length > 0) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: cmd.path,
           line: cmd.line,
           message: `${cmd.by} narrows lint target to [${effective.join(", ")}], leaving ${uncovered.length} of ${expectedLinted.length} code file(s) unlinted (first: ${uncovered[0]}): lint the full repository instead of a sub-path`
@@ -17645,7 +19433,7 @@ var lintScope = {
     if (oxlintPath !== undefined)
       jsonConfigs.add(oxlintPath);
     for (const cmd of lintCommands) {
-      if (cmd.config !== undefined && cmd.config.endsWith(".json") && existsSync2(join25(root, cmd.config))) {
+      if (cmd.config !== undefined && cmd.config.endsWith(".json") && existsSync2(join27(root, cmd.config))) {
         jsonConfigs.add(cmd.config);
       }
     }
@@ -17665,27 +19453,27 @@ var lintScope = {
       });
       if (proc.signalCode === "SIGTERM" || proc.exitCode === null) {
         violations.push({
-          check: ID4,
+          check: ID5,
           path: vitePath ?? oxlintPath ?? "package.json",
           line: 1,
-          message: `${ID4}: lint command \`${display}\` timed out after 120s before listing linted files`
+          message: `${ID5}: lint command \`${display}\` timed out after 120s before listing linted files`
         });
       } else if (proc.exitCode !== 0) {
         const detail = (proc.stderr.toString().trim() || proc.stdout.toString().trim()).split(/\r?\n/, 1)[0];
         violations.push({
-          check: ID4,
+          check: ID5,
           path: vitePath ?? oxlintPath ?? "package.json",
           line: 1,
-          message: `${ID4}: lint command \`${display}\` exited with code ${proc.exitCode}${detail ? ` (${detail})` : ""}: ensure lint config loads cleanly and covers all ${expectedLinted.length} code file(s)`
+          message: `${ID5}: lint command \`${display}\` exited with code ${proc.exitCode}${detail ? ` (${detail})` : ""}: ensure lint config loads cleanly and covers all ${expectedLinted.length} code file(s)`
         });
       } else {
         const observedFiles = parseObservedFiles(proc.stdout.toString(), runtime.cwd, root);
         if (observedFiles.size === 0) {
           violations.push({
-            check: ID4,
+            check: ID5,
             path: vitePath ?? oxlintPath ?? "package.json",
             line: 1,
-            message: `${ID4}: lint command \`${display}\` reported 0 files (expected ${expectedLinted.length} code file(s), first: ${expectedLinted[0]}): ensure lint runs cleanly and covers all ${expectedLinted.length} code file(s)`
+            message: `${ID5}: lint command \`${display}\` reported 0 files (expected ${expectedLinted.length} code file(s), first: ${expectedLinted[0]}): ensure lint runs cleanly and covers all ${expectedLinted.length} code file(s)`
           });
         } else {
           const missing = expectedLinted.filter((file) => !observedFiles.has(file));
@@ -17693,24 +19481,24 @@ var lintScope = {
             const sample = missing.slice(0, 5).join(", ");
             const more = missing.length > 5 ? `, +${missing.length - 5} more` : "";
             violations.push({
-              check: ID4,
+              check: ID5,
               path: vitePath ?? oxlintPath ?? "package.json",
               line: 1,
-              message: `${ID4}: lint skipped ${missing.length} of ${expectedLinted.length} expected code file(s) (missing: ${sample}${more}; ${observedFiles.size} reported, ${expectedFiles.length} total minus ${verifiedExcluded.size} verified excluded): remove unapproved ignorePatterns/lintIgnore, unanchored .gitignore entries (e.g. \`dist/\` hiding \`src/dist/\`), LINT_BASELINE skips, or path narrowing, or declare verified generated/approved exclusions in ${CONFIG_KEY4}`
+              message: `${ID5}: lint skipped ${missing.length} of ${expectedLinted.length} expected code file(s) (missing: ${sample}${more}; ${observedFiles.size} reported, ${expectedFiles.length} total minus ${verifiedExcluded.size} verified excluded): remove unapproved ignorePatterns/lintIgnore, unanchored .gitignore entries (e.g. \`dist/\` hiding \`src/dist/\`), LINT_BASELINE skips, or path narrowing, or declare verified generated/approved exclusions in ${CONFIG_KEY4}`
             });
           }
         }
       }
     } else if (vitePath !== undefined && expectedLinted.length > 0 && config.lintScope?.command === undefined) {
-      console.error(`warning: pack-effect-ts ${ID4}: runtime file-list check skipped for ${vitePath} because node_modules/.bin/vp is not installed; install dependencies first`);
+      console.error(`warning: pack-effect-ts ${ID5}: runtime file-list check skipped for ${vitePath} because node_modules/.bin/vp is not installed; install dependencies first`);
     }
     return violations;
   },
   examined: (config, root, sources) => {
     const allManifests = manifests(root);
-    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join25(root, one)));
-    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join25(root, one)));
-    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join25(root, one)));
+    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join27(root, one)));
+    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join27(root, one)));
+    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join27(root, one)));
     const lintCommands = collectLintCommands(root, allManifests, []);
     if (vitePath === undefined && oxlintPath === undefined && oxlintJsPath === undefined && lintCommands.length === 0 && config.lintScope === undefined) {
       return 0;
@@ -17720,12 +19508,12 @@ var lintScope = {
 };
 
 // packs/effect-ts/checks/src/rules/scopes.ts
-var ID5 = "scope-reads-nothing";
+var ID6 = "scope-reads-nothing";
 var CODE = /\.[cm]?[jt]sx?$/;
 var KEY = "packs.effect-ts.config";
 var DEFAULT_WORKFLOWS = ".github/workflows/*.yml .github/workflows/*.yaml";
 var finding = (message) => ({
-  check: ID5,
+  check: ID6,
   path: ".agent-packs.yaml",
   line: 0,
   message
@@ -17803,7 +19591,7 @@ function areas(sources, config, root) {
 function fileLists(config, root) {
   const onDisk = (glob) => [...new Bun.Glob(glob).scanSync({ cwd: root })].length > 0;
   const tsconfigs = config.tsconfigs.filter((pattern) => /[*?[{]/.test(pattern));
-  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join26(root, pattern)));
+  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join28(root, pattern)));
   const tests = config.testNames;
   const workflows = config.ciWorkflow?.workflows ?? [];
   const someWorkflow = workflows.join(" ") !== DEFAULT_WORKFLOWS && scanFiles(root, workflows, []).length > 0;
@@ -17832,7 +19620,7 @@ function customExcludeHidesSource(sources, config, root) {
 }
 var scopeReadsNothing = {
   info: {
-    id: ID5,
+    id: ID6,
     rules: ["ENF-5"],
     summary: "\uC544\uBB34 \uD30C\uC77C\uB3C4 \uB9DE\uC9C0 \uC54A\uB294 \uC124\uC815\uC758 glob, \uCF30\uB294\uB370 \uBCF8 \uD30C\uC77C\uC774 0\uAC1C\uC778 \uC190\uBC84\uB987 \uAC80\uC0AC, \uB9CC\uB8CC\uB41C browserEffectDefer, \uBBF8\uC2B9\uC778 exclude\uB85C \uC18C\uC2A4\uB97C \uAC00\uB9B0 \uC124\uC815: \uAC80\uC0AC\uAC00 \uB9D0\uC5C6\uC774 \uBE44\uC5B4 \uC9C0\uB098\uAC04\uB2E4"
   },
@@ -17853,11 +19641,6 @@ var scopeReadsNothing = {
   },
   examined: everySource
 };
-
-// packs/effect-ts/checks/src/rules/internal-lint.ts
-var INTERNAL_LINT_RULES = [];
-var INTERNAL_LINT_NON_BASELINABLE = [];
-var INTERNAL_LINT_PROBES = [];
 
 // packs/effect-ts/checks/src/rules/sensitive-keys.ts
 var KEY_RULES = keyRules({
@@ -18900,7 +20683,7 @@ var sensitiveLog = {
 };
 
 // packs/effect-ts/checks/src/rules/repo.ts
-import { join as join27 } from "path";
+import { join as join29 } from "path";
 var LOCKFILE = "bun.lock";
 var BUN_VERSION = /^bun@\d+\.\d+\.\d+(?:[-+].+)?$/;
 function ignoredAt(text, name) {
@@ -18916,18 +20699,17 @@ function ignoredAt(text, name) {
   }
   return at;
 }
-var examined2 = (root) => existsSync2(join27(root, "package.json")) ? 1 : 0;
+var examined2 = (root) => existsSync2(join29(root, "package.json")) ? 1 : 0;
 var lockfileRule = {
   info: {
     id: "lockfile",
     rules: ["ENF-15"],
-    summary: "`bun.lock`\uC774 \uC5C6\uAC70\uB098 `.gitignore`\uAC00 \uBE7C\uB294 \uC800\uC7A5\uC18C",
-    severity: "warning"
+    summary: "`bun.lock`\uC774 \uC5C6\uAC70\uB098 `.gitignore`\uAC00 \uBE7C\uB294 \uC800\uC7A5\uC18C"
   },
   run: (_sources, _config, root) => {
     if (examined2(root) === 0)
       return [];
-    const gitignore = join27(root, ".gitignore");
+    const gitignore = join29(root, ".gitignore");
     const line = existsSync2(gitignore) ? ignoredAt(readFileSync2(gitignore, "utf8"), LOCKFILE) : 0;
     if (line > 0)
       return [
@@ -18938,7 +20720,7 @@ var lockfileRule = {
           message: `.gitignore ignores ${LOCKFILE}: remove the line and commit the lockfile`
         }
       ];
-    if (existsSync2(join27(root, LOCKFILE)))
+    if (existsSync2(join29(root, LOCKFILE)))
       return [];
     return [
       {
@@ -18955,8 +20737,7 @@ var toolchainPinnedRule = {
   info: {
     id: "toolchain-pinned",
     rules: ["ENF-15"],
-    summary: "\uB8E8\uD2B8 `package.json`\uC758 `packageManager`\uAC00 \uC5C6\uAC70\uB098 `bun@<\uBC84\uC804>`\uC774 \uC544\uB2D8",
-    severity: "warning"
+    summary: "\uB8E8\uD2B8 `package.json`\uC758 `packageManager`\uAC00 \uC5C6\uAC70\uB098 `bun@<\uBC84\uC804>`\uC774 \uC544\uB2D8"
   },
   run: (_sources, _config, root) => {
     const top = manifests(root)[0];
@@ -18979,7 +20760,7 @@ var toolchainPinnedRule = {
 };
 
 // packs/effect-ts/checks/src/rules/std.ts
-import { join as join28 } from "path";
+import { join as join30 } from "path";
 var COMMANDS = ["bun run check", "vp lint", "pack-effect-ts check"];
 var TEST_FILES = ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/test/**/*.ts", "**/tests/**/*.ts"];
 var ciWorkflowRule = {
@@ -18990,7 +20771,7 @@ var ciWorkflowRule = {
 var renovatePresetRule = {
   info: stdCheckInfo("renovate-preset", ["ENF-14"]),
   run: (_sources, config, root) => config.renovatePreset === undefined ? [] : renovatePreset(root, config.renovatePreset),
-  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join28(root, file))) === true ? 1 : 0
+  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join30(root, file))) === true ? 1 : 0
 };
 var testNamesRule = {
   info: stdCheckInfo("test-names", ["TST-13"]),
@@ -19023,106 +20804,6 @@ var STACK_POLICY_CHECKS = [
     rules: ["ENF-15"],
     summary: "\uC800\uC7A5\uC18C \uB0B4 Bun \uD234\uCCB4\uC778 \uC120\uC5B8 \uD30C\uC77C \uAC04 \uBC84\uC804 \uBD88\uC77C\uCE58 \uBC0F stack-matrix \uD45C\uC900 \uBC84\uC804 \uC774\uD0C8 \uCC28\uB2E8"
   }
-];
-
-// packs/effect-ts/checks/src/rules/tsconfig-base.ts
-import { join as join29 } from "path";
-// packs/effect-ts/checks/tsconfig.compiler.json
-var tsconfig_compiler_default = {
-  compilerOptions: {
-    target: "ES2024",
-    module: "Preserve",
-    moduleResolution: "Bundler",
-    strict: true,
-    noEmit: true,
-    noUncheckedIndexedAccess: true,
-    exactOptionalPropertyTypes: true,
-    noImplicitOverride: true,
-    verbatimModuleSyntax: true,
-    isolatedModules: true,
-    resolveJsonModule: true,
-    allowImportingTsExtensions: true,
-    esModuleInterop: true,
-    skipLibCheck: true
-  }
-};
-
-// packs/effect-ts/checks/src/rules/tsconfig-base.ts
-var { module, moduleResolution, ...flags } = tsconfig_compiler_default.compilerOptions;
-var MODULE_PAIRS = [
-  [module, moduleResolution],
-  ["NodeNext", "NodeNext"]
-];
-var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join29(root, file)));
-var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
-var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
-var SHIPPED = new Set(["noEmit", "target"]);
-var emits = (options) => options["noEmit"] === false && (options["outDir"] !== undefined || options["declaration"] === true);
-function optionDifferences(options) {
-  const building = emits(options);
-  const differing = Object.entries(flags).flatMap(([key, value]) => building && SHIPPED.has(key) || caseBlind(options[key]) === caseBlind(value) ? [] : [`${key} is ${written(options[key])} (write ${JSON.stringify(value)})`]);
-  const pair = [options["module"], options["moduleResolution"]];
-  if (MODULE_PAIRS.some((allowed) => allowed.every((value, index) => caseBlind(pair[index]) === caseBlind(value))))
-    return differing;
-  const allowed = MODULE_PAIRS.map(([kind, resolution]) => `"${kind}" and "${resolution}"`).join(", or ");
-  return [
-    ...differing,
-    `module and moduleResolution are ${written(pair[0])} and ${written(pair[1])} (write ${allowed})`
-  ];
-}
-function difference(chain) {
-  const options = optionDifferences(chain.compilerOptions);
-  const gate = languageServiceGateProblems(chain.plugins);
-  const found = [
-    ...options.length === 0 ? [] : [`compilerOptions differ from the pack's compiler base: ${options.join(", ")}`],
-    ...gate.length === 0 ? [] : [`${gate.join("; ")}. The least block that passes: ${GATE_PLUGINS}`]
-  ];
-  return found.length === 0 ? undefined : found.join(". ");
-}
-function heldMessage(root, path) {
-  try {
-    return difference(readLinks(join29(root, path), { strictExtends: true }));
-  } catch (error) {
-    return `not readable as JSONC with its extends: ${String(error)}`;
-  }
-}
-function judged3(root, commands) {
-  const own = rootConfig(root);
-  return new Set([...own === undefined ? [] : [own], ...commands.keys()]);
-}
-var tsconfigBase = {
-  info: {
-    id: "tsconfig-base",
-    rules: ["ENF-13"],
-    summary: "\uB8E8\uD2B8 tsconfig\uC758 compilerOptions\uAC00 \uD329\uC758 \uCEF4\uD30C\uC77C\uB7EC \uBC14\uD0D5\uACFC \uB2E4\uB974\uAC70\uB098 @effect/language-service \uC124\uC815\uC774 tsc\uB97C \uB9C9\uC9C0 \uBABB\uD568"
-  },
-  run: (_sources, config, root) => {
-    const commands = commandedProjects(config, root);
-    return [...judged3(root, commands)].flatMap((path) => {
-      const message = heldMessage(root, path);
-      return message === undefined ? [] : [typeCheckedBy({ check: "tsconfig-base", path, line: 0, message }, commands)];
-    });
-  },
-  examined: (config, root) => judged3(root, commandedProjects(config, root)).size
-};
-var probe = (id, kind, compilerOptions, expectedMessage) => ({
-  id,
-  check: "tsconfig-base",
-  expectedRule: "ENF-13",
-  kind,
-  ...expectedMessage === undefined ? {} : { expectedMessage },
-  files: { "tsconfig.json": JSON.stringify({ compilerOptions }) }
-});
-var BLOCKING = {
-  name: "@effect/language-service",
-  diagnosticSeverity: Object.fromEntries(REQUIRED_BLOCKING_DIAGNOSTICS.map((name) => [name, "error"]))
-};
-var tsconfigBaseProbes = [
-  probe("tsconfig-base-missing-options-must-fail", "must-fail", { strict: true }, /noEmit is missing \(write true\)/),
-  probe("tsconfig-base-same-values-must-pass", "must-pass", {
-    ...tsconfig_compiler_default.compilerOptions,
-    plugins: [BLOCKING]
-  })
 ];
 
 // packs/effect-ts/checks/src/rules/loops.ts
@@ -19420,10 +21101,10 @@ var repeatedElement = {
 };
 
 // packs/effect-ts/checks/src/rules/test-globals.ts
-import { join as join31 } from "path";
+import { join as join32 } from "path";
 
 // packs/effect-ts/checks/src/rules/test-source.ts
-import { join as join30 } from "path";
+import { join as join31 } from "path";
 var TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 var SKIPPED2 = {
   ".git": true,
@@ -19464,7 +21145,7 @@ function readThere(path, read, none) {
   }
 }
 function testFiles(root, exclude, under = "") {
-  const dir = join30(root, under);
+  const dir = join31(root, under);
   return readThere(under, () => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     const path = under === "" ? entry.name : `${under}/${entry.name}`;
     if (entry.isDirectory())
@@ -19835,7 +21516,7 @@ var testReadsSourceRule = {
     severity: "warning"
   },
   run: (_sources, config, root) => testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-    const text = readThere(path, () => readFileSync2(join30(root, path), "utf8"), "");
+    const text = readThere(path, () => readFileSync2(join31(root, path), "utf8"), "");
     const file = MAY_READ.test(text) ? parseTest(path, text) : undefined;
     if (file === undefined)
       return [];
@@ -20057,7 +21738,7 @@ var helper = (root, base, read) => {
   for (const path of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
     if (!/\.tsx?$/.test(path))
       continue;
-    const text = readThere(path, () => readFileSync2(join31(root, path), "utf8"), undefined);
+    const text = readThere(path, () => readFileSync2(join32(root, path), "utf8"), undefined);
     if (text === undefined)
       continue;
     found = parseTest(path, text);
@@ -20158,7 +21839,7 @@ var leftIn = (root, file, globals, unparsed, helpers) => {
   return [...found].map(([path, line]) => ({ line, path }));
 };
 var isolates = (root) => {
-  const text = readThere("package.json", () => readFileSync2(join31(root, "package.json"), "utf8"), "{}");
+  const text = readThere("package.json", () => readFileSync2(join32(root, "package.json"), "utf8"), "{}");
   let script;
   try {
     const manifest = Bun.JSONC.parse(text);
@@ -20189,7 +21870,7 @@ var testGlobalLeft = {
       message
     });
     const found = testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-      const text = readThere(path, () => readFileSync2(join31(root, path), "utf8"), "");
+      const text = readThere(path, () => readFileSync2(join32(root, path), "utf8"), "");
       const file = MAY_WRITE.test(text) ? parseTest(path, text) : undefined;
       if (file === undefined)
         return [];
@@ -20208,7 +21889,7 @@ var testGlobalLeft = {
 };
 
 // packs/effect-ts/checks/src/rules/casts.ts
-var ID6 = "no-unchecked-casts";
+var ID7 = "no-unchecked-casts";
 var MARKER = "unchecked-cast:";
 var REACH = 3;
 var UNTYPED_CALLS = [
@@ -20358,14 +22039,14 @@ function judge3(file) {
   const refused = casts.filter((cast) => !reasoned.has(cast.line));
   const result = {
     marked: casts.length - refused.length,
-    violations: refused.map(({ node, message, line }) => violation(ID6, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
+    violations: refused.map(({ node, message, line }) => violation(ID7, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
   };
   judged4.set(file, result);
   return result;
 }
 var noUncheckedCasts = {
   info: {
-    id: ID6,
+    id: ID7,
     rules: ["STY-8"],
     summary: "\uC774\uC720\uB97C \uC801\uC9C0 \uC54A\uC740 \uD0C0\uC785 \uB2E8\uC5B8(`as T`\xB7`<T>x`\xB7`as any`\xB7`as unknown`\xB7`!`)"
   },
@@ -20375,7 +22056,7 @@ var noUncheckedCasts = {
 };
 
 // packs/effect-ts/checks/src/rules/frontend.ts
-import { join as join32, posix as posix16 } from "path";
+import { join as join33, posix as posix16 } from "path";
 var unwrap2 = (node) => {
   let current = node;
   while (current !== undefined && (current.type === "ParenthesizedExpression" || current.type === "TSAsExpression" || current.type === "TSSatisfiesExpression" || current.type === "TSNonNullExpression" || current.type === "TSTypeAssertion")) {
@@ -20407,7 +22088,7 @@ var propertyKey = (node) => {
     return stringLiteral(key);
   return key?.type === "Identifier" ? name(key) : stringLiteral(key);
 };
-var importedName = (specifier, field) => {
+var importedName2 = (specifier, field) => {
   const target = child(specifier, field);
   return name(target) ?? stringLiteral(target);
 };
@@ -20435,7 +22116,7 @@ function isolatedAtomRegistries(file) {
         if (specifier.type === "ImportNamespaceSpecifier") {
           reactivityNamespaces.add(local);
         } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
-          const imported = importedName(specifier, "imported");
+          const imported = importedName2(specifier, "imported");
           if (imported === "AtomRegistry" || imported === "Registry")
             registryObjects.add(local);
         }
@@ -20448,7 +22129,7 @@ function isolatedAtomRegistries(file) {
         if (specifier.type === "ImportNamespaceSpecifier" || specifier.type === "ImportDefaultSpecifier") {
           registryObjects.add(local);
         } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
-          if (importedName(specifier, "imported") === "make")
+          if (importedName2(specifier, "imported") === "make")
             directMakes.add(local);
         }
       }
@@ -20501,7 +22182,7 @@ function isInLynxPackage(root, path, cache) {
   const cached = cache.get(dir);
   if (cached !== undefined)
     return cached;
-  const manifest = join32(root, dir, "package.json");
+  const manifest = join33(root, dir, "package.json");
   let found = false;
   if (existsSync2(manifest)) {
     found = hasLynxDependency(manifest);
@@ -20536,7 +22217,7 @@ function bannedLynxStoreHooks(file) {
             if (local !== undefined)
               reactNamespaces.add(local);
           } else if (specifier.type === "ImportSpecifier" && Reflect.get(specifier, "importKind") !== "type") {
-            if (importedName(specifier, "imported") === "useSyncExternalStore") {
+            if (importedName2(specifier, "imported") === "useSyncExternalStore") {
               out.push(violation("no-use-sync-external-store", file, specifier, REACT_USESYNC_MSG));
             }
           }
@@ -20552,7 +22233,7 @@ function bannedLynxStoreHooks(file) {
         out.push(violation("no-use-sync-external-store", file, node, ATOM_REACT_MSG));
       } else if (node.type === "ExportNamedDeclaration" && isReactPackage(source) && Reflect.get(node, "exportKind") !== "type") {
         for (const specifier of children(node, "specifiers")) {
-          if (Reflect.get(specifier, "exportKind") !== "type" && importedName(specifier, "local") === "useSyncExternalStore") {
+          if (Reflect.get(specifier, "exportKind") !== "type" && importedName2(specifier, "local") === "useSyncExternalStore") {
             out.push(violation("no-use-sync-external-store", file, specifier, REACT_USESYNC_MSG));
           }
         }
@@ -20740,15 +22421,15 @@ var noManualLiveFlag = {
 };
 
 // packs/effect-ts/checks/src/rules/union-split.ts
-import { join as join34, posix as posix17 } from "path";
+import { join as join35, posix as posix17 } from "path";
 
 // packs/effect-ts/checks/src/rules/union-types.ts
 import { createRequire as createRequire4 } from "module";
-import { join as join33, resolve as resolve7 } from "path";
+import { join as join34, resolve as resolve8 } from "path";
 async function load(root) {
-  const typescript = installed(resolve7(root), "typescript");
+  const typescript = installed(resolve8(root), "typescript");
   if (typescript !== undefined) {
-    const require2 = createRequire4(join33(resolve7(root), "package.json"));
+    const require2 = createRequire4(join34(resolve8(root), "package.json"));
     for (const specifier of ["typescript/async", "typescript/unstable/async"]) {
       let resolved;
       try {
@@ -21008,7 +22689,7 @@ var listed2 = (files) => files.length <= 3 ? files.join(", ") : `${files.slice(0
 async function answers(typescript, api, root, probes, about) {
   const files = [...new Set(probes.map((probe) => probe.file))];
   about(listed2(files));
-  const openFiles = files.map((file) => join33(root, file));
+  const openFiles = files.map((file) => join34(root, file));
   const snapshot = await (api.createSnapshot ?? api.updateSnapshot)?.call(api, { openFiles });
   if (snapshot === undefined)
     throw new Unavailable("TYPES_UNAVAILABLE", `${root}: this TypeScript has no snapshot API the pack knows`);
@@ -21019,7 +22700,7 @@ async function answers(typescript, api, root, probes, about) {
   const byProject = new Map;
   for (const [index, probe] of probes.entries()) {
     about(probe.file);
-    const file = join33(root, probe.file);
+    const file = join34(root, probe.file);
     const project = await snapshot.getDefaultProjectForFile(file);
     const source = await project?.program.getSourceFile(file);
     const node = source === undefined ? undefined : nodeAt(source.text, source, probe.start, probe.end);
@@ -22243,7 +23924,7 @@ function splitsOf(file) {
 var isCandidate = (one) => one.literals.length >= 3 && one.arms >= 2 && one.guard === undefined;
 
 // packs/effect-ts/checks/src/rules/union-split.ts
-var ID7 = "unguarded-union-split";
+var ID8 = "unguarded-union-split";
 var GUIDE = "effect-dev-guide reference/style.md STY-14";
 var DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies"];
 function usesEffect2(root, path, cache) {
@@ -22251,7 +23932,7 @@ function usesEffect2(root, path, cache) {
   const known = cache.get(dir);
   if (known !== undefined)
     return known;
-  const manifest = join34(root, dir, "package.json");
+  const manifest = join35(root, dir, "package.json");
   let uses = false;
   if (existsSync2(manifest)) {
     const parsed = Bun.JSONC.parse(readFileSync2(manifest, "utf8"));
@@ -22332,7 +24013,7 @@ var message = ({ split, missing }) => {
 };
 var unguardedUnionSplit = {
   info: {
-    id: ID7,
+    id: ID8,
     rules: ["STY-14"],
     summary: "\uB2EB\uD78C \uD569\uC9D1\uD569\uC744 \uC14B \uC774\uC0C1\uC73C\uB85C \uAC00\uB974\uB294\uB370 \uC0C8 \uACBD\uC6B0\uB97C \uD0C0\uC785\uC774 \uB9C9\uC9C0 \uC54A\uC74C"
   },
@@ -22340,12 +24021,12 @@ var unguardedUnionSplit = {
     const { findings, unresolved } = await findingsOf(sources, root);
     if (unresolved.length > 0)
       console.error([
-        `pack-effect-ts ${ID7}: ${unresolved.length} compared value(s) have the type any because it did not resolve, or no type at all, and were not judged`,
+        `pack-effect-ts ${ID8}: ${unresolved.length} compared value(s) have the type any because it did not resolve, or no type at all, and were not judged`,
         ...unresolved.map(({ path, split }) => `  ${path}:${split.line} ${split.subject}`)
       ].join(`
 `));
     return findings.map((finding) => ({
-      check: ID7,
+      check: ID8,
       path: finding.path,
       line: finding.split.line,
       key: posix17.dirname(finding.path),
@@ -22354,107 +24035,6 @@ var unguardedUnionSplit = {
   },
   examined: (_config, root, sources) => judged5(sources, root, new Map).length
 };
-
-// packs/effect-ts/checks/src/rules/oxlint-scope-probes.ts
-var ID8 = "lint-scope";
-var lintScopeProbes = [
-  {
-    id: "lint-scope-narrowed-src-must-fail",
-    check: ID8,
-    expectedRule: "ENF-17",
-    kind: "must-fail",
-    expectedMessage: /narrows lint target to \[src\]|lint skipped 1 of 2 expected code file\(s\)/,
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-lint-scope-narrow",
-        private: true,
-        scripts: { lint: "vp lint src" }
-      }),
-      "src/app.ts": `export const app = 1;
-`,
-      "tools/helper.ts": `export const helper = 2;
-`
-    }
-  },
-  {
-    id: "lint-scope-prose-only-exclude-must-fail",
-    check: ID8,
-    expectedRule: "ENF-17",
-    kind: "must-fail",
-    expectedMessage: /prose reason alone/,
-    configPatch: (config) => ({
-      ...config,
-      lintScope: {
-        excludes: [{ path: "packages/legacy", reason: "tests excluded" }]
-      }
-    }),
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-lint-scope-prose",
-        private: true,
-        scripts: { lint: "vp lint --deny-warnings" }
-      }),
-      "src/app.ts": `export const app = 1;
-`,
-      "packages/legacy/old.ts": `export const old = 1;
-`
-    }
-  },
-  {
-    id: "lint-scope-oxlint-hidden-ignore-must-fail",
-    check: ID8,
-    expectedRule: "ENF-17",
-    kind: "must-fail",
-    expectedMessage: /lint skipped 1 of 2 expected code file\(s\).*packages\/hidden\/secret\.ts|ignorePatterns excludes 1 unapproved code file\(s\)/,
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-lint-scope-runtime",
-        private: true
-      }),
-      ".oxlintrc.json": JSON.stringify({
-        ignorePatterns: ["packages/hidden/**"]
-      }),
-      "src/app.ts": `export const app = 1;
-`,
-      "packages/hidden/secret.ts": `export const secret = 2;
-`
-    }
-  },
-  {
-    id: "lint-scope-full-coverage-must-pass",
-    check: ID8,
-    expectedRule: "ENF-17",
-    kind: "must-pass",
-    configPatch: (config) => ({
-      ...config,
-      lintScope: {
-        excludes: [
-          {
-            path: "packages/gen",
-            kind: "generated",
-            generator: "codegen",
-            reason: "schema codegen output"
-          }
-        ]
-      }
-    }),
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-lint-scope-clean",
-        private: true,
-        scripts: { lint: "vp lint --deny-warnings", codegen: "bun scripts/gen.ts" }
-      }),
-      ".oxlintrc.json": JSON.stringify({
-        ignorePatterns: ["packages/gen/**"]
-      }),
-      "src/app.ts": `export const app = 1;
-`,
-      "packages/gen/out.ts": `// @generated \u2014 DO NOT EDIT
-export const out = 1;
-`
-    }
-  }
-];
 
 // packs/effect-ts/checks/src/rules/branded-ids.ts
 var ID9 = "branded-ids";
@@ -22757,56 +24337,9 @@ var RULES = [
   toolchainPinnedRule
 ];
 var CHECKS = [...RULES.map((rule) => rule.info), ...STACK_POLICY_CHECKS];
-var BLOCKING_LS_TSCONFIG = JSON.stringify({
-  compilerOptions: {
-    strict: true,
-    plugins: [
-      {
-        name: "@effect/language-service",
-        ignoreEffectErrorsInTscExitCode: false,
-        ignoreEffectWarningsInTscExitCode: false,
-        diagnosticSeverity: Object.fromEntries(REQUIRED_BLOCKING.map((name) => [name, "error"]))
-      }
-    ]
-  }
-});
-var PROBE_REQUIRED_IMPORT = {
-  name: "probe",
-  from: ["modules/*/src/**"],
-  exclude: [],
-  perUnit: true,
-  anyOf: ["@example/module"],
-  importNames: ["defineModule"],
-  source: "negative control"
-};
-var probeScopes = (portImplementations) => ({
-  scopes: {
-    entry: [],
-    backend: ["packages/*/src/**"],
-    portImplementations,
-    browser: [],
-    browserEffect: []
-  },
-  browserEffectDefer: [],
-  layers: [],
-  layerInclude: [],
-  moduleBoundary: [],
-  reach: [],
-  requiredImports: [],
-  silentDrop: undefined,
-  sensitiveLog: undefined,
-  testNames: undefined,
-  ciWorkflow: undefined,
-  ...Object.fromEntries(UNTIL_NAMED.map(({ key }) => [key, undefined]))
-});
-var PROBE_ZOD_MANIFEST = JSON.stringify({
-  name: "probe-zod",
-  private: true,
-  dependencies: { zod: "^4.0.0" }
-});
 var blockedBy = (blocker, what) => blocker === undefined ? undefined : `${what}; blocked by ${blocker.text}`;
 var folderFor = (file, config, root, fits) => {
-  const folders = config.roots.filter((one) => statSync(join35(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix18.dirname(source));
+  const folders = config.roots.filter((one) => statSync(join36(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix18.dirname(source));
   return [...new Set(folders)].sort().find((folder) => fits(posix18.join(folder, file)));
 };
 var uncovered = (path, config) => inScope(path, config.scopes.portImplementations) ? undefined : "config.scopes.portImplementations covers no folder the check judges yet";
@@ -22836,265 +24369,9 @@ var SEED_NEEDS = {
   "node-crypto-import": importSeed("node:crypto", (config) => config.scopes.portImplementations, true)
 };
 var TYPE_DEBT_LAST_DAY = "2027-01-31";
-var EFFECT_NEGATIVE_CONTROLS = [
-  {
-    id: "language-service-gate-missing-plugin-must-fail",
-    check: "language-service-gate",
-    expectedRule: "ENF-1",
-    kind: "must-fail",
-    expectedMessage: /compilerOptions\.plugins has no @effect\/language-service/,
-    files: {
-      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } })
-    }
-  },
-  {
-    id: "language-service-gate-blocking-must-pass",
-    check: "language-service-gate",
-    expectedRule: "ENF-1",
-    kind: "must-pass",
-    files: {
-      "tsconfig.json": BLOCKING_LS_TSCONFIG
-    }
-  },
-  ...tsconfigBaseProbes,
-  ...lintScopeProbes,
-  {
-    id: "prepare-patch-hidden-failure-must-fail",
-    check: "prepare-patch",
-    expectedRule: "ENF-16",
-    kind: "must-fail",
-    expectedMessage: /hides a failed `effect-tsgo patch`/,
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-prepare-patch",
-        private: true,
-        scripts: { prepare: "effect-tsgo patch --typescript --oxlint || true" }
-      })
-    }
-  },
-  {
-    id: "prepare-patch-strict-must-pass",
-    check: "prepare-patch",
-    expectedRule: "ENF-16",
-    kind: "must-pass",
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-prepare-patch-clean",
-        private: true,
-        scripts: { prepare: "effect-tsgo patch --typescript --oxlint" }
-      })
-    }
-  },
-  ...INTERNAL_LINT_PROBES,
-  {
-    id: "no-unchecked-casts-plain-assertion-must-fail",
-    check: "no-unchecked-casts",
-    expectedRule: "STY-8",
-    kind: "must-fail",
-    expectedMessage: /type assertion nothing checks/,
-    files: {
-      "probe-cast.ts": `export const count = (value: string | number): number => value as number;
-`
-    }
-  },
-  {
-    id: "no-unchecked-casts-reason-must-pass",
-    check: "no-unchecked-casts",
-    expectedRule: "STY-8",
-    kind: "must-pass",
-    files: {
-      "probe-cast.ts": `// unchecked-cast: the probe proves that a written reason is accepted
-export const count = (value: string | number): number => value as number;
-`
-    }
-  },
-  {
-    id: "no-json-parse-call-must-fail",
-    check: "no-json-parse",
-    expectedRule: "SCH-1",
-    kind: "must-fail",
-    expectedMessage: /JSON\.parse is untyped/,
-    files: {
-      "probe-json.ts": `export const read = (text: string): unknown => JSON.parse(text);
-`
-    }
-  },
-  {
-    id: "no-json-parse-schema-must-pass",
-    check: "no-json-parse",
-    expectedRule: "SCH-1",
-    kind: "must-pass",
-    files: {
-      "probe-json.ts": `import { Schema } from "effect";
-export const read = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ a: Schema.String })));
-`
-    }
-  },
-  {
-    id: "no-json-parse-zod-schema-must-pass",
-    check: "no-json-parse",
-    expectedRule: "SCH-1",
-    kind: "must-pass",
-    files: {
-      "package.json": PROBE_ZOD_MANIFEST,
-      "probe-json.ts": `import * as z from "zod";
-const A = z.object({ a: z.string() });
-export const read = (text: string) => A.safeParse(JSON.parse(text));
-`
-    }
-  },
-  {
-    id: "no-json-parse-zod-unchecked-must-fail",
-    check: "no-json-parse",
-    expectedRule: "SCH-1",
-    kind: "must-fail",
-    expectedMessage: /z\.any\(\), z\.unknown\(\) and an outermost \.catch\(\) check nothing/,
-    files: {
-      "package.json": PROBE_ZOD_MANIFEST,
-      "probe-json.ts": `import * as z from "zod";
-export const read = (text: string): unknown => z.unknown().parse(JSON.parse(text));
-`
-    }
-  },
-  {
-    id: "no-json-parse-effect-repo-zod-form-must-fail",
-    check: "no-json-parse",
-    expectedRule: "SCH-1",
-    kind: "must-fail",
-    expectedMessage: /Schema\.fromJsonString/,
-    files: {
-      "package.json": JSON.stringify({
-        name: "probe-mixed",
-        private: true,
-        dependencies: { effect: "^4.0.0", zod: "^4.0.0" }
-      }),
-      "probe-json.ts": `import * as z from "zod";
-export const read = (text: string) => z.string().parse(JSON.parse(text));
-`
-    }
-  },
-  {
-    id: "required-imports-no-value-import-must-fail",
-    check: "required-imports",
-    expectedRule: "enforcement/required-imports",
-    kind: "must-fail",
-    expectedMessage: /modules\/b does not import defineModule from @example\/module/,
-    configPatch: (config) => ({ ...config, requiredImports: [PROBE_REQUIRED_IMPORT] }),
-    files: {
-      "modules/a/src/a.module.ts": `import { defineModule } from "@example/module";
-export const a = defineModule;
-`,
-      "modules/b/src/b.module.ts": `// import { defineModule } from "@example/module";
-import type { defineModule } from "@example/module";
-import { type defineModule as Define, ports } from "@example/module";
-export const b: typeof Define = ports;
-`,
-      "modules/b/src/b.test.ts": `import { defineModule } from "@example/module";
-export const b = defineModule;
-`
-    }
-  },
-  {
-    id: "required-imports-value-import-must-pass",
-    check: "required-imports",
-    expectedRule: "enforcement/required-imports",
-    kind: "must-pass",
-    configPatch: (config) => ({ ...config, requiredImports: [PROBE_REQUIRED_IMPORT] }),
-    files: {
-      "modules/a/src/a.module.ts": `import { defineModule as define } from "@example/module";
-export const a = define;
-`
-    }
-  },
-  {
-    id: "sensitive-log-secret-name-must-fail",
-    check: "sensitive-log",
-    expectedRule: "OBS-7",
-    kind: "must-fail",
-    expectedMessage: /"password" goes into Effect\.logInfo/,
-    configPatch: (config) => ({ ...config, sensitiveLog: { client: [], clientKeys: [] } }),
-    files: {
-      "packages/probe/src/leak.ts": `import { Effect } from "effect";
-export const seen = (password: string) => Effect.logInfo("login", { password });
-`
-    }
-  },
-  {
-    id: "sensitive-log-id-must-pass",
-    check: "sensitive-log",
-    expectedRule: "OBS-7",
-    kind: "must-pass",
-    configPatch: (config) => ({ ...config, sensitiveLog: { client: [], clientKeys: [] } }),
-    files: {
-      "packages/probe/src/ids.ts": `import { Effect } from "effect";
-export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId });
-`
-    }
-  },
-  {
-    id: "branded-ids-raw-schema-must-fail",
-    check: "branded-ids",
-    expectedRule: "SCH-6",
-    kind: "must-fail",
-    expectedMessage: /schema field "orderId" uses raw Schema\.String without Schema\.brand/,
-    configPatch: (config) => ({ ...config, brandedIds: {} }),
-    files: {
-      "packages/probe/src/order.ts": `import { Schema } from "effect";
-export const Order = Schema.Struct({ orderId: Schema.String });
-`
-    }
-  },
-  {
-    id: "branded-ids-multi-param-must-fail",
-    check: "branded-ids",
-    expectedRule: "VAL-7",
-    kind: "must-fail",
-    expectedMessage: /accepts 2 unbranded primitive ID parameters \(userId, orderId\)/,
-    configPatch: (config) => ({ ...config, brandedIds: {} }),
-    files: {
-      "packages/probe/src/assign.ts": "export const assign = (userId: string, orderId: string): string => `${userId}:${orderId}`;\n"
-    }
-  },
-  {
-    id: "branded-ids-branded-must-pass",
-    check: "branded-ids",
-    expectedRule: "SCH-6",
-    kind: "must-pass",
-    configPatch: (config) => ({ ...config, brandedIds: {} }),
-    files: {
-      "packages/probe/src/order.ts": `import { Schema } from "effect";
-const OrderId = Schema.NonEmptyString.pipe(Schema.brand("OrderId"));
-type OrderId = typeof OrderId.Type;
-export const Order = Schema.Struct({ orderId: OrderId });
-export const read = (orderId: OrderId): string => orderId;
-`
-    }
-  },
-  {
-    id: "scope-reads-nothing-dead-pattern-must-fail",
-    check: "scope-reads-nothing",
-    expectedRule: "ENF-5",
-    kind: "must-fail",
-    expectedMessage: /scopes\.portImplementations: `packages\/probe\/src\/ports\/\*\*` matches no file/,
-    configPatch: (config) => ({ ...config, ...probeScopes(["packages/probe/src/ports/**"]) }),
-    files: { "packages/probe/src/probe.ts": `export const probe = 1;
-` }
-  },
-  {
-    id: "scope-reads-nothing-empty-list-must-pass",
-    check: "scope-reads-nothing",
-    expectedRule: "ENF-5",
-    kind: "must-pass",
-    configPatch: (config) => ({ ...config, ...probeScopes([]) }),
-    files: { "packages/probe/src/probe.ts": `export const probe = 1;
-` }
-  },
-  ...tsStackPolicyNegativeControls(),
-  ...toolchainConsistencyNegativeControls("ENF-15", ["bun"])
-];
 function loadFiles(root, config) {
   if (config.roots !== DEFAULT_ROOTS) {
-    const missing = config.roots.filter((one) => !existsSync2(join35(root, one)));
+    const missing = config.roots.filter((one) => !existsSync2(join36(root, one)));
     if (missing.length > 0) {
       throw new Unavailable("CONFIG_INVALID", `packs.effect-ts.config.roots: ${missing.map((one) => `\`${one}\``).join(", ")} is not there under ${root}: name the folders and files that hold the sources, or remove the entry`);
     }
@@ -23157,7 +24434,7 @@ function filesRead(files, root, config, measured, today) {
 }
 var definition = {
   packageJson: package_default,
-  packageRoot: join35(import.meta.dir, ".."),
+  packageRoot: join36(import.meta.dir, ".."),
   skill: "effect-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
@@ -23165,6 +24442,9 @@ var definition = {
     "language-service-gate",
     "tsconfig-base",
     "prepare-patch",
+    "patch-trusted-dependencies",
+    "lockfile",
+    "toolchain-pinned",
     "lint-scope",
     ...INTERNAL_LINT_NON_BASELINABLE,
     "no-unchecked-casts",
@@ -23301,6 +24581,8 @@ var NOT_CARRIED = [
   "ENF-16: vite-preset.js is carried beside the program but `check` does not load it: a repository gets its lint rules and its refusal of an unpatched tsrs only when its vite config imports a copy"
 ];
 var argv = process.argv.slice(2);
+if (argv[0] === "fix")
+  process.exit(runFixCommand(argv.slice(1), package_default.version));
 if (argv[0] === "check")
   for (const line of NOT_CARRIED)
     console.error(`pack-effect-ts public build, not carried: ${line}`);

@@ -24,8 +24,32 @@
     },
     {
       "scope": "backend",
+      "file": "__seeded_duration_wrap_unwrap.ts",
+      "content": "import { Duration } from \"effect\";\nexport const POLL_INTERVAL_MS = Duration.toMillis(Duration.seconds(5));\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_pipe_unwrap.ts",
+      "content": "import { Duration, pipe } from \"effect\";\nexport const POLL_INTERVAL_MS = pipe(Duration.seconds(5), Duration.toMillis);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_restored_const.ts",
+      "content": "import { Duration } from \"effect\";\nconst IDLE = Duration.seconds(30);\nexport const IDLE_MS = Duration.toMillis(IDLE);\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_duration_restored_default.ts",
+      "content": "import { Duration } from \"effect\";\nconst IDLE = Duration.seconds(30);\nexport const wait = (idleMs = Duration.toMillis(IDLE)) => idleMs;\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
       "file": "__seeded_duration_typed.ts",
-      "content": "import { Duration, Effect, Schema } from \"effect\";\nexport const POLL_INTERVAL = Duration.seconds(5);\nexport const later = Effect.sleep(POLL_INTERVAL);\n// a wire field keeps its number, and a point in time is no length\nexport const Receipt = Schema.Struct({ ttlSeconds: Schema.Int.annotate({ defaultSeconds: 60 }) });\nexport const epoch = { createdAtMs: 1_700_000_000_000 };\n",
+      "content": "import { Duration, Effect, Schema } from \"effect\";\nexport const POLL_INTERVAL = Duration.seconds(5);\nexport const later = Effect.sleep(POLL_INTERVAL);\n// a wire field keeps its number, and a point in time is no length\nexport const Receipt = Schema.Struct({ ttlSeconds: Schema.Int.annotate({ defaultSeconds: 60 }) });\nexport const epoch = { createdAtMs: 1_700_000_000_000 };\n// converting a runtime numeric variable or unwrapping a named Duration at a call/object boundary is allowed\nexport const keepWindow = (keepDays: number) => Duration.toMillis(Duration.days(keepDays));\nexport const boundary = { everyMs: Duration.toMillis(POLL_INTERVAL) };\nexport const localStep = (step: Duration.Duration) => {\n  const stepMs = Duration.toMillis(step);\n  return stepMs;\n};\n",
       "expect": "pass"
     }
   ]

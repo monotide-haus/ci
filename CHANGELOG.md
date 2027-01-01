@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.18.0 - 2027-01-01
+
+`actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.3, `effect-ts` 41.0.0, `rust` 11.0.0, `stack-standard`
+11.0.0 and `writing` 3.3.0. `effect-ts` moves from major 39 to 41: update the declared version in `.agent-packs.yaml`
+in the pull request that moves the action to this release, or `effect-ts` stops with exit 2.
+
+### Changed
+
+- `actions/pack-check` updates three vendored packs:
+  - `effect-ts` 39.0.0 to 41.0.0:
+    - Promotes `lockfile`, `toolchain-pinned`, and `patch-trusted-dependencies` from warning to non-baselinable `error`
+      (40.0.0).
+    - Adds `fix numeric-duration [--root DIR] [--write] [--json] [<path>...]` to rewrite provable `Duration` sites
+      and inventory remaining declarations and object-property unwraps (40.1.0, refined in 41.0.0).
+    - Hardens `numeric-duration` to reject constant wrap-and-unwrap expressions (`Duration.toMillis(Duration.seconds(30))`,
+      `pipe(Duration.seconds(30), Duration.toMillis)`) and unwrapped `Duration` values stored back into module
+      constants, class fields, or function parameter defaults, while keeping dynamic conversions, function-local
+      unwraps, and external boundary call/object-property unwraps passing (41.0.0).
+  - `writing` 3.2.0 to 3.3.0: removes word-list/punctuation heuristic checks (`marks`, `slop`, `filler`, `headings`,
+    `translationese`) and keeps structural `changelog` and advisory `honorific` checks.
+  - `docs` 14.5.2 to 14.5.3: updates `DATA-21` prose-lint guidance to align with `writing` 3.3.0.
+- `scripts/test-pack-check.sh`: adds `bun.lock` to the `effect-ts` fixture to satisfy the promoted `lockfile` rule.
+
 ## v1.17.0 - 2027-01-01
 
 `actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.2, `effect-ts` 39.0.0, `rust` 11.0.0, `stack-standard`

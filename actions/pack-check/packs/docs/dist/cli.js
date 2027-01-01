@@ -11514,7 +11514,7 @@ var WORDS = {
 
 // packs/docs/checks/package.json
 var name = "pack-docs";
-var version2 = "14.5.2";
+var version2 = "14.5.3";
 
 // packs/docs/checks/src/config.ts
 var PACK = "docs";
@@ -19592,7 +19592,7 @@ var proseLintCheck = {
   info: {
     id: ID13,
     rules: ["DATA-21"],
-    summary: "\uC124\uACC4\uC11C \uCD5C\uC885\uD310(docs/design/<\uB300\uC0C1>/\uACFC \uADF8 spec/\xB7product/\uC758 *.md)\uC758 \uBCC0\uACBD \uC774\uB825 \uBB38\uAD6C \uAE08\uC9C0 \uAC80\uC0AC (DATA-21); \uBB38\uC7A5 \uADDC\uC57D(BAN-3, TRNS-7, SLOP-2)\uC740 pack-writing \uC815\uBCF8 \uCC38\uC870",
+    summary: "\uC124\uACC4\uC11C \uCD5C\uC885\uD310(docs/design/<\uB300\uC0C1>/\uACFC \uADF8 spec/\xB7product/\uC758 *.md)\uC758 \uBCC0\uACBD \uC774\uB825 \uBB38\uAD6C \uAE08\uC9C0 \uAC80\uC0AC (DATA-21); \uBB38\uC7A5 \uADDC\uC57D(BAN-3, TRNS-7, SLOP-2)\uC740 writing-standard \uB3C5\uB9BD \uC2EC\uC0AC \uCC38\uC870",
     severity: "warning"
   },
   run: (workspace) => {
