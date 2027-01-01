@@ -6813,6 +6813,33 @@ var compatible = (version) => {
   const [major, minor] = version.split(".");
   return major === "0" ? `0.${minor}` : `${major}`;
 };
+var parseSemver = (version) => {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version);
+  if (match === null)
+    return;
+  return {
+    nums: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4]
+  };
+};
+var compareSemver = (left, right) => {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  if (a === undefined || b === undefined)
+    return;
+  for (let i = 0;i < 3; i += 1) {
+    const diff = (a.nums[i] ?? 0) - (b.nums[i] ?? 0);
+    if (diff !== 0)
+      return diff;
+  }
+  if (a.prerelease === b.prerelease)
+    return 0;
+  if (a.prerelease === undefined)
+    return 1;
+  if (b.prerelease === undefined)
+    return -1;
+  return a.prerelease < b.prerelease ? -1 : 1;
+};
 function holdVersion(pack, declared, version) {
   if (declared === version)
     return;
@@ -6820,6 +6847,9 @@ function holdVersion(pack, declared, version) {
     throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${JSON.stringify(declared)}, which is no x.y.z version: this is pack-${pack} ${version}`);
   if (compatible(declared) !== compatible(version))
     throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, this is pack-${pack} ${version}: another major does not run`);
+  const cmp = compareSemver(version, declared);
+  if (cmp === undefined || cmp < 0)
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, but this is older pack-${pack} ${version}: an older pack does not run for a newer declaration`);
   console.error(`pack-${pack}: running ${version}, .agent-packs.yaml declares ${declared}`);
 }
 // tools/kit/src/output.ts
@@ -9963,11 +9993,11 @@ var KIT_CONFIG_PROPERTIES = {
 };
 
 // packs/effect-ts/checks/src/pack.ts
-import { join as join34, posix as posix16 } from "path";
+import { join as join35, posix as posix18 } from "path";
 // packs/effect-ts/checks/package.json
 var package_default = {
   name: "pack-effect-ts",
-  version: "38.0.1",
+  version: "39.0.0",
   private: true,
   type: "module",
   bin: { "pack-effect-ts": "src/cli.ts" },
@@ -9992,10 +10022,39 @@ var BROWSER_EFFECT_DEFERRABLE_RULES = [
 ];
 var MAX_FILE_LINES_DEFAULT = 900;
 var MAX_FILE_LINES_WARN = 600;
-var DEFAULT_GENERATED_EXEMPT = ["**/generated/**", "**/*.gen.ts", "**/*.gen.tsx"];
-var DEFAULT_ROOTS = ["modules", "packages", "apps"];
+var DEFAULT_GENERATED_EXEMPT = [
+  "**/generated/**",
+  "**/*.gen.ts",
+  "**/*.gen.tsx",
+  "**/*.generated.ts",
+  "**/*.generated.tsx"
+];
+var DEFAULT_ROOTS = ["src", "modules", "packages", "apps"];
+var DEFAULT_EXCLUDE = [
+  "**/node_modules/**",
+  "**/repos/**",
+  "**/test/**",
+  "**/e2e/**",
+  "fixtures/**",
+  "**/checks/fixtures/**",
+  "**/test/**/fixtures/**",
+  "**/tests/**/fixtures/**",
+  "**/__tests__/**/fixtures/**",
+  "**/__fixtures__/**",
+  "**/*.test.ts",
+  "**/*.test.tsx",
+  "**/*.spec.ts",
+  "**/*.spec.tsx",
+  "**/*.d.ts",
+  "**/*.gen.ts",
+  "**/*.gen.tsx"
+];
 var DEFAULT_ENTRY = ["apps/*/src/main.ts", "apps/*/src/app-layer*.ts"];
-var DEFAULT_BACKEND = ["modules/*/src/**", "packages/*/src/**", "apps/*/src/**"];
+var DEFAULT_BACKEND = [
+  "modules/*/src/**",
+  "packages/*/src/**",
+  "apps/*/src/**"
+];
 var DEFAULT_PORT_IMPLEMENTATIONS = ["packages/adapters/src/**"];
 var globs2 = (defaults) => array(string2().min(1)).default([...defaults]);
 var EFFECT_LAYERS_CONFIG_SCHEMA = array(strictObject({
@@ -10042,21 +10101,7 @@ var CONFIG_SCHEMA = strictObject({
   ...KIT_CONFIG_PROPERTIES,
   ...STD_CONFIG_PROPERTIES,
   roots: array(string2().min(1)).default(() => DEFAULT_ROOTS),
-  exclude: globs2([
-    "**/node_modules/**",
-    "**/dist/**",
-    "**/repos/**",
-    "**/test/**",
-    "**/e2e/**",
-    "**/fixtures/**",
-    "**/*.test.ts",
-    "**/*.test.tsx",
-    "**/*.spec.ts",
-    "**/*.spec.tsx",
-    "**/*.d.ts",
-    "**/*.gen.ts",
-    "**/*.gen.tsx"
-  ]),
+  exclude: array(string2().min(1)).default(() => DEFAULT_EXCLUDE),
   scopes: strictObject({
     entry: array(string2().min(1)).default(() => DEFAULT_ENTRY),
     backend: array(string2().min(1)).default(() => DEFAULT_BACKEND),
@@ -10076,6 +10121,7 @@ var CONFIG_SCHEMA = strictObject({
   requiredImports: REQUIRED_IMPORTS_CONFIG_SCHEMA,
   silentDrop: strictObject({ strict: globs2([]) }).optional(),
   sensitiveLog: strictObject({ client: globs2([]), clientKeys: array(string2().min(1)).default([]) }).optional(),
+  brandedIds: strictObject({}).optional(),
   sqlRowType: strictObject({}).optional(),
   numericDuration: strictObject({}).optional(),
   handRetry: strictObject({}).optional(),
@@ -11699,6 +11745,55 @@ var lineOf = (text, offset) => {
   }
   return low;
 };
+function staticString(node) {
+  if (node?.type === "Literal") {
+    const value = Reflect.get(node, "value");
+    return typeof value === "string" ? value : undefined;
+  }
+  if (node?.type !== "TemplateLiteral" || children(node, "expressions").length > 0)
+    return;
+  const quasi = children(node, "quasis")[0];
+  const value = quasi === undefined ? undefined : Reflect.get(quasi, "value");
+  const cooked = typeof value === "object" && value !== null ? Reflect.get(value, "cooked") : undefined;
+  return typeof cooked === "string" ? cooked : undefined;
+}
+function memberKey(node) {
+  if (node?.type !== "MemberExpression")
+    return;
+  const property = child(node, "property");
+  return Reflect.get(node, "computed") === true ? staticString(property) : name(property);
+}
+var effectAliasCache = new WeakMap;
+function effectAliases(file) {
+  const cached = effectAliasCache.get(file);
+  if (cached !== undefined)
+    return cached;
+  const aliases = new Set(["Effect"]);
+  for (const stmt of children(file.program, "body")) {
+    if (stmt.type !== "ImportDeclaration")
+      continue;
+    const source = staticString(child(stmt, "source"));
+    if (source !== "effect" && source !== "effect/Effect")
+      continue;
+    for (const spec of children(stmt, "specifiers")) {
+      const local = name(child(spec, "local"));
+      if (local === undefined)
+        continue;
+      if (source === "effect/Effect") {
+        if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") {
+          aliases.add(local);
+        }
+      } else if (spec.type === "ImportSpecifier") {
+        const importedNode = child(spec, "imported");
+        const imported = name(importedNode) ?? staticString(importedNode);
+        if (imported === "Effect")
+          aliases.add(local);
+      }
+    }
+  }
+  effectAliasCache.set(file, aliases);
+  return aliases;
+}
 var calleeName = (node) => {
   if (node?.type !== "CallExpression")
     return;
@@ -11729,6 +11824,7 @@ var TEST_GLOBS = [
 ];
 var NEVER_ENTERED = { ".git": true, node_modules: true };
 var isCargoOutput = (parent, name) => name === "target" && (existsSync2(join16(parent, "Cargo.toml")) || existsSync2(join16(parent, name, "CACHEDIR.TAG")));
+var isPackageBuildOutput = (root, parent, dirName) => dirName === "dist" && (parent === root || existsSync2(join16(parent, "package.json")));
 function unlessGone(read, fallback, also = []) {
   try {
     return read();
@@ -11753,7 +11849,7 @@ function collect(root, dir, exclude, out) {
     const full = join16(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
-      if (NEVER_ENTERED[name] !== true && !isCargoOutput(dir, name) && !inScope(`${path}/`, exclude))
+      if (NEVER_ENTERED[name] !== true && !isCargoOutput(dir, name) && !isPackageBuildOutput(root, dir, name) && !inScope(`${path}/`, exclude))
         collect(root, full, exclude, out);
     } else if (isTypeScript(name) && !inScope(path, exclude))
       out.add(path);
@@ -11806,7 +11902,6 @@ function loadSources(root, roots, exclude) {
 }
 var MATCH_SKIP_DIRS = {
   ...NEVER_ENTERED,
-  dist: true,
   build: true,
   ".canon": true,
   ".turbo": true,
@@ -11841,7 +11936,7 @@ function collectMatching(root, dir, includeGlobs, excludeGlobs, out) {
     const full = join16(dir, name);
     const path = relativePath(root, full);
     if (isDirectory) {
-      if (!isCargoOutput(dir, name) && !inScope(`${path}/`, excludeGlobs))
+      if (!isCargoOutput(dir, name) && !isPackageBuildOutput(root, dir, name) && !inScope(`${path}/`, excludeGlobs))
         collectMatching(root, full, includeGlobs, excludeGlobs, out);
     } else if (isTypeScript(name) && !name.endsWith(".d.ts") && !inScope(path, excludeGlobs) && inScope(path, includeGlobs)) {
       out.add(path);
@@ -12488,6 +12583,7 @@ function parseShell(source) {
   function list(end) {
     const jobs = [];
     let steps = [];
+    let operators = [];
     let words = [];
     let substitutions = [];
     let line = 0;
@@ -12503,8 +12599,9 @@ function parseShell(source) {
     const job = (background) => {
       command();
       if (steps.length > 0)
-        jobs.push({ steps, background });
+        jobs.push({ steps, operators, background });
       steps = [];
+      operators = [];
     };
     const group = (until, loop) => {
       command();
@@ -12538,9 +12635,11 @@ function parseShell(source) {
             defines = name;
           } else
             group(")", false);
-        } else if (token.text === "&&" || token.text === "||" || token.text === "|")
+        } else if (token.text === "&&" || token.text === "||" || token.text === "|") {
           command();
-        else if (CASE_ITEM_ENDS[token.text] === true) {
+          if (steps.length > operators.length)
+            operators.push(token.text);
+        } else if (CASE_ITEM_ENDS[token.text] === true) {
           job(false);
           if (cases > 0)
             pattern();
@@ -16212,13 +16311,1421 @@ var requiredImports = {
 };
 
 // packs/effect-ts/checks/src/rules/scopes.ts
-import { join as join23 } from "path";
-var ID2 = "scope-reads-nothing";
+import { join as join26 } from "path";
+
+// packs/effect-ts/checks/src/rules/oxlint-scope.ts
+import { join as join25, posix as posix15, relative as relative6, resolve as resolve6 } from "path";
+
+// packs/effect-ts/checks/src/rules/oxlint-scope-commands.ts
+import { dirname as dirname7, join as join23, posix as posix13, resolve as resolve5 } from "path";
+var ID2 = "lint-scope";
+var CONFIG_KEY2 = "packs.effect-ts.config.lintScope.excludes";
+var GENERATED_SUFFIX = /\.(?:gen|generated)\.[cm]?[jt]sx?$/;
+var PRIMARY_LINT_SCRIPTS = new Set(["lint", "check", "lint:all", "ci"]);
+var FORBIDDEN_INLINE_RULES = new Set([
+  "typescript/no-explicit-any",
+  "@typescript-eslint/no-explicit-any",
+  "no-explicit-any",
+  "react-hooks/exhaustive-deps",
+  "react/exhaustive-deps",
+  "no-empty",
+  "eslint/no-empty",
+  "no-unused-vars",
+  "eslint/no-unused-vars",
+  "typescript/no-unused-vars",
+  "@typescript-eslint/no-unused-vars",
+  "no-restricted-imports",
+  "eslint/no-restricted-imports"
+]);
+var WEAKENED_CATEGORIES = new Set([
+  "all",
+  "correctness",
+  "suspicious",
+  "pedantic",
+  "restriction",
+  "nursery",
+  "style",
+  "perf"
+]);
+var DISABLE_DIRECTIVE_RE = /^\s*(oxlint|eslint)-disable(?:-next-line|-line)?(?:$|[\s:,]+(.*))$/s;
+var BEFORE_LINTER = /^(?:[A-Za-z_]\w*=.*|-.*|\d+[smhd]?|bun|bunx|npx|npm|pnpm|yarn|exec|x|dlx|effect-tsgo|timeout|env|nice|time|nohup|command)$/s;
+var SHELL2 = /^(?:ba|z|da)?sh$/;
+var FLAGS_WITH_VALUE = new Set([
+  "-c",
+  "--config",
+  "-f",
+  "--format",
+  "--debug",
+  "--threads",
+  "--max-warnings",
+  "--tsconfig",
+  "--ignore-path",
+  "--ignore-pattern",
+  "--import-plugin",
+  "-A",
+  "--allow",
+  "-D",
+  "--deny",
+  "-W",
+  "--warn",
+  "-F",
+  "--fix-type",
+  "--report-unused-disable-directives-severity"
+]);
+var EXIT_MASK_WORDS = new Set(["true", ":"]);
+function isNoopSuccessJob(job) {
+  if (job === undefined || job.steps.length !== 1)
+    return false;
+  const only = job.steps[0];
+  if (only === undefined || only.kind !== "simple")
+    return false;
+  const first = only.words[0];
+  if (first !== undefined && EXIT_MASK_WORDS.has(first))
+    return true;
+  return first === "exit" && (only.words[1] === "0" || only.words[1] === undefined);
+}
+function parseLintInvocation(words, dir, path, line, by, masked) {
+  const idx = words.findIndex((word) => {
+    const base = posix13.basename(word);
+    return base === "vp" || base === "oxlint";
+  });
+  if (idx === -1)
+    return;
+  const bin = posix13.basename(words[idx] ?? "");
+  if (!words.slice(0, idx).every((word) => BEFORE_LINTER.test(word) || BEFORE_LINTER.test(posix13.basename(word)))) {
+    return;
+  }
+  const rest = words.slice(idx + 1);
+  if (rest.includes("--help") || rest.includes("-h") || rest.includes("--version")) {
+    return;
+  }
+  let tool;
+  let subcommand;
+  let args;
+  if (bin === "vp") {
+    const subIdx = rest.findIndex((arg) => !arg.startsWith("-"));
+    const sub = subIdx === -1 ? undefined : rest[subIdx];
+    if (sub !== "lint" && sub !== "check")
+      return;
+    if (sub === "check" && rest.includes("--no-lint"))
+      return;
+    tool = "vp";
+    subcommand = sub;
+    args = rest.slice(subIdx + 1);
+  } else {
+    tool = "oxlint";
+    args = rest;
+  }
+  const targets = [];
+  let configPath;
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg === undefined)
+      continue;
+    if (arg === "--") {
+      targets.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg === "-c" || arg === "--config") {
+      const next = args[i + 1];
+      if (next !== undefined)
+        configPath = posix13.join(dir, next);
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--config=")) {
+      configPath = posix13.join(dir, arg.slice("--config=".length));
+      continue;
+    }
+    if (FLAGS_WITH_VALUE.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("-"))
+      continue;
+    targets.push(arg);
+  }
+  return {
+    tool,
+    subcommand,
+    dir,
+    targets,
+    config: configPath,
+    rawArgs: args,
+    path,
+    line,
+    by,
+    masked
+  };
+}
+function commandsInJobs(jobs, dir, path, line, by, referencedScripts, knownScripts, inheritedMasked) {
+  const found = [];
+  let at = dir;
+  for (let jIdx = 0;jIdx < jobs.length; jIdx++) {
+    const job = jobs[jIdx];
+    if (job === undefined)
+      continue;
+    const followedByNoop = isNoopSuccessJob(jobs[jIdx + 1]);
+    for (let sIdx = 0;sIdx < job.steps.length; sIdx++) {
+      const step = job.steps[sIdx];
+      if (step === undefined)
+        continue;
+      const nextOp = job.operators?.[sIdx];
+      const stepMasked = inheritedMasked || nextOp === "||" || nextOp === "|" || sIdx === job.steps.length - 1 && followedByNoop;
+      if (step.kind === "group") {
+        found.push(...commandsInJobs(step.body, at, path, line, by, referencedScripts, knownScripts, stepMasked));
+        continue;
+      }
+      for (const sub of step.substitutions) {
+        found.push(...commandsInJobs(parseShell({ text: sub.text, line }), at, path, line, by, referencedScripts, knownScripts, stepMasked));
+      }
+      const { words } = step;
+      if (words[0] === "cd") {
+        const to = words[1];
+        if (to !== undefined && !/[$~`]|^[-/]/.test(to))
+          at = posix13.join(at, to);
+        continue;
+      }
+      if ((words[0] === "bun" || words[0] === "npm" || words[0] === "pnpm" || words[0] === "yarn") && words[1] === "run" && typeof words[2] === "string" && !words[2].startsWith("-")) {
+        referencedScripts.set(words[2], (referencedScripts.get(words[2]) ?? false) || stepMasked);
+      } else if ((words[0] === "bun" || words[0] === "yarn" || words[0] === "pnpm") && typeof words[1] === "string" && knownScripts.has(words[1])) {
+        referencedScripts.set(words[1], (referencedScripts.get(words[1]) ?? false) || stepMasked);
+      }
+      const cmd = parseLintInvocation(words, at, path, line, by, stepMasked);
+      if (cmd !== undefined) {
+        found.push(cmd);
+        continue;
+      }
+      const dashC = words.findIndex((word) => /^-[a-z]*c$/.test(word));
+      if (dashC > 0 && SHELL2.test(posix13.basename(words[0] ?? ""))) {
+        const subText = words[dashC + 1] ?? "";
+        found.push(...commandsInJobs(parseShell({ text: subText, line }), at, path, line, by, referencedScripts, knownScripts, stepMasked));
+      }
+    }
+  }
+  return found;
+}
+function workflowRunStrings(value, dir) {
+  if (typeof value !== "object" || value === null)
+    return [];
+  const step = record2(value);
+  const own = step["working-directory"] ?? record2(record2(step["defaults"])["run"])["working-directory"];
+  const at = typeof own === "string" && !own.includes("$") ? posix13.join(".", own) : dir;
+  if (typeof step["run"] === "string") {
+    return [{ run: step["run"], dir: at, continueOnError: step["continue-on-error"] === true }];
+  }
+  return Object.values(step).flatMap((one) => Array.isArray(one) ? one.flatMap((item) => workflowRunStrings(item, at)) : workflowRunStrings(one, at));
+}
+function collectLintCommands(root, allManifests, violations) {
+  const out = [];
+  const rootManifest = allManifests[0];
+  const scriptsObj = rootManifest !== undefined && rootManifest.path === "package.json" ? record2(rootManifest.json["scripts"]) : {};
+  const knownScripts = new Set(Object.entries(scriptsObj).filter(([, val]) => typeof val === "string").map(([k]) => k));
+  const workflowScripts = new Map;
+  const maskedScripts = new Set;
+  for (const wfPath of scanFiles(root, WORKFLOWS, [])) {
+    try {
+      const parsed = Bun.YAML.parse(readFileSync2(join23(root, wfPath), "utf8"));
+      for (const { run, dir, continueOnError } of workflowRunStrings(parsed, ".")) {
+        const stepRefs = new Map;
+        out.push(...commandsInJobs(parseShell({ text: run, line: 1 }), dir, wfPath, 1, wfPath, stepRefs, knownScripts, continueOnError));
+        for (const [ref, masked] of stepRefs) {
+          workflowScripts.set(ref, (workflowScripts.get(ref) ?? false) || masked);
+          if (masked)
+            maskedScripts.add(ref);
+        }
+      }
+    } catch (error) {
+      violations.push({
+        check: ID2,
+        path: wfPath,
+        line: 1,
+        message: `${wfPath} is not valid YAML: ${String(error)}`
+      });
+    }
+  }
+  if (rootManifest !== undefined && rootManifest.path === "package.json") {
+    const queue = [...PRIMARY_LINT_SCRIPTS, ...workflowScripts.keys()];
+    const visited = new Set;
+    while (queue.length > 0) {
+      const key = queue.shift();
+      if (key === undefined || key === "lint:baseline" || visited.has(key))
+        continue;
+      visited.add(key);
+      const val = scriptsObj[key];
+      if (typeof val !== "string")
+        continue;
+      const line = lineOfKey(rootManifest.text, key);
+      const inheritedMasked = maskedScripts.has(key);
+      const nextRefs = new Map;
+      out.push(...commandsInJobs(parseShell({ text: val, line }), ".", rootManifest.path, line, `package.json script "${key}"`, nextRefs, knownScripts, inheritedMasked));
+      for (const [ref, masked] of nextRefs) {
+        if (masked)
+          maskedScripts.add(ref);
+        if (!visited.has(ref))
+          queue.push(ref);
+      }
+    }
+  }
+  return out;
+}
+function scanComments(relPath, text) {
+  const parsed = parseSync2(relPath, text, {
+    ...relPath.endsWith(".js") && { lang: "jsx" }
+  });
+  return parsed.comments.map((comment) => ({
+    body: comment.value,
+    line: lineOf(text, comment.start)
+  }));
+}
+function checkInlineDisableDirectives(root, expectedLinted, violations) {
+  for (const rel of expectedLinted) {
+    if (GENERATED_SUFFIX.test(rel))
+      continue;
+    const full = join23(root, rel);
+    if (!existsSync2(full))
+      continue;
+    const text = readFileSync2(full, "utf8");
+    if (!text.includes("-disable"))
+      continue;
+    for (const comment of scanComments(rel, text)) {
+      const match = DISABLE_DIRECTIVE_RE.exec(comment.body);
+      if (match === null)
+        continue;
+      const rawTail = (match[2] ?? "").replace(/(?:^|\s+)--(?:\s.*|$)/s, "").trim();
+      const rules = rawTail.split(/[\s,]+/).map((r) => r.trim()).filter((r) => r.length > 0 && !r.startsWith("--"));
+      if (rules.length === 0) {
+        violations.push({
+          check: ID2,
+          path: rel,
+          line: comment.line,
+          message: `${rel}:${comment.line} uses a blanket lint-disable comment (${match[1]}-disable with no rule name): remove the suppression and fix the underlying violation`
+        });
+        continue;
+      }
+      const forbidden = rules.filter((rule) => FORBIDDEN_INLINE_RULES.has(rule) || rule.startsWith("effecttsgo/"));
+      if (forbidden.length > 0) {
+        violations.push({
+          check: ID2,
+          path: rel,
+          line: comment.line,
+          message: `${rel}:${comment.line} suppresses locked lint rule(s) [${forbidden.join(", ")}] via inline ${match[1]}-disable comment: remove the suppression and fix the code`
+        });
+      }
+    }
+  }
+}
+function checkCommandFlagsAndMasking(cmd, expectedLinted, matcherOf, violations) {
+  if (cmd.masked === true) {
+    violations.push({
+      check: ID2,
+      path: cmd.path,
+      line: cmd.line,
+      message: `${cmd.by} masks lint failures (e.g. \`|| true\`, \`; true\`, or \`continue-on-error: true\`): let lint exit non-zero on findings`
+    });
+  }
+  const args = cmd.rawArgs;
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg === undefined)
+      continue;
+    let flag;
+    let val;
+    if (arg === "-A" || arg === "--allow" || arg === "-W" || arg === "--warn") {
+      flag = arg;
+      val = args[i + 1];
+      i++;
+    } else if (arg.startsWith("-A") && arg.length > 2) {
+      flag = "-A";
+      val = arg.slice(2);
+    } else if (arg.startsWith("-W") && arg.length > 2) {
+      flag = "-W";
+      val = arg.slice(2);
+    } else if (arg.startsWith("--allow=")) {
+      flag = "--allow";
+      val = arg.slice("--allow=".length);
+    } else if (arg.startsWith("--warn=")) {
+      flag = "--warn";
+      val = arg.slice("--warn=".length);
+    } else if (arg === "--ignore-pattern") {
+      const pat = args[i + 1];
+      i++;
+      if (pat !== undefined) {
+        const matched = expectedLinted.filter(matcherOf(pat));
+        if (matched.length > 0) {
+          violations.push({
+            check: ID2,
+            path: cmd.path,
+            line: cmd.line,
+            message: `${cmd.by} excludes ${matched.length} unapproved file(s) via \`--ignore-pattern ${pat}\` (first: ${matched[0]}): remove CLI ignore or declare in ${CONFIG_KEY2}`
+          });
+        }
+      }
+      continue;
+    } else if (arg.startsWith("--ignore-pattern=")) {
+      const pat = arg.slice("--ignore-pattern=".length);
+      const matched = expectedLinted.filter(matcherOf(pat));
+      if (matched.length > 0) {
+        violations.push({
+          check: ID2,
+          path: cmd.path,
+          line: cmd.line,
+          message: `${cmd.by} excludes ${matched.length} unapproved file(s) via \`--ignore-pattern=${pat}\` (first: ${matched[0]}): remove CLI ignore or declare in ${CONFIG_KEY2}`
+        });
+      }
+      continue;
+    }
+    if (flag !== undefined && val !== undefined) {
+      if (WEAKENED_CATEGORIES.has(val) || FORBIDDEN_INLINE_RULES.has(val) || val.startsWith("effecttsgo/")) {
+        violations.push({
+          check: ID2,
+          path: cmd.path,
+          line: cmd.line,
+          message: `${cmd.by} weakens lint via \`${flag} ${val}\`: remove CLI rule/category weakening so required rules stay "error"`
+        });
+      }
+    }
+  }
+}
+function isWildcardRootTarget(target) {
+  const norm = posix13.normalize(target.replaceAll("\\", "/")).replace(/\/+$/, "");
+  return norm === "." || norm === "";
+}
+function effectiveTargetsOf(cmd) {
+  const normDir = posix13.normalize(cmd.dir.replaceAll("\\", "/")).replace(/\/+$/, "");
+  if (normDir === "." || normDir === "")
+    return cmd.targets;
+  if (cmd.targets.length === 0)
+    return [normDir];
+  return cmd.targets.map((target) => posix13.join(normDir, target));
+}
+function findAncestorBin(startDir, binName) {
+  let cur = resolve5(startDir);
+  for (let depth = 0;depth < 8; depth++) {
+    const candidate = join23(cur, "node_modules", ".bin", binName);
+    if (existsSync2(candidate))
+      return candidate;
+    const parent = dirname7(cur);
+    if (parent === cur)
+      break;
+    cur = parent;
+  }
+  return;
+}
+function findFallbackBin(binNames, hostRoot) {
+  const searchDirs = [];
+  if (hostRoot !== undefined)
+    searchDirs.push(hostRoot);
+  searchDirs.push(process.cwd(), import.meta.dir);
+  for (const dir of searchDirs) {
+    for (const binName of binNames) {
+      const found = findAncestorBin(dir, binName);
+      if (found !== undefined)
+        return found;
+    }
+  }
+  for (const binName of binNames) {
+    const onPath = Bun.which(binName);
+    if (onPath !== null)
+      return onPath;
+  }
+  return;
+}
+function sanitizeLintArgs(rawArgs) {
+  const cleaned = [];
+  for (let i = 0;i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === undefined)
+      continue;
+    if (arg === "--fix" || arg === "--fix-suggestions" || arg === "--fix-dangerously" || arg === "--deny-warnings" || arg === "--quiet" || arg === "--no-fmt" || arg === "--no-typecheck" || arg.startsWith("--format=") || arg.startsWith("--max-warnings=") || arg.startsWith("--debug=")) {
+      continue;
+    }
+    if (arg === "--format" || arg === "-f" || arg === "--max-warnings" || arg === "--debug") {
+      i++;
+      continue;
+    }
+    cleaned.push(arg);
+  }
+  return cleaned;
+}
+function resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommands, config, violations) {
+  if (config.lintScope?.command !== undefined) {
+    const cmd = config.lintScope.command;
+    const bin = posix13.basename(cmd[0] ?? "");
+    const valid = bin === "oxlint" || bin === "vp" && cmd[1] === "lint";
+    if (!valid) {
+      violations.push({
+        check: ID2,
+        path: ".agent-packs.yaml",
+        line: 0,
+        message: `packs.effect-ts.config.lintScope.command must invoke \`vp lint\` or \`oxlint\`, got "${cmd.join(" ")}"`
+      });
+      return;
+    }
+    return { argv: cmd, cwd: root, display: cmd.join(" ") };
+  }
+  const rootLintCmd = lintCommands.find((cmd) => cmd.path === "package.json" && cmd.by.includes('"lint"')) ?? lintCommands.find((cmd) => cmd.path === "package.json");
+  const localVp = join23(root, "node_modules", ".bin", "vp");
+  const localOxlint = join23(root, "node_modules", ".bin", "oxlint");
+  if (rootLintCmd !== undefined) {
+    const cwd = rootLintCmd.dir === "." ? root : join23(root, rootLintCmd.dir);
+    if (rootLintCmd.tool === "vp" && existsSync2(localVp)) {
+      const args = ["lint", ...sanitizeLintArgs(rootLintCmd.rawArgs)];
+      return { argv: [localVp, ...args], cwd, display: `vp ${args.join(" ")}` };
+    }
+    if (rootLintCmd.tool === "oxlint") {
+      const bin = existsSync2(localOxlint) ? localOxlint : vitePath === undefined ? findFallbackBin(["oxlint", "vp"], hostRoot) : undefined;
+      if (bin !== undefined) {
+        const isVp = posix13.basename(bin) === "vp";
+        const extraConfig = isVp && oxlintPath !== undefined && rootLintCmd.config === undefined ? ["--config", oxlintPath] : [];
+        const args = [
+          ...isVp ? ["lint"] : [],
+          ...extraConfig,
+          ...sanitizeLintArgs(rootLintCmd.rawArgs)
+        ];
+        return { argv: [bin, ...args], cwd, display: `${posix13.basename(bin)} ${args.join(" ")}` };
+      }
+    }
+  }
+  if (vitePath !== undefined && existsSync2(localVp)) {
+    return { argv: [localVp, "lint"], cwd: root, display: "vp lint" };
+  }
+  if (oxlintPath !== undefined) {
+    const bin = existsSync2(localOxlint) ? localOxlint : existsSync2(localVp) ? localVp : findFallbackBin(["vp", "oxlint"], hostRoot);
+    if (bin !== undefined) {
+      const isVp = posix13.basename(bin) === "vp";
+      const args = [...isVp ? ["lint"] : [], "--config", oxlintPath];
+      return {
+        argv: [bin, ...args],
+        cwd: root,
+        display: `${posix13.basename(bin)} ${args.join(" ")}`
+      };
+    }
+  }
+  return;
+}
+
+// packs/effect-ts/checks/src/rules/oxlint-scope-config.ts
+import { join as join24, posix as posix14 } from "path";
+var ID3 = "lint-scope";
+var CONFIG_KEY3 = "packs.effect-ts.config.lintScope.excludes";
+var REACT_PACKAGES = new Set(["react", "react-dom", "@lynx-js/react"]);
+var TEST_PATTERN_RE = /(?:^|\/)(?:test|tests|__tests__|e2e)(?:\/|$)|\.(?:test|spec|e2e)\./;
+var LOCKED_RULE_CANONICAL = {
+  "typescript/no-explicit-any": "typescript/no-explicit-any",
+  "@typescript-eslint/no-explicit-any": "typescript/no-explicit-any",
+  "no-explicit-any": "typescript/no-explicit-any",
+  "react-hooks/exhaustive-deps": "react-hooks/exhaustive-deps",
+  "react/exhaustive-deps": "react-hooks/exhaustive-deps"
+};
+function canonicalLockedRule(key) {
+  return LOCKED_RULE_CANONICAL[key] ?? (key.startsWith("effecttsgo/") ? key : undefined);
+}
+var PRESET_SPECIFIER_RE = /(?:^|\/)pack-effect-ts\/vite-preset(?:\.js)?$/;
+function unwrapExpr(node) {
+  let cur = node;
+  while (cur.type === "TSAsExpression" || cur.type === "TSSatisfiesExpression" || cur.type === "TSTypeAssertion" || cur.type === "TSNonNullExpression" || cur.type === "ParenthesizedExpression") {
+    const inner = child(cur, "expression");
+    if (inner === undefined)
+      break;
+    cur = inner;
+  }
+  return cur;
+}
+function booleanLiteralValue(node) {
+  const inner = unwrapExpr(node);
+  if (inner.type !== "Literal")
+    return;
+  const value = Reflect.get(inner, "value");
+  return typeof value === "boolean" ? value : undefined;
+}
+function numberLiteralValue(node) {
+  const inner = unwrapExpr(node);
+  if (inner.type !== "Literal")
+    return;
+  const value = Reflect.get(inner, "value");
+  return typeof value === "number" ? value : undefined;
+}
+function propertyKeyName(prop) {
+  const key = child(prop, "key");
+  if (key === undefined)
+    return;
+  if (Reflect.get(prop, "computed") === true)
+    return staticString(key);
+  return name(key) ?? staticString(key);
+}
+function arrayElements(node) {
+  if (node === undefined)
+    return [];
+  const inner = unwrapExpr(node);
+  if (inner.type !== "ArrayExpression")
+    return [];
+  const raw = Reflect.get(inner, "elements");
+  if (!Array.isArray(raw))
+    return [];
+  return raw.filter((item) => item !== null && typeof item === "object");
+}
+function objectEntries(node) {
+  if (node === undefined)
+    return [];
+  const inner = unwrapExpr(node);
+  if (inner.type !== "ObjectExpression")
+    return [];
+  const raw = Reflect.get(inner, "properties");
+  if (!Array.isArray(raw))
+    return [];
+  return raw.filter((item) => item !== null && typeof item === "object");
+}
+function isAstNode(value) {
+  return value !== null && typeof value === "object" && typeof Reflect.get(value, "type") === "string";
+}
+function collectTopLevelBindings(program) {
+  const bindings = new Map;
+  const body = Reflect.get(program, "body");
+  if (!Array.isArray(body))
+    return bindings;
+  for (const stmt of body) {
+    if (!isAstNode(stmt))
+      continue;
+    const decl = stmt.type === "ExportNamedDeclaration" ? child(stmt, "declaration") : stmt;
+    if (decl === undefined || decl.type !== "VariableDeclaration")
+      continue;
+    const decls = Reflect.get(decl, "declarations");
+    if (!Array.isArray(decls))
+      continue;
+    for (const one of decls) {
+      if (!isAstNode(one))
+        continue;
+      const id = child(one, "id");
+      const init = child(one, "init");
+      const idName = id === undefined ? undefined : name(id);
+      if (idName !== undefined && init !== undefined)
+        bindings.set(idName, init);
+    }
+  }
+  return bindings;
+}
+function resolveNode(node, env, seen = new Set) {
+  const inner = unwrapExpr(node);
+  if (inner.type === "Identifier") {
+    const idName = name(inner);
+    if (idName !== undefined && !seen.has(idName)) {
+      const bound = env.get(idName);
+      if (bound !== undefined) {
+        const nextSeen = new Set(seen);
+        nextSeen.add(idName);
+        return resolveNode(bound, env, nextSeen);
+      }
+    }
+  }
+  return inner;
+}
+function collectStringLiterals(node, env, out, sourceText, seen = new Set) {
+  if (node === undefined)
+    return;
+  const resolved = resolveNode(node, env, seen);
+  const str = staticString(resolved);
+  if (str !== undefined) {
+    out.push({ value: str, line: lineOf(sourceText, node.start) });
+    return;
+  }
+  if (resolved.type === "ArrayExpression") {
+    for (const el of arrayElements(resolved)) {
+      if (el.type === "SpreadElement") {
+        collectStringLiterals(child(el, "argument"), env, out, sourceText, seen);
+      } else {
+        collectStringLiterals(el, env, out, sourceText, seen);
+      }
+    }
+    return;
+  }
+  for (const cur of walk(resolved)) {
+    const val = staticString(cur);
+    if (val !== undefined)
+      out.push({ value: val, line: lineOf(sourceText, cur.start) });
+  }
+}
+function isLoweredRuleLevel(level) {
+  if (level === "off" || level === "allow" || level === "warn" || level === 0 || level === 1) {
+    return true;
+  }
+  if (Array.isArray(level) && level.length > 0) {
+    return isLoweredRuleLevel(level[0]);
+  }
+  return false;
+}
+function astRuleLevel(node, env, seen = new Set) {
+  const resolved = resolveNode(node, env, seen);
+  const str = staticString(resolved);
+  if (str !== undefined)
+    return str;
+  const num = numberLiteralValue(resolved);
+  if (num !== undefined)
+    return num;
+  if (resolved.type === "ArrayExpression") {
+    const first = arrayElements(resolved)[0];
+    return first === undefined ? undefined : astRuleLevel(first, env, seen);
+  }
+  return;
+}
+function checkRulesObjectAst(rulesNode, filePath, text, env, violations, seen = new Set) {
+  const resolved = resolveNode(rulesNode, env, seen);
+  if (resolved.type === "ObjectExpression") {
+    for (const entry of objectEntries(resolved)) {
+      if (entry.type === "SpreadElement") {
+        const arg = child(entry, "argument");
+        if (arg !== undefined)
+          checkRulesObjectAst(arg, filePath, text, env, violations, seen);
+        continue;
+      }
+      if (entry.type !== "Property")
+        continue;
+      const key = propertyKeyName(entry);
+      const val = child(entry, "value");
+      if (key === undefined || val === undefined)
+        continue;
+      const canonical = canonicalLockedRule(key);
+      if (canonical === undefined)
+        continue;
+      const level = astRuleLevel(val, env);
+      if (level === undefined || isLoweredRuleLevel(level)) {
+        violations.push({
+          check: ID3,
+          path: filePath,
+          line: lineOf(text, entry.start),
+          message: `${filePath} lowers required preset rule "${key}" (${canonical}) to ${JSON.stringify(level ?? "dynamic")}: remove the override so "${canonical}" stays "error"`
+        });
+      }
+    }
+    return;
+  }
+  if (resolved.type === "CallExpression") {
+    const callee = child(resolved, "callee");
+    if (callee !== undefined && memberKey(callee) === "assign" && name(child(callee, "object") ?? callee) === "Object") {
+      const argsRaw = Reflect.get(resolved, "arguments");
+      if (Array.isArray(argsRaw)) {
+        for (const arg of argsRaw) {
+          if (isAstNode(arg)) {
+            checkRulesObjectAst(arg, filePath, text, env, violations, seen);
+          }
+        }
+      }
+    }
+  }
+}
+function checkRulesObjectJson(rulesObj, filePath, violations) {
+  for (const [key, level] of Object.entries(record2(rulesObj))) {
+    const canonical = canonicalLockedRule(key);
+    if (canonical === undefined)
+      continue;
+    if (isLoweredRuleLevel(level)) {
+      violations.push({
+        check: ID3,
+        path: filePath,
+        line: 1,
+        message: `${filePath} lowers required preset rule "${key}" (${canonical}) to ${JSON.stringify(level)}: remove the override so "${canonical}" stays "error"`
+      });
+    }
+  }
+}
+function resolveRelativePattern(configPath, pattern) {
+  const dir = posix14.dirname(configPath);
+  if (dir === "." || pattern.startsWith("**/") || pattern.startsWith("/"))
+    return pattern;
+  return posix14.join(dir, pattern);
+}
+function checkIgnoreNodeAst(val, key, filePath, text, env, expectedLinted, matcherOf, violations) {
+  const lits = [];
+  collectStringLiterals(val, env, lits, text);
+  for (const lit of lits) {
+    const resolvedPat = resolveRelativePattern(filePath, lit.value);
+    const matchedUnverified = expectedLinted.filter(matcherOf(resolvedPat));
+    if (matchedUnverified.length === 0)
+      continue;
+    const isTest = TEST_PATTERN_RE.test(lit.value);
+    violations.push({
+      check: ID3,
+      path: filePath,
+      line: lit.line,
+      message: isTest ? `${filePath} excludes ${matchedUnverified.length} test file(s) via "${lit.value}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY3}` : `${filePath} ${key} excludes ${matchedUnverified.length} unapproved code file(s) via "${lit.value}" (first: ${matchedUnverified[0]}): remove ${key} or declare a verified generated/approved entry in ${CONFIG_KEY3}`
+    });
+  }
+}
+function repoUsesReact(allManifests) {
+  for (const manifest of allManifests) {
+    for (const dep of deps(manifest)) {
+      if (REACT_PACKAGES.has(dep.name))
+        return true;
+    }
+    const checkCatalog = (obj) => {
+      for (const pkg of Object.keys(record2(obj))) {
+        if (REACT_PACKAGES.has(pkg))
+          return true;
+      }
+      return false;
+    };
+    if (checkCatalog(manifest.json["catalog"]))
+      return true;
+    for (const group of Object.values(record2(manifest.json["catalogs"]))) {
+      if (checkCatalog(group))
+        return true;
+    }
+    const workspaces = record2(manifest.json["workspaces"]);
+    if (checkCatalog(workspaces["catalog"]))
+      return true;
+    for (const group of Object.values(record2(workspaces["catalogs"]))) {
+      if (checkCatalog(group))
+        return true;
+    }
+  }
+  return false;
+}
+function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLinted, matcherOf, violations) {
+  const text = readFileSync2(join24(root, vitePath), "utf8");
+  const parsed = parseSource(vitePath, text);
+  const env = collectTopLevelBindings(parsed.program);
+  const definePresetNames = new Set(["definePreset"]);
+  const defaultPresetNames = new Set;
+  for (const node of walk(parsed.program)) {
+    if (node.type !== "ImportDeclaration")
+      continue;
+    const source = child(node, "source");
+    const spec = source === undefined ? undefined : staticString(source);
+    if (spec === undefined || !PRESET_SPECIFIER_RE.test(spec))
+      continue;
+    const specs = Reflect.get(node, "specifiers");
+    if (!Array.isArray(specs))
+      continue;
+    for (const one of specs) {
+      if (!isAstNode(one))
+        continue;
+      const local = child(one, "local");
+      const localName = local === undefined ? undefined : name(local);
+      if (localName === undefined)
+        continue;
+      if (one.type === "ImportDefaultSpecifier")
+        defaultPresetNames.add(localName);
+      if (one.type === "ImportSpecifier") {
+        const imported = child(one, "imported");
+        const importedName = imported === undefined ? undefined : name(imported) ?? staticString(imported);
+        if (importedName === "definePreset")
+          definePresetNames.add(localName);
+      }
+    }
+  }
+  let usesPreset = false;
+  let hasReactOptionTrue = false;
+  let hasReactPlugin = false;
+  for (const node of walk(parsed.program)) {
+    if (node.type === "CallExpression") {
+      const callee = child(node, "callee");
+      const calleeName = callee === undefined ? undefined : name(callee);
+      if (calleeName !== undefined && definePresetNames.has(calleeName)) {
+        usesPreset = true;
+        const argsRaw = Reflect.get(node, "arguments");
+        const firstArg = Array.isArray(argsRaw) ? argsRaw[0] : undefined;
+        if (isAstNode(firstArg)) {
+          const resolvedArg = resolveNode(firstArg, env);
+          for (const prop of objectEntries(resolvedArg)) {
+            if (prop.type !== "Property")
+              continue;
+            const propKey = propertyKeyName(prop);
+            const propVal = child(prop, "value");
+            if (propKey === "react" && propVal !== undefined && booleanLiteralValue(resolveNode(propVal, env)) === true) {
+              hasReactOptionTrue = true;
+            }
+            if ((propKey === "ignore" || propKey === "lintIgnore") && propVal !== undefined) {
+              checkIgnoreNodeAst(propVal, propKey, vitePath, text, env, expectedLinted, matcherOf, violations);
+            }
+          }
+        }
+      }
+    }
+    if (node.type === "SpreadElement") {
+      const arg = child(node, "argument");
+      const argName = arg === undefined ? undefined : name(arg);
+      if (argName !== undefined && defaultPresetNames.has(argName))
+        usesPreset = true;
+    }
+    if (node.type !== "Property")
+      continue;
+    const key = propertyKeyName(node);
+    const val = child(node, "value");
+    if (val === undefined)
+      continue;
+    if (key === "lint") {
+      const lintObj = resolveNode(val, env);
+      if (lintObj.type === "ObjectExpression") {
+        for (const lintProp of objectEntries(lintObj)) {
+          if (lintProp.type !== "Property")
+            continue;
+          const lintKey = propertyKeyName(lintProp);
+          const lintVal = child(lintProp, "value");
+          if (lintVal === undefined)
+            continue;
+          if (lintKey === "plugins") {
+            const resolvedPlugins = resolveNode(lintVal, env);
+            if (resolvedPlugins.type === "ArrayExpression") {
+              const pluginNames = [];
+              for (const el of arrayElements(resolvedPlugins)) {
+                const s = staticString(resolveNode(el, env));
+                if (s !== undefined)
+                  pluginNames.push(s);
+              }
+              if (pluginNames.includes("react"))
+                hasReactPlugin = true;
+              if (!pluginNames.includes("typescript")) {
+                violations.push({
+                  check: ID3,
+                  path: vitePath,
+                  line: lineOf(text, lintProp.start),
+                  message: `${vitePath} lint.plugins omits required "typescript" plugin: keep "typescript" enabled so typescript/no-explicit-any and TypeScript rules run`
+                });
+              }
+            } else {
+              violations.push({
+                check: ID3,
+                path: vitePath,
+                line: lineOf(text, lintProp.start),
+                message: `${vitePath} lint.plugins uses a dynamic expression that cannot be verified to include "typescript": declare a static plugin array including "typescript"`
+              });
+            }
+          }
+          if (lintKey === "rules")
+            checkRulesObjectAst(lintVal, vitePath, text, env, violations);
+          if (lintKey === "overrides") {
+            const resolvedOverrides = resolveNode(lintVal, env);
+            if (resolvedOverrides.type === "ArrayExpression") {
+              for (const ov of arrayElements(resolvedOverrides)) {
+                const resolvedOv = resolveNode(ov, env);
+                for (const ovProp of objectEntries(resolvedOv)) {
+                  if (ovProp.type === "Property" && propertyKeyName(ovProp) === "rules") {
+                    const ovRules = child(ovProp, "value");
+                    if (ovRules !== undefined) {
+                      checkRulesObjectAst(ovRules, vitePath, text, env, violations);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (lintKey === "ignorePatterns") {
+            checkIgnoreNodeAst(lintVal, "lint.ignorePatterns", vitePath, text, env, expectedLinted, matcherOf, violations);
+          }
+        }
+      }
+    }
+  }
+  if (!vitePath.includes("/") && config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests) && usesPreset && !hasReactOptionTrue && !hasReactPlugin) {
+    violations.push({
+      check: ID3,
+      path: vitePath,
+      line: 1,
+      message: `${vitePath} uses the pack-effect-ts vite preset in a React repository without enabling the react plugin: pass \`react: true\` to definePreset() (or include "react" in lint.plugins) so react-hooks/exhaustive-deps runs`
+    });
+  }
+}
+function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConfig, expectedLinted, matcherOf, violations) {
+  try {
+    const parsed = record2(parseJsonc(readFileSync2(join24(root, jsonPath), "utf8")));
+    const ignores = parsed["ignorePatterns"];
+    if (Array.isArray(ignores)) {
+      for (const pat of ignores) {
+        if (typeof pat !== "string")
+          continue;
+        const resolvedPat = resolveRelativePattern(jsonPath, pat);
+        const matchedUnverified = expectedLinted.filter(matcherOf(resolvedPat));
+        if (matchedUnverified.length > 0) {
+          const isTest = TEST_PATTERN_RE.test(pat);
+          violations.push({
+            check: ID3,
+            path: jsonPath,
+            line: 1,
+            message: isTest ? `${jsonPath} excludes ${matchedUnverified.length} test file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY3}` : `${jsonPath} ignorePatterns excludes ${matchedUnverified.length} unapproved code file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove ignorePatterns or declare a verified generated/approved entry in ${CONFIG_KEY3}`
+          });
+        }
+      }
+    }
+    const plugins = parsed["plugins"];
+    if (Array.isArray(plugins) && !plugins.includes("typescript")) {
+      violations.push({
+        check: ID3,
+        path: jsonPath,
+        line: 1,
+        message: `${jsonPath} plugins omits required "typescript" plugin: keep "typescript" enabled so typescript/no-explicit-any and TypeScript rules run`
+      });
+    }
+    checkRulesObjectJson(parsed["rules"], jsonPath, violations);
+    const overrides = parsed["overrides"];
+    if (Array.isArray(overrides)) {
+      for (const ov of overrides)
+        checkRulesObjectJson(record2(ov)["rules"], jsonPath, violations);
+    }
+    if (!hasViteConfig && !jsonPath.includes("/") && config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests)) {
+      const hasReact = Array.isArray(plugins) && plugins.includes("react");
+      if (!hasReact) {
+        violations.push({
+          check: ID3,
+          path: jsonPath,
+          line: 1,
+          message: `${jsonPath} configures oxlint in a React repository without enabling the "react" plugin: add "react" to plugins so react-hooks/exhaustive-deps runs`
+        });
+      }
+    }
+  } catch (error) {
+    violations.push({
+      check: ID3,
+      path: jsonPath,
+      line: 1,
+      message: `${jsonPath} is not valid JSONC: ${String(error)}`
+    });
+  }
+}
+
+// packs/effect-ts/checks/src/rules/oxlint-scope.ts
+var ID4 = "lint-scope";
+var CONFIG_KEY4 = "packs.effect-ts.config.lintScope.excludes";
+var VITE_CONFIGS2 = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `vite.config.${ext}`);
+var OXLINT_JSON_CONFIGS = [".oxlintrc.json", "oxlint.json"];
+var OXLINT_JS_CONFIGS = [
+  "oxlint.config.ts",
+  "oxlint.config.mts",
+  "oxlint.config.mjs",
+  "oxlint.config.js"
+];
+var CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+var BUILTIN_NON_SOURCE = /(?:^|\/)(?:node_modules|\.git|\.canon|\.omp|\.agent-packs\.seeds|\.next|\.turbo|\.nuxt|\.svelte-kit|\.output|\.vite)\/|^repos\//;
+var GENERATED_SUFFIX2 = /\.(?:gen|generated)\.[cm]?[jt]sx?$/;
+var COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
+var GENERATED_MARKER = /@generated\b|DO NOT EDIT|AUTO-?GENERATED|Code generated by\b|Generated by\b|This file is (?:auto-)?generated\b/i;
+var APPROVAL_REF = /^(?:GT-[1-9]\d*|dir_[0-9a-f]{12})$/;
+var PLACEHOLDER_DIR_HEX = /^dir_(?:([0-9a-f])\1{11}|01234567|12345678|abcdef|.*(?:deadbeef|cafebabe|feedface|baadf00d|deadc0de|beefcafe))/i;
+var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+var WHOLE_REPO_PATTERN = /^(?:\.?\/?|\*{1,2}(?:\/\*{1,2})?)$/;
+var GENERIC_GENERATOR_SCRIPTS = new Set([
+  "build",
+  "test",
+  "lint",
+  "check",
+  "fmt",
+  "format",
+  "typecheck",
+  "prepare",
+  "dev",
+  "start",
+  "ci",
+  "clean",
+  "install"
+]);
+function isInsidePackageDist(root, rel) {
+  const dirs = rel.split("/").slice(0, -1);
+  for (let i = 0;i < dirs.length; i++) {
+    if (dirs[i] !== "dist")
+      continue;
+    if (i === 0)
+      return true;
+    const pkgParent = join25(root, ...dirs.slice(0, i), "package.json");
+    if (existsSync2(pkgParent))
+      return true;
+  }
+  return false;
+}
+function repoCodeFiles(root, sources) {
+  let raw;
+  if (existsSync2(join25(root, ".git"))) {
+    const listed = Bun.spawnSync([
+      "git",
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      "*.ts",
+      "*.tsx",
+      "*.mts",
+      "*.cts",
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs"
+    ], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    raw = listed.success ? listed.stdout.toString().split("\x00").filter((one) => one.length > 0) : scanFiles(root, ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], ["**/node_modules/**"]);
+  } else {
+    raw = scanFiles(root, ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], ["**/node_modules/**"]);
+  }
+  const seen = new Set;
+  for (const rel of raw) {
+    const norm = rel.replaceAll("\\", "/");
+    if (!CODE_EXT.test(norm) || BUILTIN_NON_SOURCE.test(norm) || isInsidePackageDist(root, norm)) {
+      continue;
+    }
+    if (lstatSync(join25(root, norm), { throwIfNoEntry: false })?.isFile())
+      seen.add(norm);
+  }
+  if (sources !== undefined) {
+    for (const file of sources) {
+      const norm = file.path.replaceAll("\\", "/");
+      if (!CODE_EXT.test(norm) || BUILTIN_NON_SOURCE.test(norm) || isInsidePackageDist(root, norm)) {
+        continue;
+      }
+      if (lstatSync(join25(root, norm), { throwIfNoEntry: false })?.isFile())
+        seen.add(norm);
+    }
+  }
+  return [...seen].toSorted();
+}
+function matcherOf(pattern) {
+  const raw = pattern.replaceAll("\\", "/");
+  const trailingSlash = raw.endsWith("/");
+  const norm = posix15.normalize(raw).replace(/\/+$/, "");
+  if (!/[*?[\]{}]/.test(norm)) {
+    if (trailingSlash && !norm.includes("/")) {
+      return (file) => file.startsWith(`${norm}/`) || file.includes(`/${norm}/`);
+    }
+    return (file) => file === norm || file.startsWith(`${norm}/`);
+  }
+  const glob = new Bun.Glob(norm);
+  return (file) => glob.match(file);
+}
+function hasGeneratedHeader(root, relPath) {
+  if (GENERATED_SUFFIX2.test(relPath))
+    return true;
+  const full = join25(root, relPath);
+  if (!existsSync2(full))
+    return false;
+  const lines = readFileSync2(full, "utf8").split(`
+`, 25);
+  return lines.some((line) => COMMENT_LINE.test(line) && GENERATED_MARKER.test(line));
+}
+function generatorExists(root, generator, allManifests) {
+  for (const manifest of allManifests) {
+    const scripts = record2(manifest.json["scripts"]);
+    if (typeof scripts[generator] === "string")
+      return true;
+  }
+  return lstatSync(join25(root, generator), { throwIfNoEntry: false })?.isFile() === true;
+}
+function validateExcludes(root, expectedFiles, excludes, allManifests, today, violations) {
+  const verified = new Set;
+  for (const entry of excludes) {
+    const normPath = entry.path.replaceAll("\\", "/").trim();
+    if (WHOLE_REPO_PATTERN.test(normPath)) {
+      violations.push({
+        check: ID4,
+        path: ".agent-packs.yaml",
+        line: 0,
+        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+        message: `${CONFIG_KEY4} entry "${entry.path}" excludes the entire repository: narrow it to the specific generated or approved path`
+      });
+      continue;
+    }
+    const matched = expectedFiles.filter(matcherOf(entry.path));
+    if (matched.length === 0) {
+      violations.push({
+        check: ID4,
+        path: ".agent-packs.yaml",
+        line: 0,
+        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+        message: `${CONFIG_KEY4} entry "${entry.path}" matches 0 code files: remove the stale exclusion`
+      });
+      continue;
+    }
+    if (expectedFiles.length > 1 && matched.length === expectedFiles.length && /[*?[\]{}]/.test(normPath)) {
+      violations.push({
+        check: ID4,
+        path: ".agent-packs.yaml",
+        line: 0,
+        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+        message: `${CONFIG_KEY4} entry "${entry.path}" matches all ${expectedFiles.length} code files in the repository: narrow it to the specific generated or approved path`
+      });
+      continue;
+    }
+    if (entry.kind === "generated") {
+      if (entry.generator === undefined || entry.generator.trim() === "") {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" claims kind: "generated" without a \`generator\`: name the dedicated codegen script in package.json or generator file in the repository`
+        });
+        continue;
+      }
+      if (GENERIC_GENERATOR_SCRIPTS.has(entry.generator)) {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" names generic script "${entry.generator}" as generator: name a dedicated codegen script or file`
+        });
+        continue;
+      }
+      if (!generatorExists(root, entry.generator, allManifests)) {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" names generator "${entry.generator}", which is neither a package.json script nor an existing file in the repository`
+        });
+        continue;
+      }
+      const unverified = matched.filter((file) => !hasGeneratedHeader(root, file));
+      if (unverified.length > 0) {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" claims kind: "generated", but ${unverified.length} of ${matched.length} file(s) lack a generated comment header (@generated / DO NOT EDIT / Code generated by) or .gen.* suffix (first: ${unverified[0]})`
+        });
+        continue;
+      }
+      for (const file of matched)
+        verified.add(file);
+      continue;
+    }
+    if (entry.kind === "approved") {
+      const approval = entry.approval?.trim();
+      if (approval === undefined || !APPROVAL_REF.test(approval) || PLACEHOLDER_DIR_HEX.test(approval)) {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" is non-generated and requires an approval reference (GT-<num> or dir_<12-hex>); prose reason or placeholder ("${approval ?? entry.reason}") is not accepted`
+        });
+        continue;
+      }
+      if (entry.expires === undefined || !ISO_DATE_RE.test(entry.expires)) {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" (${approval}) requires an explicit \`expires: YYYY-MM-DD\` date`
+        });
+        continue;
+      }
+      if (entry.expires < today) {
+        violations.push({
+          check: ID4,
+          path: ".agent-packs.yaml",
+          line: 0,
+          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+          message: `${CONFIG_KEY4} entry "${entry.path}" (${approval}) expired on ${entry.expires}: fix and remove the exclusion or renew approval`
+        });
+        continue;
+      }
+      for (const file of matched)
+        verified.add(file);
+      continue;
+    }
+    violations.push({
+      check: ID4,
+      path: ".agent-packs.yaml",
+      line: 0,
+      key: `.agent-packs.yaml#lint-scope:${entry.path}`,
+      message: `${CONFIG_KEY4} entry "${entry.path}" has no kind: set kind: "generated" (verified by generator + generated comment header or .gen.* suffix) or kind: "approved" (with GT-<num> or dir_<12-hex> approval and expires); prose reason alone ("${entry.reason}") is not accepted`
+    });
+  }
+  return verified;
+}
+var AGENT_ENV_VARS = [
+  "CLAUDECODE",
+  "AGENT",
+  "OMPCODE",
+  "OPENCODE",
+  "CODEX_CI",
+  "CODEX_THREAD_ID",
+  "CURSOR_AGENT",
+  "AI_AGENT",
+  "GEMINI_CLI"
+];
+function withDebugFiles(argv) {
+  const insertAt = posix15.basename(argv[0] ?? "") === "vp" && argv[1] === "lint" ? 2 : 1;
+  const out = [...argv.slice(0, insertAt), "--debug=files"];
+  let pastDoubleDash = false;
+  for (let i = insertAt;i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === undefined)
+      continue;
+    if (pastDoubleDash) {
+      out.push(arg);
+    } else if (arg === "--") {
+      pastDoubleDash = true;
+      out.push(arg);
+    } else if (arg === "--debug") {
+      i++;
+    } else if (!arg.startsWith("--debug=")) {
+      out.push(arg);
+    }
+  }
+  return out;
+}
+function lintCommandArgv(argv) {
+  return ["env", ...AGENT_ENV_VARS.flatMap((key) => ["-u", key]), ...argv];
+}
+function parseObservedFiles(stdout, cwd, root) {
+  const realRoot = existsSync2(root) ? realpathSync(root) : resolve6(root);
+  const observed = new Set;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length === 0)
+      continue;
+    const resolved = resolve6(cwd, line);
+    let rel = relative6(root, resolved).replaceAll("\\", "/");
+    if (rel.startsWith("../") || rel === "..") {
+      const realRel = relative6(realRoot, resolved).replaceAll("\\", "/");
+      if (!realRel.startsWith("../") && realRel !== "..")
+        rel = realRel;
+    }
+    observed.add(rel.startsWith("./") ? rel.slice(2) : rel);
+  }
+  return observed;
+}
+function discoverConfigFiles(root, patterns, verifiedExcluded) {
+  return scanFiles(root, patterns, [
+    "**/node_modules/**",
+    "**/.git/**",
+    "**/.agent-packs.seeds/**",
+    "fixtures/**",
+    "**/checks/fixtures/**",
+    "**/test/**/fixtures/**",
+    "**/tests/**/fixtures/**",
+    "**/__tests__/**/fixtures/**",
+    "**/__fixtures__/**"
+  ]).map((p) => p.replaceAll("\\", "/")).filter((p) => !BUILTIN_NON_SOURCE.test(p) && !isInsidePackageDist(root, p) && !verifiedExcluded.has(p)).toSorted();
+}
+var lintScope = {
+  info: {
+    id: ID4,
+    rules: ["ENF-17"],
+    summary: "vp lint\xB7oxlint\uAC00 \uC800\uC7A5\uC18C\uC758 \uCF54\uB4DC \uD30C\uC77C\uBCF4\uB2E4 \uC801\uAC8C \uBCF4\uAC70\uB098, \uACBD\uB85C\uB97C \uC881\uD788\uAC70\uB098, \uADDC\uCE59\uC744 \uB044\uAC70\uB098, \uC778\uB77C\uC778 \uC5B5\uC81C\xB7CLI \uC57D\uD654\xB7\uC885\uB8CC\uCF54\uB4DC \uC740\uD3D0\uB97C \uC4F0\uAC70\uB098, \uAC80\uC99D\xB7\uC2B9\uC778 \uC5C6\uC774 \uC81C\uC678\uD558\uAC70\uB098, React/TS \uD50C\uB7EC\uADF8\uC778\uC744 \uBE60\uB728\uB9BC"
+  },
+  run: (sources, config, root, todayArg, hostRoot) => {
+    const allManifests = manifests(root);
+    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join25(root, one)));
+    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join25(root, one)));
+    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join25(root, one)));
+    const violations = [];
+    const lintCommands = collectLintCommands(root, allManifests, violations);
+    const hasLintSetup = vitePath !== undefined || oxlintPath !== undefined || oxlintJsPath !== undefined || lintCommands.length > 0 || config.lintScope !== undefined;
+    if (!hasLintSetup)
+      return violations;
+    const expectedFiles = repoCodeFiles(root, sources);
+    const today = todayArg ?? new Date().toISOString().slice(0, 10);
+    const verifiedExcluded = validateExcludes(root, expectedFiles, config.lintScope?.excludes ?? [], allManifests, today, violations);
+    const expectedLinted = expectedFiles.filter((file) => !verifiedExcluded.has(file));
+    for (const cmd of lintCommands) {
+      checkCommandFlagsAndMasking(cmd, expectedLinted, matcherOf, violations);
+      const effective = effectiveTargetsOf(cmd);
+      if (effective.length === 0 || effective.some(isWildcardRootTarget))
+        continue;
+      const targetMatchers = effective.map((t) => matcherOf(t));
+      const uncovered = expectedLinted.filter((file) => !targetMatchers.some((m) => m(file)));
+      if (uncovered.length > 0) {
+        violations.push({
+          check: ID4,
+          path: cmd.path,
+          line: cmd.line,
+          message: `${cmd.by} narrows lint target to [${effective.join(", ")}], leaving ${uncovered.length} of ${expectedLinted.length} code file(s) unlinted (first: ${uncovered[0]}): lint the full repository instead of a sub-path`
+        });
+      }
+    }
+    const allViteConfigs = new Set(discoverConfigFiles(root, ["**/vite.config.{ts,mts,cts,js,mjs,cjs}"], verifiedExcluded));
+    if (vitePath !== undefined)
+      allViteConfigs.add(vitePath);
+    for (const cfg of allViteConfigs) {
+      checkStaticViteConfig(root, cfg, allManifests, config, expectedLinted, matcherOf, violations);
+    }
+    const jsonConfigs = new Set(discoverConfigFiles(root, ["**/.oxlintrc.json", "**/oxlint.json"], verifiedExcluded));
+    if (oxlintPath !== undefined)
+      jsonConfigs.add(oxlintPath);
+    for (const cmd of lintCommands) {
+      if (cmd.config !== undefined && cmd.config.endsWith(".json") && existsSync2(join25(root, cmd.config))) {
+        jsonConfigs.add(cmd.config);
+      }
+    }
+    for (const cfgPath of jsonConfigs) {
+      checkStaticOxlintJson(root, cfgPath, allManifests, config, vitePath !== undefined, expectedLinted, matcherOf, violations);
+    }
+    checkInlineDisableDirectives(root, expectedLinted, violations);
+    const runtime = resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommands, config, violations);
+    if (runtime !== undefined && expectedLinted.length > 0) {
+      const debugArgv = withDebugFiles(runtime.argv);
+      const display = [posix15.basename(debugArgv[0] ?? ""), ...debugArgv.slice(1)].join(" ");
+      const proc = Bun.spawnSync(lintCommandArgv(debugArgv), {
+        cwd: runtime.cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120000
+      });
+      if (proc.signalCode === "SIGTERM" || proc.exitCode === null) {
+        violations.push({
+          check: ID4,
+          path: vitePath ?? oxlintPath ?? "package.json",
+          line: 1,
+          message: `${ID4}: lint command \`${display}\` timed out after 120s before listing linted files`
+        });
+      } else if (proc.exitCode !== 0) {
+        const detail = (proc.stderr.toString().trim() || proc.stdout.toString().trim()).split(/\r?\n/, 1)[0];
+        violations.push({
+          check: ID4,
+          path: vitePath ?? oxlintPath ?? "package.json",
+          line: 1,
+          message: `${ID4}: lint command \`${display}\` exited with code ${proc.exitCode}${detail ? ` (${detail})` : ""}: ensure lint config loads cleanly and covers all ${expectedLinted.length} code file(s)`
+        });
+      } else {
+        const observedFiles = parseObservedFiles(proc.stdout.toString(), runtime.cwd, root);
+        if (observedFiles.size === 0) {
+          violations.push({
+            check: ID4,
+            path: vitePath ?? oxlintPath ?? "package.json",
+            line: 1,
+            message: `${ID4}: lint command \`${display}\` reported 0 files (expected ${expectedLinted.length} code file(s), first: ${expectedLinted[0]}): ensure lint runs cleanly and covers all ${expectedLinted.length} code file(s)`
+          });
+        } else {
+          const missing = expectedLinted.filter((file) => !observedFiles.has(file));
+          if (missing.length > 0) {
+            const sample = missing.slice(0, 5).join(", ");
+            const more = missing.length > 5 ? `, +${missing.length - 5} more` : "";
+            violations.push({
+              check: ID4,
+              path: vitePath ?? oxlintPath ?? "package.json",
+              line: 1,
+              message: `${ID4}: lint skipped ${missing.length} of ${expectedLinted.length} expected code file(s) (missing: ${sample}${more}; ${observedFiles.size} reported, ${expectedFiles.length} total minus ${verifiedExcluded.size} verified excluded): remove unapproved ignorePatterns/lintIgnore, unanchored .gitignore entries (e.g. \`dist/\` hiding \`src/dist/\`), LINT_BASELINE skips, or path narrowing, or declare verified generated/approved exclusions in ${CONFIG_KEY4}`
+            });
+          }
+        }
+      }
+    } else if (vitePath !== undefined && expectedLinted.length > 0 && config.lintScope?.command === undefined) {
+      console.error(`warning: pack-effect-ts ${ID4}: runtime file-list check skipped for ${vitePath} because node_modules/.bin/vp is not installed; install dependencies first`);
+    }
+    return violations;
+  },
+  examined: (config, root, sources) => {
+    const allManifests = manifests(root);
+    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join25(root, one)));
+    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join25(root, one)));
+    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join25(root, one)));
+    const lintCommands = collectLintCommands(root, allManifests, []);
+    if (vitePath === undefined && oxlintPath === undefined && oxlintJsPath === undefined && lintCommands.length === 0 && config.lintScope === undefined) {
+      return 0;
+    }
+    return repoCodeFiles(root, sources).length;
+  }
+};
+
+// packs/effect-ts/checks/src/rules/scopes.ts
+var ID5 = "scope-reads-nothing";
 var CODE = /\.[cm]?[jt]sx?$/;
 var KEY = "packs.effect-ts.config";
 var DEFAULT_WORKFLOWS = ".github/workflows/*.yml .github/workflows/*.yaml";
 var finding = (message) => ({
-  check: ID2,
+  check: ID5,
   path: ".agent-packs.yaml",
   line: 0,
   message
@@ -16296,7 +17803,7 @@ function areas(sources, config, root) {
 function fileLists(config, root) {
   const onDisk = (glob) => [...new Bun.Glob(glob).scanSync({ cwd: root })].length > 0;
   const tsconfigs = config.tsconfigs.filter((pattern) => /[*?[{]/.test(pattern));
-  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join23(root, pattern)));
+  const namesOne = config.tsconfigs.some((pattern) => /[*?[{]/.test(pattern) ? onDisk(pattern) : existsSync2(join26(root, pattern)));
   const tests = config.testNames;
   const workflows = config.ciWorkflow?.workflows ?? [];
   const someWorkflow = workflows.join(" ") !== DEFAULT_WORKFLOWS && scanFiles(root, workflows, []).length > 0;
@@ -16307,17 +17814,34 @@ function fileLists(config, root) {
   ];
 }
 var unjudged = (sources, config, root, today) => UNTIL_NAMED.filter(({ rule, key }) => config[key] !== undefined && rule.examined(config, root, sources, today) === 0).map(({ rule, key, looksAt, ifNone }) => finding(`${KEY}.${key}: ${rule.info.id} looked at no file (0 of ${sources.length} files ${looksAt}), so nothing was judged: ${ifNone}`));
+var ALLOWED_CUSTOM_EXCLUDE_PATH = /(?:^|\/)(?:test|tests|__tests__|testing|suite|scripts|__fixtures__)\/|(?:^|\/)(?:test\/.*|checks)\/fixtures\/|^fixtures\/|\.test-d\.ts$/;
+function customExcludeHidesSource(sources, config, root) {
+  if (config.exclude === DEFAULT_EXCLUDE)
+    return [];
+  const defaultFiles = config.roots.flatMap((one) => sourcePaths(root, one, DEFAULT_EXCLUDE));
+  if (defaultFiles.length === 0)
+    return [];
+  const actual = new Set(sources.map((file) => file.path));
+  const declaredExcludes = (config.lintScope?.excludes ?? []).filter((entry) => entry.kind === "generated" || entry.kind === "approved").map((entry) => matcherOf(entry.path));
+  const hidden = defaultFiles.filter((file) => !actual.has(file) && !isTestPath(file) && !inScope(file, DEFAULT_GENERATED_EXEMPT) && !ALLOWED_CUSTOM_EXCLUDE_PATH.test(file) && !declaredExcludes.some((match) => match(file)));
+  if (hidden.length === 0)
+    return [];
+  return [
+    finding(`${KEY}.exclude hides ${hidden.length} first-party source file(s) from checks (first: ${hidden[0]}): remove the unapproved exclusion or declare a verified generated/approved entry in ${KEY}.lintScope.excludes`)
+  ];
+}
 var scopeReadsNothing = {
   info: {
-    id: ID2,
+    id: ID5,
     rules: ["ENF-5"],
-    summary: "\uC544\uBB34 \uD30C\uC77C\uB3C4 \uB9DE\uC9C0 \uC54A\uB294 \uC124\uC815\uC758 glob, \uCF30\uB294\uB370 \uBCF8 \uD30C\uC77C\uC774 0\uAC1C\uC778 \uC190\uBC84\uB987 \uAC80\uC0AC, \uB9CC\uB8CC\uB41C browserEffectDefer: \uAC80\uC0AC\uAC00 \uB9D0\uC5C6\uC774 \uBE44\uC5B4 \uC9C0\uB098\uAC04\uB2E4"
+    summary: "\uC544\uBB34 \uD30C\uC77C\uB3C4 \uB9DE\uC9C0 \uC54A\uB294 \uC124\uC815\uC758 glob, \uCF30\uB294\uB370 \uBCF8 \uD30C\uC77C\uC774 0\uAC1C\uC778 \uC190\uBC84\uB987 \uAC80\uC0AC, \uB9CC\uB8CC\uB41C browserEffectDefer, \uBBF8\uC2B9\uC778 exclude\uB85C \uC18C\uC2A4\uB97C \uAC00\uB9B0 \uC124\uC815: \uAC80\uC0AC\uAC00 \uB9D0\uC5C6\uC774 \uBE44\uC5B4 \uC9C0\uB098\uAC04\uB2E4"
   },
   run: (sources, config, root, today) => {
     const paths = sources.map((file) => file.path);
     const server = sources.filter((file) => !isPlainBrowser(file.path, config)).map((file) => file.path);
     return [
       ...scopes(sources, config),
+      ...customExcludeHidesSource(sources, config, root),
       ...browserEffectDefers(sources, config, today),
       ...layerLists(sources, config, root),
       ...areas(sources, config, root),
@@ -16456,13 +17980,19 @@ var taggedErrors = (file) => {
       return [];
     const first = children(outer, "arguments")[0];
     const tag = first?.type === "Literal" ? Reflect.get(first, "value") : undefined;
-    return [{ className: name(child(node, "id")), tag: typeof tag === "string" ? tag : undefined, node }];
+    return [
+      { className: name(child(node, "id")), tag: typeof tag === "string" ? tag : undefined, node }
+    ];
   });
   tagged.set(file, found);
   return found;
 };
 var taggedErrorTags = {
-  info: { id: "tagged-error-tags", rules: ["ERR-2", "ENF-12"], summary: "\uD074\uB798\uC2A4 \uC774\uB984\uACFC \uB2E4\uB974\uAC70\uB098 \uC911\uBCF5\uB41C TaggedError \uD0DC\uADF8" },
+  info: {
+    id: "tagged-error-tags",
+    rules: ["ERR-2", "ENF-12"],
+    summary: "\uD074\uB798\uC2A4 \uC774\uB984\uACFC \uB2E4\uB974\uAC70\uB098 \uC911\uBCF5\uB41C TaggedError \uD0DC\uADF8"
+  },
   run: (sources) => {
     const all = sources.flatMap((file) => taggedErrors(file).map((error) => ({ ...error, file })));
     return all.flatMap((error) => {
@@ -16470,9 +18000,13 @@ var taggedErrorTags = {
       if (error.tag === undefined)
         return [at("the tag of a Schema.TaggedError is a string literal")];
       if (error.className !== error.tag)
-        return [at(`tag "${error.tag}" differs from its class ${error.className ?? "(anonymous)"}: name the class after the tag`)];
+        return [
+          at(`tag "${error.tag}" differs from its class ${error.className ?? "(anonymous)"}: name the class after the tag`)
+        ];
       const first = all.find((other) => other.tag === error.tag);
-      return first !== undefined && first !== error ? [at(`tag "${error.tag}" is already declared at ${first.file.path}:${lineOf(first.file.text, first.node.start)}: tags are unique`)] : [];
+      return first !== undefined && first !== error ? [
+        at(`tag "${error.tag}" is already declared at ${first.file.path}:${lineOf(first.file.text, first.node.start)}: tags are unique`)
+      ] : [];
     });
   },
   examined: everySource
@@ -16481,7 +18015,11 @@ var programFiles = (sources, config, rule, today) => sources.filter((file) => !i
 var RUN = /^run(Promise|Fork|Sync|Callback)(Exit|With)?$|^runMain$/;
 var runOnlyAtEntry = {
   perFile: ownFile,
-  info: { id: "effect-run-only-at-entry", rules: ["RUN-1", "LAY-7"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C Effect\uB97C \uC2E4\uD589\uD558\uB294 run*\xB7ManagedRuntime.make" },
+  info: {
+    id: "effect-run-only-at-entry",
+    rules: ["RUN-1", "LAY-7"],
+    summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C Effect\uB97C \uC2E4\uD589\uD558\uB294 run*\xB7ManagedRuntime.make"
+  },
   run: (sources, config, _root, today) => programFiles(sources, config, "effect-run-only-at-entry", today).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type === "MemberExpression") {
       const object = name(child(node, "object"));
@@ -16496,7 +18034,11 @@ var runOnlyAtEntry = {
 };
 var envOnlyAtEntry = {
   perFile: ownFile,
-  info: { id: "env-only-at-entry", rules: ["CFG-1"], summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C process.env\xB7Bun.env \uC9C1\uC811 \uC77D\uAE30" },
+  info: {
+    id: "env-only-at-entry",
+    rules: ["CFG-1"],
+    summary: "\uC9C4\uC785\uC810 \uBC16\uC5D0\uC11C process.env\xB7Bun.env \uC9C1\uC811 \uC77D\uAE30"
+  },
   run: (sources, config, _root, today) => programFiles(sources, config, "env-only-at-entry", today).flatMap((file) => [...walk(file.program)].filter((node) => {
     if (node.type !== "MemberExpression" || name(child(node, "property")) !== "env")
       return false;
@@ -16556,18 +18098,26 @@ var lineSlack = (config) => (check, path) => {
     return 0;
   return inScope(path, TEST_GLOBS) ? Number.POSITIVE_INFINITY : resolveFileLineLimit(path, config.maxFileLines) ?? 0;
 };
-var SWALLOWS = [
-  "Effect.catch",
-  "Effect.catchCause",
-  "Effect.catchDefect",
-  "Effect.ignoreCause",
-  "Effect.option",
-  "Effect.orElse",
-  "Effect.orElseSucceed",
-  "Effect.exit",
-  "Effect.result"
-];
+var SWALLOW_METHODS = new Set([
+  "catch",
+  "catchAll",
+  "catchCause",
+  "catchDefect",
+  "ignoreCause",
+  "option",
+  "orElse",
+  "orElseSucceed",
+  "exit",
+  "result"
+]);
+var MATCH_METHODS = new Set([
+  "match",
+  "matchEffect",
+  "matchCause",
+  "matchCauseEffect"
+]);
 var POLICY = "failure-policy:";
+var POLICY_WITH_REASON = /\bfailure-policy:[ \t]+(?!\*\/)\S/;
 var ignoreLogs = (node) => children(node, "arguments").some((argument) => argument.type === "ObjectExpression" && children(argument, "properties").some((property) => name(child(property, "key")) === "log"));
 var unwrapExpression = (node) => {
   let current = node;
@@ -16577,50 +18127,111 @@ var unwrapExpression = (node) => {
   return current;
 };
 var nonEmptyStatements = (block) => block?.type === "BlockStatement" ? children(block, "body").filter((statement) => statement.type !== "EmptyStatement") : [];
-var isSilentFallbackExpr = (node) => {
+var isNoOpStatement = (statement) => {
+  if (statement.type !== "ExpressionStatement")
+    return false;
+  const expr = unwrapExpression(child(statement, "expression"));
+  if (expr === undefined)
+    return false;
+  if (expr.type === "Identifier")
+    return true;
+  if (expr.type === "UnaryExpression" && Reflect.get(expr, "operator") === "void") {
+    const arg = unwrapExpression(child(expr, "argument"));
+    return arg?.type === "Identifier" || arg?.type === "Literal";
+  }
+  return false;
+};
+var isEffectSilentSucceedExpr = (node, aliases) => {
+  const expr = unwrapExpression(node);
+  if (expr === undefined)
+    return false;
+  if (expr.type === "MemberExpression") {
+    const obj = name(child(expr, "object"));
+    return obj !== undefined && aliases.has(obj) && memberKey(expr) === "void";
+  }
+  if (expr.type === "CallExpression") {
+    const callee = child(expr, "callee");
+    if (callee?.type !== "MemberExpression")
+      return false;
+    const obj = name(child(callee, "object"));
+    if (obj === undefined || !aliases.has(obj) || memberKey(callee) !== "succeed")
+      return false;
+    const args = children(expr, "arguments");
+    return args.length === 0 || args.length === 1 && isSilentFallbackExpr(args[0], aliases);
+  }
+  return false;
+};
+var isSilentFallbackExpr = (node, aliases) => {
   const expr = unwrapExpression(node);
   if (expr === undefined)
     return true;
+  if (isEffectSilentSucceedExpr(expr, aliases))
+    return true;
   if (expr.type === "Literal") {
     const value = Reflect.get(expr, "value");
-    return value === null || typeof value === "boolean";
+    return value === null || typeof value === "boolean" || value === "" || value === 0;
+  }
+  if (expr.type === "TemplateLiteral" && children(expr, "expressions").length === 0) {
+    return staticString(expr) === "";
   }
   if (expr.type === "Identifier")
     return name(expr) === "undefined";
   if (expr.type === "UnaryExpression" && Reflect.get(expr, "operator") === "void") {
     const argument = unwrapExpression(child(expr, "argument"));
-    return argument?.type === "Literal" || isSilentFallbackExpr(argument);
+    return argument?.type === "Literal" || isSilentFallbackExpr(argument, aliases);
   }
   if (expr.type === "ArrayExpression")
     return children(expr, "elements").length === 0;
   if (expr.type === "ObjectExpression")
     return children(expr, "properties").length === 0;
+  if (expr.type === "ConditionalExpression") {
+    return isSilentFallbackExpr(child(expr, "consequent"), aliases) && isSilentFallbackExpr(child(expr, "alternate"), aliases);
+  }
   return false;
 };
-var isSilentReturnOnly = (statements) => {
-  if (statements.length !== 1)
+var isSilentReturnOnly = (statements, aliases) => {
+  const effective = statements.filter((statement) => !isNoOpStatement(statement));
+  if (effective.length === 0)
+    return statements.length > 0;
+  if (effective.length !== 1)
     return false;
-  const only = statements[0];
-  return only?.type === "ReturnStatement" && isSilentFallbackExpr(child(only, "argument"));
+  const only = effective[0];
+  return only?.type === "ReturnStatement" && isSilentFallbackExpr(child(only, "argument"), aliases);
+};
+var isSilentHandler = (handler, aliases) => {
+  if (handler?.type !== "ArrowFunctionExpression" && handler?.type !== "FunctionExpression")
+    return false;
+  const body = child(handler, "body");
+  if (body?.type === "BlockStatement") {
+    const statements = nonEmptyStatements(body);
+    return statements.length === 0 || isSilentReturnOnly(statements, aliases);
+  }
+  return isSilentFallbackExpr(body, aliases);
+};
+var hasPolicyMarker = (file, node) => {
+  const line = lineOf(file.text, node.start);
+  const lines = file.text.split(`
+`);
+  return lines.slice(Math.max(0, line - 4), line).some((one) => POLICY_WITH_REASON.test(one));
 };
 var catchHasPolicy = (file, node, body) => {
-  if (marked(file, node, POLICY))
+  if (hasPolicyMarker(file, node))
     return true;
   if (body === undefined)
     return false;
   const startLine = lineOf(file.text, node.start);
   const endLine = lineOf(file.text, body.end);
   return file.text.split(`
-`).slice(startLine - 1, Math.min(endLine, startLine + 3)).some((line) => line.includes(POLICY));
+`).slice(startLine - 1, Math.min(endLine, startLine + 3)).some((line) => POLICY_WITH_REASON.test(line));
 };
-var catchClauseMessage = (file, node) => {
+var catchClauseMessage = (file, node, aliases) => {
   const body = child(node, "body");
   if (catchHasPolicy(file, node, body))
     return;
   const bare = child(node, "param") === undefined;
   const statements = nonEmptyStatements(body);
   const empty = statements.length === 0;
-  const silentFallback = isSilentReturnOnly(statements);
+  const silentFallback = isSilentReturnOnly(statements, aliases);
   if (bare && empty)
     return `bare empty catch discards the thrown error without binding or handling it: bind catch (error) and log/handle it, or add a \`// ${POLICY} <why>\` comment`;
   if (bare && silentFallback)
@@ -16633,64 +18244,125 @@ var catchClauseMessage = (file, node) => {
     return `catch silently returns a fallback value without handling or logging the error: handle or log it, or add a \`// ${POLICY} <why>\` comment`;
   return;
 };
-var promiseCatchMessage = (reference, call) => {
-  const handler = call === undefined ? undefined : children(call, "arguments")[0];
+var promiseRejectionMessage = (reference, handler, aliases, requireSilent) => {
   if (handler?.type === "ArrowFunctionExpression" || handler?.type === "FunctionExpression") {
     const bare = children(handler, "params").length === 0;
     const body = child(handler, "body");
     const empty = body?.type === "BlockStatement" && nonEmptyStatements(body).length === 0;
-    const silentFallback = body?.type === "BlockStatement" ? isSilentReturnOnly(nonEmptyStatements(body)) : isSilentFallbackExpr(body);
-    if (bare)
+    const silentFallback = body?.type === "BlockStatement" ? isSilentReturnOnly(nonEmptyStatements(body), aliases) : isSilentFallbackExpr(body, aliases);
+    if (bare && (empty || silentFallback || !requireSilent))
       return `${reference} omits the rejection binding: bind the error and handle or log it, or add a \`// ${POLICY} <why>\` comment above it`;
     if (empty)
       return `${reference} has an empty handler that discards the rejection: handle or log it, or add a \`// ${POLICY} <why>\` comment above it`;
     if (silentFallback)
       return `${reference} silently returns a fallback value without handling or logging the rejection: handle or log it, or add a \`// ${POLICY} <why>\` comment above it`;
+    if (requireSilent)
+      return;
+  } else if (requireSilent) {
+    return;
   }
   return `${reference} turns a failure into a value: catchTag(s) for the expected failures, or a \`// ${POLICY} <why>\` comment above it`;
 };
+var propKeyName = (prop) => {
+  const key = child(prop, "key");
+  if (key === undefined)
+    return;
+  return Reflect.get(prop, "computed") === true ? staticString(key) : name(key) ?? staticString(key);
+};
 var noSilentSwallow = {
   perFile: ownFile,
-  info: { id: "no-silent-swallow", rules: ["ERR-9", "ERR-17"], summary: "\uC815\uCC45 \uC8FC\uC11D \uC5C6\uC774 \uC2E4\uD328\uB97C \uAC12\uC73C\uB85C \uBC14\uAFB8\uB294 catch\xB7option\xB7ignore \uBC0F \uBB34\uC74C try/catch" },
+  info: {
+    id: "no-silent-swallow",
+    rules: ["ERR-9", "ERR-17"],
+    summary: "\uC815\uCC45 \uC8FC\uC11D \uC5C6\uC774 \uC2E4\uD328\uB97C \uAC12\uC73C\uB85C \uBC14\uAFB8\uB294 catch\xB7option\xB7ignore \uBC0F \uBB34\uC74C try/catch"
+  },
   run: (sources) => sources.flatMap((file) => {
+    const aliases = effectAliases(file);
     const nodes = [...walk(file.program)];
-    const loggedIgnores = new Set(nodes.filter((node) => calleeName(node) === "Effect.ignore" && ignoreLogs(node)).flatMap((node) => {
-      const callee = child(node, "callee");
-      return callee === undefined ? [] : [callee.start];
-    }));
-    const catchCalls = new Map;
+    const loggedIgnores = new Set;
+    const callByCallee = new Map;
     for (const node of nodes) {
       if (node.type !== "CallExpression")
         continue;
       const callee = child(node, "callee");
-      if (callee?.type === "MemberExpression" && name(child(callee, "property")) === "catch")
-        catchCalls.set(callee, node);
+      if (callee === undefined)
+        continue;
+      callByCallee.set(callee, node);
+      if (callee.type === "MemberExpression") {
+        const obj = name(child(callee, "object"));
+        if (obj !== undefined && aliases.has(obj) && memberKey(callee) === "ignore" && ignoreLogs(node)) {
+          loggedIgnores.add(callee.start);
+        }
+      }
     }
     return nodes.flatMap((node) => {
       if (node.type === "CatchClause") {
-        const message = catchClauseMessage(file, node);
+        const message = catchClauseMessage(file, node, aliases);
         return message === undefined ? [] : [violation("no-silent-swallow", file, node, message)];
       }
       if (node.type !== "MemberExpression")
         return [];
       const object = name(child(node, "object"));
       const propNode = child(node, "property");
-      const property = name(propNode);
-      const reference = `${object ?? "(value)"}.${property ?? ""}`;
+      const property = memberKey(node);
+      if (property === undefined)
+        return [];
+      const isEffect = object !== undefined && aliases.has(object);
+      const reference = `${object ?? "(value)"}.${property}`;
       let message;
-      const target = property === "catch" && propNode !== undefined ? propNode : node;
-      if (reference === "Effect.ignore") {
+      const target = (property === "catch" || property === "then") && propNode !== undefined ? propNode : node;
+      if (isEffect && property === "ignore") {
         if (!loggedIgnores.has(node.start))
-          message = 'Effect.ignore discards a failure unseen: Effect.ignore({ log: "Warn", message })';
-      } else if (SWALLOWS.includes(reference)) {
-        if (!marked(file, node, POLICY))
+          message = `${reference} discards a failure unseen: Effect.ignore({ log: "Warn", message })`;
+      } else if (isEffect && SWALLOW_METHODS.has(property)) {
+        if (!hasPolicyMarker(file, node))
           message = `${reference} turns a failure into a value: catchTag(s) for the expected failures, or a \`// ${POLICY} <why>\` comment above it`;
-      } else if (property === "catch") {
-        const call = catchCalls.get(node);
+      } else if (isEffect && (property === "catchIf" || property === "catchTag")) {
+        const call = callByCallee.get(node);
+        const args = call === undefined ? [] : children(call, "arguments");
+        const handler = args.at(-1);
+        const policyMarked = hasPolicyMarker(file, node) || handler !== undefined && catchHasPolicy(file, handler, child(handler, "body"));
+        if (!policyMarked && isSilentHandler(handler, aliases)) {
+          message = `${reference} silently discards the failure without handling or logging it: handle or log it, or add a \`// ${POLICY} <why>\` comment above it`;
+        }
+      } else if (isEffect && property === "catchTags") {
+        const call = callByCallee.get(node);
+        const args = call === undefined ? [] : children(call, "arguments");
+        const table = args.find((arg) => arg.type === "ObjectExpression");
+        if (table !== undefined && !hasPolicyMarker(file, node)) {
+          const silentProps = children(table, "properties").filter((prop) => {
+            const val = child(prop, "value");
+            return isSilentHandler(val, aliases) && !catchHasPolicy(file, prop, val === undefined ? undefined : child(val, "body"));
+          });
+          if (silentProps.length > 0) {
+            return silentProps.map((prop) => violation("no-silent-swallow", file, prop, `${reference} silently discards a tagged failure without handling or logging it: handle or log it, or add a \`// ${POLICY} <why>\` comment above it`));
+          }
+        }
+      } else if (isEffect && MATCH_METHODS.has(property)) {
+        const call = callByCallee.get(node);
+        const args = call === undefined ? [] : children(call, "arguments");
+        const options = args.find((arg) => arg.type === "ObjectExpression");
+        const onFailureProp = options === undefined ? undefined : children(options, "properties").find((prop) => propKeyName(prop) === "onFailure");
+        const onFailure = onFailureProp === undefined ? undefined : child(onFailureProp, "value");
+        const policyMarked = hasPolicyMarker(file, node) || onFailureProp !== undefined && catchHasPolicy(file, onFailureProp, onFailure === undefined ? undefined : child(onFailure, "body"));
+        if (!policyMarked && isSilentHandler(onFailure, aliases)) {
+          message = `${reference} silently discards the failure in onFailure without handling or logging it: handle or log it, or add a \`// ${POLICY} <why>\` comment above it`;
+        }
+      } else if (property === "catch" && !isEffect) {
+        const call = callByCallee.get(node);
         const handler = call === undefined ? undefined : children(call, "arguments")[0];
-        const policyMarked = marked(file, target, POLICY) || handler !== undefined && catchHasPolicy(file, handler, child(handler, "body"));
+        const policyMarked = hasPolicyMarker(file, target) || handler !== undefined && catchHasPolicy(file, handler, child(handler, "body"));
         if (!policyMarked)
-          message = promiseCatchMessage(reference, call);
+          message = promiseRejectionMessage(reference, handler, aliases, false);
+      } else if (property === "then" && !isEffect) {
+        const call = callByCallee.get(node);
+        const args = call === undefined ? [] : children(call, "arguments");
+        const onRejected = args.length >= 2 ? args[1] : undefined;
+        if (onRejected !== undefined) {
+          const policyMarked = hasPolicyMarker(file, target) || catchHasPolicy(file, onRejected, child(onRejected, "body"));
+          if (!policyMarked)
+            message = promiseRejectionMessage(reference, onRejected, aliases, true);
+        }
       }
       return message === undefined ? [] : [violation("no-silent-swallow", file, target, message)];
     });
@@ -16741,7 +18413,16 @@ var isLogCall = (callee) => {
   const owner = ownerOf(callee);
   return owner !== undefined && /^(?:console|log|logger|\w*(?:Log|Logger))$/.test(owner);
 };
-var CATCH_ALL = new Set(["catch", "catchCause", "catchDefect"]);
+var CATCH_ALL = new Set([
+  "catch",
+  "catchAll",
+  "catchCause",
+  "catchDefect",
+  "match",
+  "matchEffect",
+  "matchCause",
+  "matchCauseEffect"
+]);
 var HANDLERS = new Set([
   ...CATCH_ALL,
   "catchTag",
@@ -16749,25 +18430,33 @@ var HANDLERS = new Set([
   "catchIf",
   "orElseSucceed"
 ]);
+var MATCH_COMBINATORS = new Set([
+  "match",
+  "matchEffect",
+  "matchCause",
+  "matchCauseEffect"
+]);
+var DEFAULT_EFFECT_ALIASES = new Set(["Effect"]);
+var isEffectObj = (object, aliases = DEFAULT_EFFECT_ALIASES) => object !== undefined && aliases.has(object);
 var literal2 = (node) => Reflect.get(node, "value");
 var isNothing = (node) => node !== undefined && (node.type === "Identifier" && name(node) === "undefined" || node.type === "Literal" && literal2(node) === null || node.type === "UnaryExpression" && Reflect.get(node, "operator") === "void" || node.type === "ObjectExpression" && children(node, "properties").length === 0);
-var isVoid = (node) => {
+var isVoid = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
   if (node?.type === "CallExpression") {
     const callee = member(child(node, "callee"));
-    return callee?.[0] === "Effect" && callee[1] === "succeed" && children(node, "arguments").length === 0;
+    return isEffectObj(callee?.[0], aliases) && callee?.[1] === "succeed" && children(node, "arguments").length === 0;
   }
   const reference = member(node);
-  return reference?.[0] === "Effect" && reference[1] === "void";
+  return isEffectObj(reference?.[0], aliases) && reference?.[1] === "void";
 };
-var isAnswer = (node) => {
+var isAnswer = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
   if (node === undefined)
     return false;
-  if (isVoid(node) || isNothing(node) || node.type === "Literal")
+  if (isVoid(node, aliases) || isNothing(node) || node.type === "Literal")
     return true;
   if (node.type === "ArrayExpression")
     return children(node, "elements").length === 0;
   const callee = node.type === "CallExpression" ? member(child(node, "callee")) : undefined;
-  return callee?.[0] === "Effect" && callee[1] === "succeed";
+  return isEffectObj(callee?.[0], aliases) && callee?.[1] === "succeed";
 };
 var readsFailure = (handler, body) => {
   const caught = new Set;
@@ -16787,7 +18476,7 @@ var readsFailure = (handler, body) => {
   }
   return false;
 };
-var records = (body) => {
+var records = (body, aliases = DEFAULT_EFFECT_ALIASES) => {
   for (const node of walk(body)) {
     if (node.type === "ThrowStatement")
       return true;
@@ -16795,7 +18484,7 @@ var records = (body) => {
     if (callee === undefined)
       continue;
     const [object, property = ""] = member(callee) ?? [];
-    if (object === "Effect") {
+    if (isEffectObj(object, aliases)) {
       if (/^(?:log|fail|die)/.test(property) || property === "annotateLogs")
         return true;
       continue;
@@ -16806,29 +18495,29 @@ var records = (body) => {
   }
   return false;
 };
-var logs = (node) => {
-  if (records(node))
+var logs = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
+  if (records(node, aliases))
     return true;
   for (const inner of walk(node)) {
     const reference = member(inner);
-    if (reference?.[0] === "Effect" && reference[1].startsWith("log"))
+    if (isEffectObj(reference?.[0], aliases) && reference?.[1].startsWith("log"))
       return true;
   }
   return false;
 };
-var pipeOf = (node) => {
+var pipeOf = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
   if (node?.type !== "CallExpression")
     return;
   const callee = child(node, "callee");
   if (callee === undefined)
     return;
   const args = children(node, "arguments");
-  if (callee.type === "MemberExpression" && name(child(callee, "property")) === "pipe")
+  if (callee.type === "MemberExpression" && memberKey(callee) === "pipe")
     return { source: child(callee, "object"), steps: args };
   if (callee.type === "Identifier" && name(callee) === "pipe")
     return { source: args[0], steps: args.slice(1) };
   const [object, method] = member(callee.type === "CallExpression" ? child(callee, "callee") : callee) ?? [];
-  return object === "Effect" && (method === "fn" || method === "fnUntraced") ? { source: undefined, steps: args.slice(1) } : undefined;
+  return isEffectObj(object, aliases) && (method === "fn" || method === "fnUntraced") ? { source: undefined, steps: args.slice(1) } : undefined;
 };
 var NOTHING2 = { error: false, defect: false, tags: new Set };
 var tagsOf = (node) => {
@@ -16837,11 +18526,11 @@ var tagsOf = (node) => {
   return tags.length > 0 && tags.length === all.length ? tags : undefined;
 };
 var combinator = (step) => member(step.type === "CallExpression" ? child(step, "callee") : step);
-var tapped = (step, before) => {
+var tapped = (step, before, aliases = DEFAULT_EFFECT_ALIASES) => {
   const [, method] = combinator(step) ?? [];
   const args = step.type === "CallExpression" ? children(step, "arguments") : [];
   const handler = args.at(-1);
-  if (handler === undefined || !logs(handler))
+  if (handler === undefined || !logs(handler, aliases))
     return before;
   if (method === "tapCause")
     return { ...before, error: true, defect: true };
@@ -16875,9 +18564,9 @@ var NO_NEW_FAILURE = new Set([
   "timed",
   "onExit"
 ]);
-var isLogger = (node) => {
+var isLogger = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
   const [object, method = ""] = member(node) ?? [];
-  return object === "Effect" && method.startsWith("log");
+  return isEffectObj(object, aliases) && method.startsWith("log");
 };
 var onlyLogCalls = (handler) => {
   const body = child(handler, "body");
@@ -16889,23 +18578,23 @@ var onlyLogCalls = (handler) => {
     return callee !== undefined && isLogCall(callee);
   });
 };
-var isLogging = (node) => {
+var isLogging = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
   if (node?.type !== "CallExpression")
     return false;
-  const pipe = pipeOf(node);
+  const pipe = pipeOf(node, aliases);
   if (pipe !== undefined)
-    return isLogging(pipe.source) && pipe.steps.every((step) => {
+    return isLogging(pipe.source, aliases) && pipe.steps.every((step) => {
       const [object, method = ""] = combinator(step) ?? [];
-      return object === "Effect" && NO_NEW_FAILURE.has(method);
+      return isEffectObj(object, aliases) && NO_NEW_FAILURE.has(method);
     });
   const callee = child(node, "callee");
   if (callee === undefined)
     return false;
-  if (isLogger(callee))
+  if (isLogger(callee, aliases))
     return true;
   const [object, method] = member(callee) ?? [];
   const thunk = children(node, "arguments")[0];
-  return object === "Effect" && method === "sync" && isFunction2(thunk) && onlyLogCalls(thunk);
+  return isEffectObj(object, aliases) && method === "sync" && isFunction2(thunk) && onlyLogCalls(thunk);
 };
 var answerOf = (handler) => {
   const body = child(handler, "body");
@@ -16914,48 +18603,48 @@ var answerOf = (handler) => {
   const last = children(body, "body").at(-1);
   return last === undefined ? undefined : child(last, "argument");
 };
-var tapsALog = (tap) => tap !== undefined && (isLogger(tap) || isLogging(isFunction2(tap) ? answerOf(tap) : tap));
-var answersOnly = (handler) => {
-  if (isLogger(handler))
+var tapsALog = (tap, aliases = DEFAULT_EFFECT_ALIASES) => tap !== undefined && (isLogger(tap, aliases) || isLogging(isFunction2(tap) ? answerOf(tap) : tap, aliases));
+var answersOnly = (handler, aliases = DEFAULT_EFFECT_ALIASES) => {
+  if (isLogger(handler, aliases))
     return true;
   if (!isFunction2(handler))
     return false;
   const answer = answerOf(handler);
   if (answer === undefined)
     return child(handler, "body")?.type === "BlockStatement";
-  return isAnswer(answer) || isLogging(answer);
+  return isAnswer(answer, aliases) || isLogging(answer, aliases);
 };
-var after = (before, step, dataFirst = false) => {
+var after = (before, step, dataFirst = false, aliases = DEFAULT_EFFECT_ALIASES) => {
   const [object, method = ""] = combinator(step) ?? [];
-  if (object !== "Effect")
+  if (!isEffectObj(object, aliases))
     return NOTHING2;
   if (/^tap(?:Error|Cause|Defect)/.test(method))
-    return tapped(step, before);
+    return tapped(step, before, aliases);
   if (NO_NEW_FAILURE.has(method))
     return before;
   if (step.type !== "CallExpression")
     return NOTHING2;
   const args = children(step, "arguments").slice(dataFirst ? 1 : 0);
   if (method === "tap")
-    return tapsALog(args[0]) ? before : NOTHING2;
+    return tapsALog(args[0], aliases) ? before : NOTHING2;
   if (!HANDLERS.has(method))
     return NOTHING2;
   const handlers = args.slice(method === "catchTag" || method === "catchIf" ? 1 : 0).flatMap((argument) => argument.type === "ObjectExpression" ? children(argument, "properties").map((one) => child(one, "value") ?? one) : [argument]);
-  return handlers.every(answersOnly) ? before : NOTHING2;
+  return handlers.every((handler) => answersOnly(handler, aliases)) ? before : NOTHING2;
 };
-var coveredBy = (node) => {
+var coveredBy = (node, aliases = DEFAULT_EFFECT_ALIASES) => {
   if (node === undefined)
     return NOTHING2;
-  const pipe = pipeOf(node);
+  const pipe = pipeOf(node, aliases);
   if (pipe !== undefined)
-    return pipe.steps.reduce((covered, step) => after(covered, step), coveredBy(pipe.source));
-  if (node.type !== "CallExpression" || member(child(node, "callee"))?.[0] !== "Effect")
+    return pipe.steps.reduce((covered, step) => after(covered, step, false, aliases), coveredBy(pipe.source, aliases));
+  if (node.type !== "CallExpression" || !isEffectObj(member(child(node, "callee"))?.[0], aliases))
     return NOTHING2;
   const [first, ...rest] = children(node, "arguments");
-  return first === undefined || rest.length === 0 || isFunction2(first) || stringOf(first) !== undefined ? NOTHING2 : after(coveredBy(first), node, true);
+  return first === undefined || rest.length === 0 || isFunction2(first) || stringOf(first) !== undefined ? NOTHING2 : after(coveredBy(first, aliases), node, true, aliases);
 };
 var onRecord = (covered, method, args) => {
-  if (method === "catchCause")
+  if (method === "catchCause" || method === "matchCause" || method === "matchCauseEffect")
     return covered.error && covered.defect;
   if (method === "catchDefect")
     return covered.defect;
@@ -16966,12 +18655,12 @@ var onRecord = (covered, method, args) => {
   const tags = tagsOf(args[stringOf(args[0]) === undefined && args[0]?.type !== "ArrayExpression" ? 1 : 0]);
   return tags !== undefined && tags.every((tag) => covered.tags.has(tag));
 };
-var drops = (handler, strict, always = false) => {
+var drops = (handler, strict, always = false, aliases = DEFAULT_EFFECT_ALIASES, acceptNothing = false) => {
   if (!isFunction2(handler))
     return false;
   const body = child(handler, "body");
-  const empty = strict ? isAnswer : isVoid;
-  if (body === undefined || records(body) || !strict && readsFailure(handler, body))
+  const empty = (expr) => strict ? isAnswer(expr, aliases) : isVoid(expr, aliases) || acceptNothing && isNothing(expr);
+  if (body === undefined || records(body, aliases) || !strict && readsFailure(handler, body))
     return false;
   if (always)
     return true;
@@ -17011,6 +18700,7 @@ var discardedCall = (statement) => {
   return node;
 };
 function dropsOf(file, strict) {
+  const aliases = effectAliases(file);
   const found = [];
   const called = new Set;
   const discarded = new Set;
@@ -17030,36 +18720,43 @@ function dropsOf(file, strict) {
     }
     if (node.type === "MemberExpression") {
       const reference = member(node);
-      if (reference?.[0] === "Effect" && reference[1] === "ignore" && !called.has(node) && ahead.get(node)?.error !== true)
+      if (isEffectObj(reference?.[0], aliases) && reference?.[1] === "ignore" && !called.has(node) && ahead.get(node)?.error !== true)
         found.push({ node, what: "Effect.ignore drops the failure without a log" });
       continue;
     }
     if (node.type !== "CallExpression")
       continue;
-    const pipe = pipeOf(node);
+    const pipe = pipeOf(node, aliases);
     if (pipe !== undefined) {
-      let covered = coveredBy(pipe.source);
+      let covered = coveredBy(pipe.source, aliases);
       for (const step of pipe.steps) {
         ahead.set(step, covered);
-        covered = after(covered, step);
+        covered = after(covered, step, false, aliases);
       }
     }
     const callee = child(node, "callee");
     if (callee === undefined)
       continue;
     const [object, method] = member(callee) ?? [];
-    if (object !== "Effect") {
-      const property = callee.type === "MemberExpression" && Reflect.get(callee, "computed") !== true ? child(callee, "property") : undefined;
-      const handler = children(node, "arguments")[0];
-      if (property === undefined || name(property) !== "catch" || !emptyRejection(handler))
+    if (!isEffectObj(object, aliases)) {
+      const propKey = memberKey(callee);
+      const property = callee.type === "MemberExpression" ? child(callee, "property") : undefined;
+      const args = children(node, "arguments");
+      if (property === undefined || propKey !== "catch" && propKey !== "then")
+        continue;
+      const handler = propKey === "then" ? args[1] : args[0];
+      if (!emptyRejection(handler))
         continue;
       const block = handler === undefined ? undefined : child(handler, "body");
       if (strict || discarded.has(node) || block?.type === "BlockStatement")
-        found.push({ node: property, what: ".catch drops the rejection" });
+        found.push({
+          node: property,
+          what: propKey === "then" ? ".then rejection handler drops the rejection" : ".catch drops the rejection"
+        });
       continue;
     }
     const args = children(node, "arguments");
-    const covered = ahead.get(node) ?? coveredBy(args[0]);
+    const covered = ahead.get(node) ?? coveredBy(args[0], aliases);
     if (method === "ignore") {
       called.add(callee);
       if (!covered.error && !logsIgnored(node))
@@ -17074,13 +18771,22 @@ function dropsOf(file, strict) {
     if (method === "catchTags") {
       for (const table of children(node, "arguments"))
         for (const property of table.type === "ObjectExpression" ? children(table, "properties") : [])
-          if (!covered.error && !covered.tags.has(keyName(property) ?? "") && drops(child(property, "value"), strict))
+          if (!covered.error && !covered.tags.has(keyName(property) ?? "") && drops(child(property, "value"), strict, false, aliases))
             found.push({ node: property, what });
+      continue;
+    }
+    if (MATCH_COMBINATORS.has(method)) {
+      const options = args.find((arg) => arg.type === "ObjectExpression");
+      const onFailureProp = options === undefined ? undefined : children(options, "properties").find((prop) => keyName(prop) === "onFailure");
+      const onFailure = onFailureProp === undefined ? undefined : child(onFailureProp, "value");
+      if (drops(onFailure, strict, false, aliases, method === "match" || method === "matchCause")) {
+        found.push({ node: callee, what });
+      }
       continue;
     }
     const callbacks = children(node, "arguments").filter(isFunction2);
     for (const handler of method === "catchIf" && callbacks.length >= 2 ? callbacks.slice(-1) : callbacks)
-      if (drops(handler, strict, method === "orElseSucceed"))
+      if (drops(handler, strict, method === "orElseSucceed", aliases))
         found.push({ node: callee, what });
   }
   return found;
@@ -17194,7 +18900,7 @@ var sensitiveLog = {
 };
 
 // packs/effect-ts/checks/src/rules/repo.ts
-import { join as join24 } from "path";
+import { join as join27 } from "path";
 var LOCKFILE = "bun.lock";
 var BUN_VERSION = /^bun@\d+\.\d+\.\d+(?:[-+].+)?$/;
 function ignoredAt(text, name) {
@@ -17210,7 +18916,7 @@ function ignoredAt(text, name) {
   }
   return at;
 }
-var examined2 = (root) => existsSync2(join24(root, "package.json")) ? 1 : 0;
+var examined2 = (root) => existsSync2(join27(root, "package.json")) ? 1 : 0;
 var lockfileRule = {
   info: {
     id: "lockfile",
@@ -17221,7 +18927,7 @@ var lockfileRule = {
   run: (_sources, _config, root) => {
     if (examined2(root) === 0)
       return [];
-    const gitignore = join24(root, ".gitignore");
+    const gitignore = join27(root, ".gitignore");
     const line = existsSync2(gitignore) ? ignoredAt(readFileSync2(gitignore, "utf8"), LOCKFILE) : 0;
     if (line > 0)
       return [
@@ -17232,7 +18938,7 @@ var lockfileRule = {
           message: `.gitignore ignores ${LOCKFILE}: remove the line and commit the lockfile`
         }
       ];
-    if (existsSync2(join24(root, LOCKFILE)))
+    if (existsSync2(join27(root, LOCKFILE)))
       return [];
     return [
       {
@@ -17273,7 +18979,7 @@ var toolchainPinnedRule = {
 };
 
 // packs/effect-ts/checks/src/rules/std.ts
-import { join as join25 } from "path";
+import { join as join28 } from "path";
 var COMMANDS = ["bun run check", "vp lint", "pack-effect-ts check"];
 var TEST_FILES = ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/test/**/*.ts", "**/tests/**/*.ts"];
 var ciWorkflowRule = {
@@ -17284,7 +18990,7 @@ var ciWorkflowRule = {
 var renovatePresetRule = {
   info: stdCheckInfo("renovate-preset", ["ENF-14"]),
   run: (_sources, config, root) => config.renovatePreset === undefined ? [] : renovatePreset(root, config.renovatePreset),
-  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join25(root, file))) === true ? 1 : 0
+  examined: (config, root) => config.renovatePreset?.files.some((file) => existsSync2(join28(root, file))) === true ? 1 : 0
 };
 var testNamesRule = {
   info: stdCheckInfo("test-names", ["TST-13"]),
@@ -17320,7 +19026,7 @@ var STACK_POLICY_CHECKS = [
 ];
 
 // packs/effect-ts/checks/src/rules/tsconfig-base.ts
-import { join as join26 } from "path";
+import { join as join29 } from "path";
 // packs/effect-ts/checks/tsconfig.compiler.json
 var tsconfig_compiler_default = {
   compilerOptions: {
@@ -17347,7 +19053,7 @@ var MODULE_PAIRS = [
   [module, moduleResolution],
   ["NodeNext", "NodeNext"]
 ];
-var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join26(root, file)));
+var rootConfig = (root) => ["tsconfig.json", "tsconfig.base.json"].find((file) => existsSync2(join29(root, file)));
 var caseBlind = (value) => typeof value === "string" ? value.toLowerCase() : value;
 var written = (value) => value === undefined ? "missing" : JSON.stringify(value);
 var SHIPPED = new Set(["noEmit", "target"]);
@@ -17375,7 +19081,7 @@ function difference(chain) {
 }
 function heldMessage(root, path) {
   try {
-    return difference(readLinks(join26(root, path), { strictExtends: true }));
+    return difference(readLinks(join29(root, path), { strictExtends: true }));
   } catch (error) {
     return `not readable as JSONC with its extends: ${String(error)}`;
   }
@@ -17714,10 +19420,10 @@ var repeatedElement = {
 };
 
 // packs/effect-ts/checks/src/rules/test-globals.ts
-import { join as join28 } from "path";
+import { join as join31 } from "path";
 
 // packs/effect-ts/checks/src/rules/test-source.ts
-import { join as join27 } from "path";
+import { join as join30 } from "path";
 var TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 var SKIPPED2 = {
   ".git": true,
@@ -17758,7 +19464,7 @@ function readThere(path, read, none) {
   }
 }
 function testFiles(root, exclude, under = "") {
-  const dir = join27(root, under);
+  const dir = join30(root, under);
   return readThere(under, () => readdirSync(dir, { withFileTypes: true }), []).flatMap((entry) => {
     const path = under === "" ? entry.name : `${under}/${entry.name}`;
     if (entry.isDirectory())
@@ -18129,7 +19835,7 @@ var testReadsSourceRule = {
     severity: "warning"
   },
   run: (_sources, config, root) => testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-    const text = readThere(path, () => readFileSync2(join27(root, path), "utf8"), "");
+    const text = readThere(path, () => readFileSync2(join30(root, path), "utf8"), "");
     const file = MAY_READ.test(text) ? parseTest(path, text) : undefined;
     if (file === undefined)
       return [];
@@ -18351,7 +20057,7 @@ var helper = (root, base, read) => {
   for (const path of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
     if (!/\.tsx?$/.test(path))
       continue;
-    const text = readThere(path, () => readFileSync2(join28(root, path), "utf8"), undefined);
+    const text = readThere(path, () => readFileSync2(join31(root, path), "utf8"), undefined);
     if (text === undefined)
       continue;
     found = parseTest(path, text);
@@ -18452,7 +20158,7 @@ var leftIn = (root, file, globals, unparsed, helpers) => {
   return [...found].map(([path, line]) => ({ line, path }));
 };
 var isolates = (root) => {
-  const text = readThere("package.json", () => readFileSync2(join28(root, "package.json"), "utf8"), "{}");
+  const text = readThere("package.json", () => readFileSync2(join31(root, "package.json"), "utf8"), "{}");
   let script;
   try {
     const manifest = Bun.JSONC.parse(text);
@@ -18483,7 +20189,7 @@ var testGlobalLeft = {
       message
     });
     const found = testFiles(root, config.stackPolicy?.exclude ?? []).flatMap((path) => {
-      const text = readThere(path, () => readFileSync2(join28(root, path), "utf8"), "");
+      const text = readThere(path, () => readFileSync2(join31(root, path), "utf8"), "");
       const file = MAY_WRITE.test(text) ? parseTest(path, text) : undefined;
       if (file === undefined)
         return [];
@@ -18502,7 +20208,7 @@ var testGlobalLeft = {
 };
 
 // packs/effect-ts/checks/src/rules/casts.ts
-var ID3 = "no-unchecked-casts";
+var ID6 = "no-unchecked-casts";
 var MARKER = "unchecked-cast:";
 var REACH = 3;
 var UNTYPED_CALLS = [
@@ -18652,14 +20358,14 @@ function judge3(file) {
   const refused = casts.filter((cast) => !reasoned.has(cast.line));
   const result = {
     marked: casts.length - refused.length,
-    violations: refused.map(({ node, message, line }) => violation(ID3, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
+    violations: refused.map(({ node, message, line }) => violation(ID6, file, node, `${message} (${unreasoned.has(line) ? `the \`// ${MARKER}\` here gives no reason` : `what cannot be typed carries \`// ${MARKER} <why>\` on this line or up to ${REACH} above`})`))
   };
   judged4.set(file, result);
   return result;
 }
 var noUncheckedCasts = {
   info: {
-    id: ID3,
+    id: ID6,
     rules: ["STY-8"],
     summary: "\uC774\uC720\uB97C \uC801\uC9C0 \uC54A\uC740 \uD0C0\uC785 \uB2E8\uC5B8(`as T`\xB7`<T>x`\xB7`as any`\xB7`as unknown`\xB7`!`)"
   },
@@ -18669,7 +20375,7 @@ var noUncheckedCasts = {
 };
 
 // packs/effect-ts/checks/src/rules/frontend.ts
-import { join as join29, posix as posix13 } from "path";
+import { join as join32, posix as posix16 } from "path";
 var unwrap2 = (node) => {
   let current = node;
   while (current !== undefined && (current.type === "ParenthesizedExpression" || current.type === "TSAsExpression" || current.type === "TSSatisfiesExpression" || current.type === "TSNonNullExpression" || current.type === "TSTypeAssertion")) {
@@ -18791,11 +20497,11 @@ function hasLynxDependency(manifestPath) {
   return LYNX_DEP_FIELDS.some((field) => Object.keys(record2(json[field])).some(isLynxSpecifier));
 }
 function isInLynxPackage(root, path, cache) {
-  const dir = posix13.dirname(path);
+  const dir = posix16.dirname(path);
   const cached = cache.get(dir);
   if (cached !== undefined)
     return cached;
-  const manifest = join29(root, dir, "package.json");
+  const manifest = join32(root, dir, "package.json");
   let found = false;
   if (existsSync2(manifest)) {
     found = hasLynxDependency(manifest);
@@ -19034,15 +20740,15 @@ var noManualLiveFlag = {
 };
 
 // packs/effect-ts/checks/src/rules/union-split.ts
-import { join as join31, posix as posix14 } from "path";
+import { join as join34, posix as posix17 } from "path";
 
 // packs/effect-ts/checks/src/rules/union-types.ts
 import { createRequire as createRequire4 } from "module";
-import { join as join30, resolve as resolve5 } from "path";
+import { join as join33, resolve as resolve7 } from "path";
 async function load(root) {
-  const typescript = installed(resolve5(root), "typescript");
+  const typescript = installed(resolve7(root), "typescript");
   if (typescript !== undefined) {
-    const require2 = createRequire4(join30(resolve5(root), "package.json"));
+    const require2 = createRequire4(join33(resolve7(root), "package.json"));
     for (const specifier of ["typescript/async", "typescript/unstable/async"]) {
       let resolved;
       try {
@@ -19302,7 +21008,7 @@ var listed2 = (files) => files.length <= 3 ? files.join(", ") : `${files.slice(0
 async function answers(typescript, api, root, probes, about) {
   const files = [...new Set(probes.map((probe) => probe.file))];
   about(listed2(files));
-  const openFiles = files.map((file) => join30(root, file));
+  const openFiles = files.map((file) => join33(root, file));
   const snapshot = await (api.createSnapshot ?? api.updateSnapshot)?.call(api, { openFiles });
   if (snapshot === undefined)
     throw new Unavailable("TYPES_UNAVAILABLE", `${root}: this TypeScript has no snapshot API the pack knows`);
@@ -19313,7 +21019,7 @@ async function answers(typescript, api, root, probes, about) {
   const byProject = new Map;
   for (const [index, probe] of probes.entries()) {
     about(probe.file);
-    const file = join30(root, probe.file);
+    const file = join33(root, probe.file);
     const project = await snapshot.getDefaultProjectForFile(file);
     const source = await project?.program.getSourceFile(file);
     const node = source === undefined ? undefined : nodeAt(source.text, source, probe.start, probe.end);
@@ -20537,15 +22243,15 @@ function splitsOf(file) {
 var isCandidate = (one) => one.literals.length >= 3 && one.arms >= 2 && one.guard === undefined;
 
 // packs/effect-ts/checks/src/rules/union-split.ts
-var ID4 = "unguarded-union-split";
+var ID7 = "unguarded-union-split";
 var GUIDE = "effect-dev-guide reference/style.md STY-14";
 var DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies"];
 function usesEffect2(root, path, cache) {
-  const dir = posix14.dirname(path);
+  const dir = posix17.dirname(path);
   const known = cache.get(dir);
   if (known !== undefined)
     return known;
-  const manifest = join31(root, dir, "package.json");
+  const manifest = join34(root, dir, "package.json");
   let uses = false;
   if (existsSync2(manifest)) {
     const parsed = Bun.JSONC.parse(readFileSync2(manifest, "utf8"));
@@ -20626,7 +22332,7 @@ var message = ({ split, missing }) => {
 };
 var unguardedUnionSplit = {
   info: {
-    id: ID4,
+    id: ID7,
     rules: ["STY-14"],
     summary: "\uB2EB\uD78C \uD569\uC9D1\uD569\uC744 \uC14B \uC774\uC0C1\uC73C\uB85C \uAC00\uB974\uB294\uB370 \uC0C8 \uACBD\uC6B0\uB97C \uD0C0\uC785\uC774 \uB9C9\uC9C0 \uC54A\uC74C"
   },
@@ -20634,957 +22340,30 @@ var unguardedUnionSplit = {
     const { findings, unresolved } = await findingsOf(sources, root);
     if (unresolved.length > 0)
       console.error([
-        `pack-effect-ts ${ID4}: ${unresolved.length} compared value(s) have the type any because it did not resolve, or no type at all, and were not judged`,
+        `pack-effect-ts ${ID7}: ${unresolved.length} compared value(s) have the type any because it did not resolve, or no type at all, and were not judged`,
         ...unresolved.map(({ path, split }) => `  ${path}:${split.line} ${split.subject}`)
       ].join(`
 `));
     return findings.map((finding) => ({
-      check: ID4,
+      check: ID7,
       path: finding.path,
       line: finding.split.line,
-      key: posix14.dirname(finding.path),
+      key: posix17.dirname(finding.path),
       message: message(finding)
     }));
   },
   examined: (_config, root, sources) => judged5(sources, root, new Map).length
 };
 
-// packs/effect-ts/checks/src/rules/oxlint-scope.ts
-import { dirname as dirname7, join as join33, posix as posix15, resolve as resolve6 } from "path";
-
-// packs/effect-ts/checks/src/rules/oxlint-scope-config.ts
-import { join as join32 } from "path";
-var ID5 = "lint-scope";
-var CONFIG_KEY2 = "packs.effect-ts.config.lintScope.excludes";
-var REACT_PACKAGES = new Set(["react", "react-dom", "@lynx-js/react"]);
-var TEST_PATTERN_RE = /(?:^|\/)(?:test|tests|__tests__|e2e)(?:\/|$)|\.(?:test|spec|e2e)\./;
-var LOCKED_RULES = new Set([
-  "typescript/no-explicit-any",
-  "react-hooks/exhaustive-deps"
-]);
-var PRESET_SPECIFIER_RE = /(?:^|\/)pack-effect-ts\/vite-preset(?:\.js)?$/;
-function stringLiteralValue2(node) {
-  if (node.type !== "Literal")
-    return;
-  const value = Reflect.get(node, "value");
-  return typeof value === "string" ? value : undefined;
-}
-function booleanLiteralValue(node) {
-  if (node.type !== "Literal")
-    return;
-  const value = Reflect.get(node, "value");
-  return typeof value === "boolean" ? value : undefined;
-}
-function numberLiteralValue(node) {
-  if (node.type !== "Literal")
-    return;
-  const value = Reflect.get(node, "value");
-  return typeof value === "number" ? value : undefined;
-}
-function propertyKeyName(prop) {
-  const key = child(prop, "key");
-  if (key === undefined)
-    return;
-  return name(key) ?? stringLiteralValue2(key);
-}
-function arrayElements(node) {
-  if (node === undefined || node.type !== "ArrayExpression")
-    return [];
-  const raw = Reflect.get(node, "elements");
-  if (!Array.isArray(raw))
-    return [];
-  return raw.filter((item) => item !== null && typeof item === "object");
-}
-function objectProperties(node) {
-  if (node === undefined || node.type !== "ObjectExpression")
-    return [];
-  const raw = Reflect.get(node, "properties");
-  if (!Array.isArray(raw))
-    return [];
-  return raw.filter((item) => item !== null && typeof item === "object" && item.type === "Property");
-}
-function collectStringLiterals(node, out, sourceText) {
-  if (node === undefined)
-    return;
-  for (const cur of walk(node)) {
-    const val = stringLiteralValue2(cur);
-    if (val !== undefined)
-      out.push({ value: val, line: lineOf(sourceText, cur.start) });
-  }
-}
-function isLoweredRuleLevel(level) {
-  if (level === "off" || level === "allow" || level === "warn" || level === 0 || level === 1) {
-    return true;
-  }
-  if (Array.isArray(level) && level.length > 0) {
-    return isLoweredRuleLevel(level[0]);
-  }
-  return false;
-}
-function astRuleLevel(node) {
-  const str = stringLiteralValue2(node);
-  if (str !== undefined)
-    return str;
-  const num = numberLiteralValue(node);
-  if (num !== undefined)
-    return num;
-  if (node.type === "ArrayExpression") {
-    const first = arrayElements(node)[0];
-    return first === undefined ? undefined : astRuleLevel(first);
-  }
-  return;
-}
-function checkRulesObjectAst(rulesNode, filePath, text, violations) {
-  for (const prop of objectProperties(rulesNode)) {
-    const key = propertyKeyName(prop);
-    const val = child(prop, "value");
-    if (key === undefined || val === undefined || !LOCKED_RULES.has(key))
-      continue;
-    const level = astRuleLevel(val);
-    if (isLoweredRuleLevel(level)) {
-      violations.push({
-        check: ID5,
-        path: filePath,
-        line: lineOf(text, prop.start),
-        message: `${filePath} lowers required preset rule "${key}" to ${JSON.stringify(level)}: remove the override so "${key}" stays "error"`
-      });
-    }
-  }
-}
-function checkRulesObjectJson(rulesObj, filePath, violations) {
-  for (const [key, level] of Object.entries(record2(rulesObj))) {
-    if (!LOCKED_RULES.has(key))
-      continue;
-    if (isLoweredRuleLevel(level)) {
-      violations.push({
-        check: ID5,
-        path: filePath,
-        line: 1,
-        message: `${filePath} lowers required preset rule "${key}" to ${JSON.stringify(level)}: remove the override so "${key}" stays "error"`
-      });
-    }
-  }
-}
-function repoUsesReact(allManifests) {
-  for (const manifest of allManifests) {
-    for (const dep of deps(manifest)) {
-      if (REACT_PACKAGES.has(dep.name))
-        return true;
-    }
-    const checkCatalog = (obj) => {
-      for (const pkg of Object.keys(record2(obj))) {
-        if (REACT_PACKAGES.has(pkg))
-          return true;
-      }
-      return false;
-    };
-    if (checkCatalog(manifest.json["catalog"]))
-      return true;
-    for (const group of Object.values(record2(manifest.json["catalogs"]))) {
-      if (checkCatalog(group))
-        return true;
-    }
-    const workspaces = record2(manifest.json["workspaces"]);
-    if (checkCatalog(workspaces["catalog"]))
-      return true;
-    for (const group of Object.values(record2(workspaces["catalogs"]))) {
-      if (checkCatalog(group))
-        return true;
-    }
-  }
-  return false;
-}
-function checkStaticViteConfig(root, vitePath, allManifests, config, expectedLinted, matcherOf, violations) {
-  const text = readFileSync2(join32(root, vitePath), "utf8");
-  const parsed = parseSource(vitePath, text);
-  const definePresetNames = new Set(["definePreset"]);
-  const defaultPresetNames = new Set;
-  for (const node of walk(parsed.program)) {
-    if (node.type !== "ImportDeclaration")
-      continue;
-    const source = child(node, "source");
-    const spec = source === undefined ? undefined : stringLiteralValue2(source);
-    if (spec === undefined || !PRESET_SPECIFIER_RE.test(spec))
-      continue;
-    const specs = Reflect.get(node, "specifiers");
-    if (!Array.isArray(specs))
-      continue;
-    for (const one of specs) {
-      if (one === null || typeof one !== "object")
-        continue;
-      const local = child(one, "local");
-      const localName = local === undefined ? undefined : name(local);
-      if (localName === undefined)
-        continue;
-      if (one.type === "ImportDefaultSpecifier")
-        defaultPresetNames.add(localName);
-      if (one.type === "ImportSpecifier") {
-        const imported = child(one, "imported");
-        const importedName = imported === undefined ? undefined : name(imported) ?? stringLiteralValue2(imported);
-        if (importedName === "definePreset")
-          definePresetNames.add(localName);
-      }
-    }
-  }
-  let usesPreset = false;
-  let hasReactOptionTrue = false;
-  let hasReactPlugin = false;
-  for (const node of walk(parsed.program)) {
-    if (node.type === "CallExpression") {
-      const callee = child(node, "callee");
-      const calleeName = callee === undefined ? undefined : name(callee);
-      if (calleeName !== undefined && definePresetNames.has(calleeName)) {
-        usesPreset = true;
-        const argsRaw = Reflect.get(node, "arguments");
-        const firstArg = Array.isArray(argsRaw) ? argsRaw[0] : undefined;
-        if (firstArg !== undefined && firstArg !== null && typeof firstArg === "object") {
-          for (const prop of objectProperties(firstArg)) {
-            const propKey = propertyKeyName(prop);
-            const propVal = child(prop, "value");
-            if (propKey === "react" && propVal !== undefined && booleanLiteralValue(propVal) === true) {
-              hasReactOptionTrue = true;
-            }
-          }
-        }
-      }
-    }
-    if (node.type === "SpreadElement") {
-      const arg = child(node, "argument");
-      const argName = arg === undefined ? undefined : name(arg);
-      if (argName !== undefined && defaultPresetNames.has(argName))
-        usesPreset = true;
-    }
-    if (node.type !== "Property")
-      continue;
-    const key = propertyKeyName(node);
-    const val = child(node, "value");
-    if (val === undefined)
-      continue;
-    if (key === "lint" && val.type === "ObjectExpression") {
-      for (const lintProp of objectProperties(val)) {
-        const lintKey = propertyKeyName(lintProp);
-        const lintVal = child(lintProp, "value");
-        if (lintVal === undefined)
-          continue;
-        if (lintKey === "plugins" && lintVal.type === "ArrayExpression") {
-          for (const el of arrayElements(lintVal)) {
-            if (stringLiteralValue2(el) === "react")
-              hasReactPlugin = true;
-          }
-        }
-        if (lintKey === "rules")
-          checkRulesObjectAst(lintVal, vitePath, text, violations);
-        if (lintKey === "overrides" && lintVal.type === "ArrayExpression") {
-          for (const ov of arrayElements(lintVal)) {
-            for (const ovProp of objectProperties(ov)) {
-              if (propertyKeyName(ovProp) === "rules") {
-                const ovRules = child(ovProp, "value");
-                if (ovRules !== undefined)
-                  checkRulesObjectAst(ovRules, vitePath, text, violations);
-              }
-            }
-          }
-        }
-      }
-    }
-    if (key === "ignore" || key === "lintIgnore" || key === "ignorePatterns") {
-      const lits = [];
-      collectStringLiterals(val, lits, text);
-      for (const lit of lits) {
-        if (!TEST_PATTERN_RE.test(lit.value))
-          continue;
-        const matchedUnverified = expectedLinted.filter(matcherOf(lit.value));
-        if (matchedUnverified.length > 0) {
-          violations.push({
-            check: ID5,
-            path: vitePath,
-            line: lit.line,
-            message: `${vitePath} excludes ${matchedUnverified.length} test file(s) via "${lit.value}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY2}`
-          });
-        }
-      }
-    }
-  }
-  if (config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests) && usesPreset && !hasReactOptionTrue && !hasReactPlugin) {
-    violations.push({
-      check: ID5,
-      path: vitePath,
-      line: 1,
-      message: `${vitePath} uses the pack-effect-ts vite preset in a React repository without enabling the react plugin: pass \`react: true\` to definePreset() (or include "react" in lint.plugins) so react-hooks/exhaustive-deps runs`
-    });
-  }
-}
-function checkStaticOxlintJson(root, jsonPath, allManifests, config, hasViteConfig, expectedLinted, matcherOf, violations, checkNonTestIgnores = false) {
-  try {
-    const parsed = record2(parseJsonc(readFileSync2(join32(root, jsonPath), "utf8")));
-    const ignores = parsed["ignorePatterns"];
-    if (Array.isArray(ignores)) {
-      for (const pat of ignores) {
-        if (typeof pat !== "string")
-          continue;
-        const isTest = TEST_PATTERN_RE.test(pat);
-        if (!isTest && !checkNonTestIgnores)
-          continue;
-        const matchedUnverified = expectedLinted.filter(matcherOf(pat));
-        if (matchedUnverified.length > 0) {
-          violations.push({
-            check: ID5,
-            path: jsonPath,
-            line: 1,
-            message: isTest ? `${jsonPath} excludes ${matchedUnverified.length} test file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove test exclusions or declare an approved entry in ${CONFIG_KEY2}` : `${jsonPath} ignorePatterns excludes ${matchedUnverified.length} unapproved code file(s) via "${pat}" (first: ${matchedUnverified[0]}): remove ignorePatterns or declare a verified generated/approved entry in ${CONFIG_KEY2}`
-          });
-        }
-      }
-    }
-    checkRulesObjectJson(parsed["rules"], jsonPath, violations);
-    const overrides = parsed["overrides"];
-    if (Array.isArray(overrides)) {
-      for (const ov of overrides)
-        checkRulesObjectJson(record2(ov)["rules"], jsonPath, violations);
-    }
-    if (!hasViteConfig && config.lintScope?.requireReactPlugin !== false && repoUsesReact(allManifests)) {
-      const plugins = parsed["plugins"];
-      const hasReact = Array.isArray(plugins) && plugins.includes("react");
-      if (!hasReact) {
-        violations.push({
-          check: ID5,
-          path: jsonPath,
-          line: 1,
-          message: `${jsonPath} configures oxlint in a React repository without enabling the "react" plugin: add "react" to plugins so react-hooks/exhaustive-deps runs`
-        });
-      }
-    }
-  } catch (error) {
-    violations.push({
-      check: ID5,
-      path: jsonPath,
-      line: 1,
-      message: `${jsonPath} is not valid JSONC: ${String(error)}`
-    });
-  }
-}
-
-// packs/effect-ts/checks/src/rules/oxlint-scope.ts
-var ID6 = "lint-scope";
-var CONFIG_KEY3 = "packs.effect-ts.config.lintScope.excludes";
-var VITE_CONFIGS2 = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `vite.config.${ext}`);
-var OXLINT_JSON_CONFIGS = [".oxlintrc.json", "oxlint.json"];
-var OXLINT_JS_CONFIGS = [
-  "oxlint.config.ts",
-  "oxlint.config.mts",
-  "oxlint.config.mjs",
-  "oxlint.config.js"
-];
-var CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-var BUILTIN_NON_SOURCE = /(?:^|\/)(?:node_modules|dist|\.git|\.canon|\.omp|\.agent-packs\.seeds)\/|^repos\//;
-var GENERATED_SUFFIX = /\.(?:gen|generated)\.[cm]?[jt]sx?$/;
-var COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
-var GENERATED_MARKER = /@generated\b|DO NOT EDIT|AUTO-?GENERATED|Code generated by\b|Generated by\b|This file is (?:auto-)?generated\b/i;
-var APPROVAL_REF = /^(?:GT-[1-9]\d*|dir_(?!0+$)[0-9a-f]{8,})$/;
-var WHOLE_REPO_PATTERN = /^(?:\.?\/?|\*{1,2}(?:\/\*{1,2})?)$/;
-var OBSERVED_FILES_RE = /Finished in [^\n]+ on (\d+) files? with \d+ rules?\b/g;
-var PRIMARY_LINT_SCRIPTS = new Set(["lint", "check", "lint:all", "ci"]);
-var GENERIC_GENERATOR_SCRIPTS = new Set([
-  "build",
-  "test",
-  "lint",
-  "check",
-  "fmt",
-  "format",
-  "typecheck",
-  "prepare",
-  "dev",
-  "start",
-  "ci",
-  "clean",
-  "install"
-]);
-var BEFORE_LINTER = /^(?:[A-Za-z_]\w*=.*|-.*|\d+[smhd]?|bun|bunx|npx|npm|pnpm|yarn|exec|x|dlx|effect-tsgo|timeout|env|nice|time|nohup|command)$/s;
-var SHELL2 = /^(?:ba|z|da)?sh$/;
-var FLAGS_WITH_VALUE = new Set([
-  "-c",
-  "--config",
-  "-f",
-  "--format",
-  "--threads",
-  "--max-warnings",
-  "--tsconfig",
-  "--ignore-path",
-  "--ignore-pattern",
-  "--import-plugin",
-  "-A",
-  "--allow",
-  "-D",
-  "--deny",
-  "-W",
-  "--warn",
-  "-F",
-  "--fix-type",
-  "--report-unused-disable-directives-severity"
-]);
-function repoCodeFiles(root) {
-  let raw;
-  if (existsSync2(join33(root, ".git"))) {
-    const listed = Bun.spawnSync([
-      "git",
-      "ls-files",
-      "-z",
-      "--cached",
-      "--others",
-      "--exclude-standard",
-      "--",
-      "*.ts",
-      "*.tsx",
-      "*.mts",
-      "*.cts",
-      "*.js",
-      "*.jsx",
-      "*.mjs",
-      "*.cjs"
-    ], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    raw = listed.success ? listed.stdout.toString().split("\x00").filter((one) => one.length > 0) : scanFiles(root, ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], ["**/node_modules/**"]);
-  } else {
-    raw = scanFiles(root, ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], ["**/node_modules/**"]);
-  }
-  const out = [];
-  for (const rel of raw) {
-    const norm = rel.replaceAll("\\", "/");
-    if (!CODE_EXT.test(norm) || BUILTIN_NON_SOURCE.test(norm))
-      continue;
-    if (lstatSync(join33(root, norm), { throwIfNoEntry: false })?.isFile())
-      out.push(norm);
-  }
-  return out.toSorted();
-}
-function matcherOf(pattern) {
-  const raw = pattern.replaceAll("\\", "/");
-  const trailingSlash = raw.endsWith("/");
-  const norm = posix15.normalize(raw).replace(/\/+$/, "");
-  if (!/[*?[\]{}]/.test(norm)) {
-    if (trailingSlash && !norm.includes("/")) {
-      return (file) => file.startsWith(`${norm}/`) || file.includes(`/${norm}/`);
-    }
-    return (file) => file === norm || file.startsWith(`${norm}/`);
-  }
-  const glob = new Bun.Glob(norm);
-  return (file) => glob.match(file);
-}
-function hasGeneratedHeader(root, relPath) {
-  if (GENERATED_SUFFIX.test(relPath))
-    return true;
-  const full = join33(root, relPath);
-  if (!existsSync2(full))
-    return false;
-  const lines = readFileSync2(full, "utf8").split(`
-`, 25);
-  return lines.some((line) => COMMENT_LINE.test(line) && GENERATED_MARKER.test(line));
-}
-function generatorExists(root, generator, allManifests) {
-  for (const manifest of allManifests) {
-    const scripts = record2(manifest.json["scripts"]);
-    if (typeof scripts[generator] === "string")
-      return true;
-  }
-  return lstatSync(join33(root, generator), { throwIfNoEntry: false })?.isFile() === true;
-}
-function validateExcludes(root, expectedFiles, excludes, allManifests, today, violations) {
-  const verified = new Set;
-  for (const entry of excludes) {
-    const normPath = entry.path.replaceAll("\\", "/").trim();
-    if (WHOLE_REPO_PATTERN.test(normPath)) {
-      violations.push({
-        check: ID6,
-        path: ".agent-packs.yaml",
-        line: 0,
-        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-        message: `${CONFIG_KEY3} entry "${entry.path}" excludes the entire repository: narrow it to the specific generated or approved path`
-      });
-      continue;
-    }
-    const matched = expectedFiles.filter(matcherOf(entry.path));
-    if (matched.length === 0) {
-      violations.push({
-        check: ID6,
-        path: ".agent-packs.yaml",
-        line: 0,
-        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-        message: `${CONFIG_KEY3} entry "${entry.path}" matches 0 code files: remove the stale exclusion`
-      });
-      continue;
-    }
-    if (expectedFiles.length > 1 && matched.length === expectedFiles.length && /[*?[\]{}]/.test(normPath)) {
-      violations.push({
-        check: ID6,
-        path: ".agent-packs.yaml",
-        line: 0,
-        key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-        message: `${CONFIG_KEY3} entry "${entry.path}" matches all ${expectedFiles.length} code files in the repository: narrow it to the specific generated or approved path`
-      });
-      continue;
-    }
-    if (entry.kind === "generated") {
-      if (entry.generator !== undefined) {
-        if (GENERIC_GENERATOR_SCRIPTS.has(entry.generator)) {
-          violations.push({
-            check: ID6,
-            path: ".agent-packs.yaml",
-            line: 0,
-            key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-            message: `${CONFIG_KEY3} entry "${entry.path}" names generic script "${entry.generator}" as generator: name a dedicated codegen script or file`
-          });
-          continue;
-        }
-        if (!generatorExists(root, entry.generator, allManifests)) {
-          violations.push({
-            check: ID6,
-            path: ".agent-packs.yaml",
-            line: 0,
-            key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-            message: `${CONFIG_KEY3} entry "${entry.path}" names generator "${entry.generator}", which is neither a package.json script nor an existing file in the repository`
-          });
-          continue;
-        }
-      }
-      const unverified = matched.filter((file) => !hasGeneratedHeader(root, file));
-      if (unverified.length > 0) {
-        violations.push({
-          check: ID6,
-          path: ".agent-packs.yaml",
-          line: 0,
-          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-          message: `${CONFIG_KEY3} entry "${entry.path}" claims kind: "generated", but ${unverified.length} of ${matched.length} file(s) lack a generated comment header (@generated / DO NOT EDIT / Code generated by) or .gen.* suffix (first: ${unverified[0]})`
-        });
-        continue;
-      }
-      for (const file of matched)
-        verified.add(file);
-      continue;
-    }
-    if (entry.kind === "approved") {
-      if (entry.approval === undefined || !APPROVAL_REF.test(entry.approval.trim())) {
-        violations.push({
-          check: ID6,
-          path: ".agent-packs.yaml",
-          line: 0,
-          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-          message: `${CONFIG_KEY3} entry "${entry.path}" is non-generated and requires an approval reference (GT-<num> or dir_<hex>); prose reason alone ("${entry.reason}") is not accepted`
-        });
-        continue;
-      }
-      if (entry.expires !== undefined && entry.expires < today) {
-        violations.push({
-          check: ID6,
-          path: ".agent-packs.yaml",
-          line: 0,
-          key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-          message: `${CONFIG_KEY3} entry "${entry.path}" (${entry.approval}) expired on ${entry.expires}: fix and remove the exclusion or renew approval`
-        });
-        continue;
-      }
-      for (const file of matched)
-        verified.add(file);
-      continue;
-    }
-    violations.push({
-      check: ID6,
-      path: ".agent-packs.yaml",
-      line: 0,
-      key: `.agent-packs.yaml#lint-scope:${entry.path}`,
-      message: `${CONFIG_KEY3} entry "${entry.path}" has no kind: set kind: "generated" (verified by generated comment header or .gen.* suffix) or kind: "approved" (with GT-<num> or dir_<hex> approval); prose reason alone ("${entry.reason}") is not accepted`
-    });
-  }
-  return verified;
-}
-function parseLintInvocation(words, dir, path, line, by) {
-  const idx = words.findIndex((word) => {
-    const base = posix15.basename(word);
-    return base === "vp" || base === "oxlint";
-  });
-  if (idx === -1)
-    return;
-  const bin = posix15.basename(words[idx] ?? "");
-  if (!words.slice(0, idx).every((word) => BEFORE_LINTER.test(word) || BEFORE_LINTER.test(posix15.basename(word)))) {
-    return;
-  }
-  const rest = words.slice(idx + 1);
-  if (rest.includes("--help") || rest.includes("-h") || rest.includes("--version")) {
-    return;
-  }
-  let tool;
-  let subcommand;
-  let args;
-  if (bin === "vp") {
-    const subIdx = rest.findIndex((arg) => !arg.startsWith("-"));
-    const sub = subIdx === -1 ? undefined : rest[subIdx];
-    if (sub !== "lint" && sub !== "check")
-      return;
-    if (sub === "check" && rest.includes("--no-lint"))
-      return;
-    tool = "vp";
-    subcommand = sub;
-    args = rest.slice(subIdx + 1);
-  } else {
-    tool = "oxlint";
-    args = rest;
-  }
-  const targets = [];
-  let configPath;
-  for (let i = 0;i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined)
-      continue;
-    if (arg === "--") {
-      targets.push(...args.slice(i + 1));
-      break;
-    }
-    if (arg === "-c" || arg === "--config") {
-      const next = args[i + 1];
-      if (next !== undefined)
-        configPath = posix15.join(dir, next);
-      i++;
-      continue;
-    }
-    if (arg.startsWith("--config=")) {
-      configPath = posix15.join(dir, arg.slice("--config=".length));
-      continue;
-    }
-    if (FLAGS_WITH_VALUE.has(arg)) {
-      i++;
-      continue;
-    }
-    if (arg.startsWith("-"))
-      continue;
-    targets.push(arg);
-  }
-  return { tool, subcommand, dir, targets, config: configPath, rawArgs: args, path, line, by };
-}
-function commandsInJobs(jobs, dir, path, line, by, referencedScripts) {
-  const found = [];
-  let at = dir;
-  for (const step of jobs.flatMap((job) => job.steps)) {
-    if (step.kind === "group") {
-      found.push(...commandsInJobs(step.body, at, path, line, by, referencedScripts));
-      continue;
-    }
-    for (const sub of step.substitutions) {
-      found.push(...commandsInJobs(parseShell({ text: sub.text, line }), at, path, line, by, referencedScripts));
-    }
-    const { words } = step;
-    if (words[0] === "cd") {
-      const to = words[1];
-      if (to !== undefined && !/[$~`]|^[-/]/.test(to))
-        at = posix15.join(at, to);
-      continue;
-    }
-    if ((words[0] === "bun" || words[0] === "npm" || words[0] === "pnpm" || words[0] === "yarn") && words[1] === "run" && typeof words[2] === "string" && !words[2].startsWith("-")) {
-      referencedScripts.add(words[2]);
-    }
-    const cmd = parseLintInvocation(words, at, path, line, by);
-    if (cmd !== undefined) {
-      found.push(cmd);
-      continue;
-    }
-    const dashC = words.findIndex((word) => /^-[a-z]*c$/.test(word));
-    if (dashC > 0 && SHELL2.test(posix15.basename(words[0] ?? ""))) {
-      found.push(...commandsInJobs(parseShell({ text: words[dashC + 1] ?? "", line }), at, path, line, by, referencedScripts));
-    }
-  }
-  return found;
-}
-function workflowRunStrings(value, dir) {
-  if (typeof value !== "object" || value === null)
-    return [];
-  const step = record2(value);
-  const own = step["working-directory"] ?? record2(record2(step["defaults"])["run"])["working-directory"];
-  const at = typeof own === "string" && !own.includes("$") ? posix15.join(".", own) : dir;
-  if (typeof step["run"] === "string")
-    return [{ run: step["run"], dir: at }];
-  return Object.values(step).flatMap((one) => Array.isArray(one) ? one.flatMap((item) => workflowRunStrings(item, at)) : workflowRunStrings(one, at));
-}
-function collectLintCommands(root, allManifests, violations) {
-  const out = [];
-  const workflowScripts = new Set;
-  for (const wfPath of scanFiles(root, WORKFLOWS, [])) {
-    try {
-      const parsed = Bun.YAML.parse(readFileSync2(join33(root, wfPath), "utf8"));
-      for (const { run, dir } of workflowRunStrings(parsed, ".")) {
-        out.push(...commandsInJobs(parseShell({ text: run, line: 1 }), dir, wfPath, 1, wfPath, workflowScripts));
-      }
-    } catch (error) {
-      violations.push({
-        check: ID6,
-        path: wfPath,
-        line: 1,
-        message: `${wfPath} is not valid YAML: ${String(error)}`
-      });
-    }
-  }
-  const rootManifest = allManifests[0];
-  if (rootManifest !== undefined && rootManifest.path === "package.json") {
-    const scripts = record2(rootManifest.json["scripts"]);
-    const dummy = new Set;
-    for (const [key, val] of Object.entries(scripts)) {
-      if (typeof val !== "string")
-        continue;
-      if (key === "lint:baseline")
-        continue;
-      if (!PRIMARY_LINT_SCRIPTS.has(key) && !workflowScripts.has(key))
-        continue;
-      const line = lineOfKey(rootManifest.text, key);
-      out.push(...commandsInJobs(parseShell({ text: val, line }), ".", rootManifest.path, line, `package.json script "${key}"`, dummy));
-    }
-  }
-  return out;
-}
-function isWildcardRootTarget(target) {
-  const norm = posix15.normalize(target.replaceAll("\\", "/")).replace(/\/+$/, "");
-  return norm === "." || norm === "";
-}
-function effectiveTargetsOf(cmd) {
-  const normDir = posix15.normalize(cmd.dir.replaceAll("\\", "/")).replace(/\/+$/, "");
-  if (normDir === "." || normDir === "")
-    return cmd.targets;
-  if (cmd.targets.length === 0)
-    return [normDir];
-  return cmd.targets.map((target) => posix15.join(normDir, target));
-}
-function findAncestorBin(startDir, binName) {
-  let cur = resolve6(startDir);
-  for (let depth = 0;depth < 8; depth++) {
-    const candidate = join33(cur, "node_modules", ".bin", binName);
-    if (existsSync2(candidate))
-      return candidate;
-    const parent = dirname7(cur);
-    if (parent === cur)
-      break;
-    cur = parent;
-  }
-  return;
-}
-function findFallbackBin(binNames, hostRoot) {
-  const searchDirs = [];
-  if (hostRoot !== undefined)
-    searchDirs.push(hostRoot);
-  searchDirs.push(process.cwd(), import.meta.dir);
-  for (const dir of searchDirs) {
-    for (const binName of binNames) {
-      const found = findAncestorBin(dir, binName);
-      if (found !== undefined)
-        return found;
-    }
-  }
-  for (const binName of binNames) {
-    const onPath = Bun.which(binName);
-    if (onPath !== null)
-      return onPath;
-  }
-  return;
-}
-function sanitizeLintArgs(rawArgs) {
-  const cleaned = [];
-  for (let i = 0;i < rawArgs.length; i++) {
-    const arg = rawArgs[i];
-    if (arg === undefined)
-      continue;
-    if (arg === "--fix" || arg === "--fix-suggestions" || arg === "--fix-dangerously" || arg === "--deny-warnings" || arg === "--quiet" || arg === "--no-fmt" || arg === "--no-typecheck" || arg.startsWith("--format=") || arg.startsWith("--max-warnings=")) {
-      continue;
-    }
-    if (arg === "--format" || arg === "-f" || arg === "--max-warnings") {
-      i++;
-      continue;
-    }
-    cleaned.push(arg);
-  }
-  return cleaned;
-}
-function resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommands, config, violations) {
-  if (config.lintScope?.command !== undefined) {
-    const cmd = config.lintScope.command;
-    const bin = posix15.basename(cmd[0] ?? "");
-    const valid = bin === "oxlint" || bin === "vp" && cmd[1] === "lint";
-    if (!valid) {
-      violations.push({
-        check: ID6,
-        path: ".agent-packs.yaml",
-        line: 0,
-        message: `packs.effect-ts.config.lintScope.command must invoke \`vp lint\` or \`oxlint\`, got "${cmd.join(" ")}"`
-      });
-      return;
-    }
-    return { argv: cmd, cwd: root, display: cmd.join(" ") };
-  }
-  const rootLintCmd = lintCommands.find((cmd) => cmd.path === "package.json" && cmd.by.includes('"lint"')) ?? lintCommands.find((cmd) => cmd.path === "package.json");
-  const localVp = join33(root, "node_modules", ".bin", "vp");
-  const localOxlint = join33(root, "node_modules", ".bin", "oxlint");
-  if (rootLintCmd !== undefined) {
-    const cwd = rootLintCmd.dir === "." ? root : join33(root, rootLintCmd.dir);
-    if (rootLintCmd.tool === "vp" && existsSync2(localVp)) {
-      const args = ["lint", ...sanitizeLintArgs(rootLintCmd.rawArgs)];
-      return { argv: [localVp, ...args], cwd, display: `vp ${args.join(" ")}` };
-    }
-    if (rootLintCmd.tool === "oxlint") {
-      const bin = existsSync2(localOxlint) ? localOxlint : vitePath === undefined ? findFallbackBin(["oxlint", "vp"], hostRoot) : undefined;
-      if (bin !== undefined) {
-        const isVp = posix15.basename(bin) === "vp";
-        const extraConfig = isVp && oxlintPath !== undefined && rootLintCmd.config === undefined ? ["--config", oxlintPath] : [];
-        const args = [
-          ...isVp ? ["lint"] : [],
-          ...extraConfig,
-          ...sanitizeLintArgs(rootLintCmd.rawArgs)
-        ];
-        return { argv: [bin, ...args], cwd, display: `${posix15.basename(bin)} ${args.join(" ")}` };
-      }
-    }
-  }
-  if (vitePath !== undefined && existsSync2(localVp)) {
-    return { argv: [localVp, "lint"], cwd: root, display: "vp lint" };
-  }
-  if (oxlintPath !== undefined) {
-    const bin = existsSync2(localOxlint) ? localOxlint : existsSync2(localVp) ? localVp : findFallbackBin(["vp", "oxlint"], hostRoot);
-    if (bin !== undefined) {
-      const isVp = posix15.basename(bin) === "vp";
-      const args = [...isVp ? ["lint"] : [], "--config", oxlintPath];
-      return {
-        argv: [bin, ...args],
-        cwd: root,
-        display: `${posix15.basename(bin)} ${args.join(" ")}`
-      };
-    }
-  }
-  return;
-}
-var AGENT_ENV_VARS = [
-  "CLAUDECODE",
-  "AGENT",
-  "OMPCODE",
-  "OPENCODE",
-  "CODEX_CI",
-  "CODEX_THREAD_ID",
-  "CURSOR_AGENT",
-  "AI_AGENT",
-  "GEMINI_CLI"
-];
-function lintCommandArgv(argv) {
-  return ["env", ...AGENT_ENV_VARS.flatMap((key) => ["-u", key]), ...argv];
-}
-function lastObservedFileCount(output) {
-  let count;
-  for (const match of output.matchAll(OBSERVED_FILES_RE)) {
-    count = Number(match[1]);
-  }
-  return count;
-}
-var lintScope = {
-  info: {
-    id: ID6,
-    rules: ["ENF-17"],
-    summary: "vp lint\xB7oxlint\uAC00 \uC800\uC7A5\uC18C\uC758 \uCF54\uB4DC \uD30C\uC77C\uBCF4\uB2E4 \uC801\uAC8C \uBCF4\uAC70\uB098, \uACBD\uB85C\uB97C \uC881\uD788\uAC70\uB098, \uAE30\uACC4 \uAC80\uC99D\xB7\uC2B9\uC778 \uBC88\uD638 \uC5C6\uC774 \uD3F4\uB354\uB97C \uC81C\uC678\uD558\uAC70\uB098, React \uC800\uC7A5\uC18C\uC5D0\uC11C react \uD50C\uB7EC\uADF8\uC778\uC744 \uBE60\uB728\uB9BC"
-  },
-  run: (_sources, config, root, _today, hostRoot) => {
-    const allManifests = manifests(root);
-    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join33(root, one)));
-    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join33(root, one)));
-    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join33(root, one)));
-    const violations = [];
-    const lintCommands = collectLintCommands(root, allManifests, violations);
-    const hasLintSetup = vitePath !== undefined || oxlintPath !== undefined || oxlintJsPath !== undefined || lintCommands.length > 0 || config.lintScope !== undefined;
-    if (!hasLintSetup)
-      return violations;
-    const expectedFiles = repoCodeFiles(root);
-    const today = new Date().toISOString().slice(0, 10);
-    const verifiedExcluded = validateExcludes(root, expectedFiles, config.lintScope?.excludes ?? [], allManifests, today, violations);
-    const expectedLinted = expectedFiles.filter((file) => !verifiedExcluded.has(file));
-    for (const cmd of lintCommands) {
-      const effective = effectiveTargetsOf(cmd);
-      if (effective.length === 0 || effective.some(isWildcardRootTarget))
-        continue;
-      const targetMatchers = effective.map((t) => matcherOf(t));
-      const uncovered = expectedLinted.filter((file) => !targetMatchers.some((m) => m(file)));
-      if (uncovered.length > 0) {
-        violations.push({
-          check: ID6,
-          path: cmd.path,
-          line: cmd.line,
-          message: `${cmd.by} narrows lint target to [${effective.join(", ")}], leaving ${uncovered.length} of ${expectedLinted.length} code file(s) unlinted (first: ${uncovered[0]}): lint the full repository instead of a sub-path`
-        });
-      }
-    }
-    if (vitePath !== undefined) {
-      checkStaticViteConfig(root, vitePath, allManifests, config, expectedLinted, matcherOf, violations);
-    }
-    const runtime = resolveRuntimeCommand(root, hostRoot, vitePath, oxlintPath, lintCommands, config, violations);
-    const jsonConfigs = new Set;
-    if (oxlintPath !== undefined)
-      jsonConfigs.add(oxlintPath);
-    for (const cmd of lintCommands) {
-      if (cmd.config !== undefined && cmd.config.endsWith(".json") && existsSync2(join33(root, cmd.config))) {
-        jsonConfigs.add(cmd.config);
-      }
-    }
-    for (const cfgPath of jsonConfigs) {
-      checkStaticOxlintJson(root, cfgPath, allManifests, config, vitePath !== undefined, expectedLinted, matcherOf, violations, runtime === undefined);
-    }
-    if (runtime !== undefined && expectedLinted.length > 0) {
-      const proc = Bun.spawnSync(lintCommandArgv(runtime.argv), {
-        cwd: runtime.cwd,
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 120000
-      });
-      if (proc.signalCode === "SIGTERM" || proc.exitCode === null) {
-        violations.push({
-          check: ID6,
-          path: vitePath ?? oxlintPath ?? "package.json",
-          line: 1,
-          message: `${ID6}: lint command \`${runtime.display}\` timed out after 120s before reporting an "on N files" count`
-        });
-      } else {
-        const combined = `${proc.stdout.toString()}
-${proc.stderr.toString()}`;
-        const observed = lastObservedFileCount(combined);
-        if (observed === undefined) {
-          violations.push({
-            check: ID6,
-            path: vitePath ?? oxlintPath ?? "package.json",
-            line: 1,
-            message: `${ID6}: lint command \`${runtime.display}\` reported no "on N files" count (exit ${proc.exitCode}): ensure lint runs cleanly and covers all ${expectedLinted.length} code file(s)`
-          });
-        } else if (observed < expectedLinted.length) {
-          violations.push({
-            check: ID6,
-            path: vitePath ?? oxlintPath ?? "package.json",
-            line: 1,
-            message: `${ID6}: lint examined ${observed} file(s), fewer than ${expectedLinted.length} expected code file(s) (${expectedFiles.length} total minus ${verifiedExcluded.size} verified excluded): remove unapproved ignorePatterns/lintIgnore, LINT_BASELINE skips, or path narrowing, or declare verified generated/approved exclusions in ${CONFIG_KEY3}`
-          });
-        }
-      }
-    } else if (vitePath !== undefined && expectedLinted.length > 0 && config.lintScope?.command === undefined) {
-      console.error(`warning: pack-effect-ts ${ID6}: runtime file-count check skipped for ${vitePath} because node_modules/.bin/vp is not installed; install dependencies first`);
-    }
-    return violations;
-  },
-  examined: (config, root) => {
-    const allManifests = manifests(root);
-    const vitePath = VITE_CONFIGS2.find((one) => existsSync2(join33(root, one)));
-    const oxlintPath = OXLINT_JSON_CONFIGS.find((one) => existsSync2(join33(root, one)));
-    const oxlintJsPath = OXLINT_JS_CONFIGS.find((one) => existsSync2(join33(root, one)));
-    const lintCommands = collectLintCommands(root, allManifests, []);
-    if (vitePath === undefined && oxlintPath === undefined && oxlintJsPath === undefined && lintCommands.length === 0 && config.lintScope === undefined) {
-      return 0;
-    }
-    return repoCodeFiles(root).length;
-  }
-};
-
 // packs/effect-ts/checks/src/rules/oxlint-scope-probes.ts
-var ID7 = "lint-scope";
+var ID8 = "lint-scope";
 var lintScopeProbes = [
   {
     id: "lint-scope-narrowed-src-must-fail",
-    check: ID7,
+    check: ID8,
     expectedRule: "ENF-17",
     kind: "must-fail",
-    expectedMessage: /narrows lint target to \[src\]|examined 1 file\(s\), fewer than 2/,
+    expectedMessage: /narrows lint target to \[src\]|lint skipped 1 of 2 expected code file\(s\)/,
     files: {
       "package.json": JSON.stringify({
         name: "probe-lint-scope-narrow",
@@ -21599,7 +22378,7 @@ var lintScopeProbes = [
   },
   {
     id: "lint-scope-prose-only-exclude-must-fail",
-    check: ID7,
+    check: ID8,
     expectedRule: "ENF-17",
     kind: "must-fail",
     expectedMessage: /prose reason alone/,
@@ -21623,10 +22402,10 @@ var lintScopeProbes = [
   },
   {
     id: "lint-scope-oxlint-hidden-ignore-must-fail",
-    check: ID7,
+    check: ID8,
     expectedRule: "ENF-17",
     kind: "must-fail",
-    expectedMessage: /lint examined 1 file\(s\), fewer than 2|ignorePatterns excludes 1 unapproved code file\(s\)/,
+    expectedMessage: /lint skipped 1 of 2 expected code file\(s\).*packages\/hidden\/secret\.ts|ignorePatterns excludes 1 unapproved code file\(s\)/,
     files: {
       "package.json": JSON.stringify({
         name: "probe-lint-scope-runtime",
@@ -21643,7 +22422,7 @@ var lintScopeProbes = [
   },
   {
     id: "lint-scope-full-coverage-must-pass",
-    check: ID7,
+    check: ID8,
     expectedRule: "ENF-17",
     kind: "must-pass",
     configPatch: (config) => ({
@@ -21653,6 +22432,7 @@ var lintScopeProbes = [
           {
             path: "packages/gen",
             kind: "generated",
+            generator: "codegen",
             reason: "schema codegen output"
           }
         ]
@@ -21662,7 +22442,7 @@ var lintScopeProbes = [
       "package.json": JSON.stringify({
         name: "probe-lint-scope-clean",
         private: true,
-        scripts: { lint: "vp lint --deny-warnings" }
+        scripts: { lint: "vp lint --deny-warnings", codegen: "bun scripts/gen.ts" }
       }),
       ".oxlintrc.json": JSON.stringify({
         ignorePatterns: ["packages/gen/**"]
@@ -21675,6 +22455,257 @@ export const out = 1;
     }
   }
 ];
+
+// packs/effect-ts/checks/src/rules/branded-ids.ts
+var ID9 = "branded-ids";
+var ID_NAME_RE = /^(?:id|[a-z][A-Za-z0-9]*Id)$/;
+var UNBRANDED_COMMENT = /\bunbranded-id:[ \t]+(?!\*\/)\S/;
+var RAW_SCHEMA_PRIMITIVES = new Set([
+  "String",
+  "NonEmptyString",
+  "Number",
+  "Int",
+  "Finite"
+]);
+var SCHEMA_WRAPPERS = new Set([
+  "optional",
+  "optionalKey",
+  "optionalWith",
+  "NullOr",
+  "UndefinedOr",
+  "NullishOr"
+]);
+var SCHEMA_OBJECT_BUILDERS = new Set([
+  "Struct",
+  "TaggedStruct",
+  "Class",
+  "TaggedClass",
+  "ErrorClass",
+  "TaggedErrorClass"
+]);
+function isAstNode2(value) {
+  return value !== null && typeof value === "object" && typeof Reflect.get(value, "type") === "string";
+}
+function astArray(value) {
+  return Array.isArray(value) ? value.filter(isAstNode2) : [];
+}
+function schemaAliases(file) {
+  const aliases = new Set(["Schema"]);
+  for (const stmt of children(file.program, "body")) {
+    if (stmt.type !== "ImportDeclaration")
+      continue;
+    const source = staticString(child(stmt, "source"));
+    if (source !== "effect" && source !== "effect/Schema")
+      continue;
+    for (const spec of children(stmt, "specifiers")) {
+      const local = name(child(spec, "local"));
+      if (local === undefined)
+        continue;
+      if (source === "effect/Schema") {
+        if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") {
+          aliases.add(local);
+        }
+      } else if (spec.type === "ImportSpecifier") {
+        const importedNode = child(spec, "imported");
+        const imported = name(importedNode) ?? staticString(importedNode);
+        if (imported === "Schema")
+          aliases.add(local);
+      }
+    }
+  }
+  return aliases;
+}
+function hasReason(text, line) {
+  const lines = text.split(`
+`);
+  for (let i = Math.max(0, line - 4);i < line; i++) {
+    if (UNBRANDED_COMMENT.test(lines[i] ?? ""))
+      return true;
+  }
+  return false;
+}
+function exprHasBrand(node) {
+  for (const cur of walk(node)) {
+    if (cur.type === "CallExpression") {
+      const callee = child(cur, "callee");
+      if (callee !== undefined && memberKey(callee) === "brand")
+        return true;
+    }
+  }
+  return false;
+}
+function rawPrimitiveSchema(node, aliases) {
+  if (exprHasBrand(node))
+    return;
+  if (node.type === "MemberExpression") {
+    const obj = child(node, "object");
+    const objName = obj === undefined ? undefined : name(obj);
+    const prop = memberKey(node);
+    if (objName !== undefined && aliases.has(objName) && prop !== undefined && RAW_SCHEMA_PRIMITIVES.has(prop)) {
+      return `${objName}.${prop}`;
+    }
+  }
+  if (node.type === "CallExpression") {
+    const callee = child(node, "callee");
+    const args = astArray(Reflect.get(node, "arguments"));
+    if (callee !== undefined && callee.type === "MemberExpression") {
+      const prop = memberKey(callee);
+      const obj = child(callee, "object");
+      const objName = obj === undefined ? undefined : name(obj);
+      if (prop === "pipe" && obj !== undefined) {
+        return rawPrimitiveSchema(obj, aliases);
+      }
+      if (objName !== undefined && aliases.has(objName) && prop !== undefined && SCHEMA_WRAPPERS.has(prop)) {
+        const first = args[0];
+        return first === undefined ? undefined : rawPrimitiveSchema(first, aliases);
+      }
+    }
+  }
+  return;
+}
+function schemaObjectLiterals(call, aliases) {
+  const callee = child(call, "callee");
+  if (callee === undefined)
+    return [];
+  const args = astArray(Reflect.get(call, "arguments"));
+  if (callee.type === "MemberExpression") {
+    const obj = child(callee, "object");
+    const objName = obj === undefined ? undefined : name(obj);
+    const prop = memberKey(callee);
+    if (objName !== undefined && aliases.has(objName) && prop !== undefined && SCHEMA_OBJECT_BUILDERS.has(prop)) {
+      return args.filter((a) => a.type === "ObjectExpression");
+    }
+  }
+  if (callee.type === "CallExpression") {
+    const inner = child(callee, "callee");
+    const innerTarget = inner?.type === "CallExpression" ? child(inner, "callee") : inner;
+    if (innerTarget !== undefined && innerTarget.type === "MemberExpression") {
+      const obj = child(innerTarget, "object");
+      const objName = obj === undefined ? undefined : name(obj);
+      const prop = memberKey(innerTarget);
+      if (objName !== undefined && aliases.has(objName) && prop !== undefined && SCHEMA_OBJECT_BUILDERS.has(prop)) {
+        return args.filter((a) => a.type === "ObjectExpression");
+      }
+    }
+  }
+  return [];
+}
+function isRawPrimitiveType(typeNode) {
+  if (typeNode === undefined)
+    return false;
+  if (typeNode.type === "TSTypeAnnotation") {
+    return isRawPrimitiveType(child(typeNode, "typeAnnotation"));
+  }
+  if (typeNode.type === "TSStringKeyword" || typeNode.type === "TSNumberKeyword")
+    return true;
+  if (typeNode.type === "TSUnionType") {
+    const types = Reflect.get(typeNode, "types");
+    if (!Array.isArray(types) || types.length === 0)
+      return false;
+    let sawPrim = false;
+    for (const t of astArray(types)) {
+      if (t.type === "TSStringKeyword" || t.type === "TSNumberKeyword") {
+        sawPrim = true;
+      } else if (t.type !== "TSUndefinedKeyword" && t.type !== "TSNullKeyword") {
+        return false;
+      }
+    }
+    return sawPrim;
+  }
+  return false;
+}
+function unbrandedIdParams(fnNode) {
+  const paramsRaw = Reflect.get(fnNode, "params");
+  if (!Array.isArray(paramsRaw))
+    return [];
+  const found = [];
+  for (const rawParam of astArray(paramsRaw)) {
+    let param = rawParam;
+    if (param.type === "AssignmentPattern") {
+      const left = child(param, "left");
+      if (left === undefined)
+        continue;
+      param = left;
+    }
+    if (param.type === "TSParameterProperty") {
+      const inner = child(param, "parameter");
+      if (inner === undefined)
+        continue;
+      param = inner;
+    }
+    if (param.type !== "Identifier")
+      continue;
+    const paramName = name(param);
+    if (paramName === undefined || !ID_NAME_RE.test(paramName))
+      continue;
+    const typeAnnotation = child(param, "typeAnnotation");
+    if (isRawPrimitiveType(typeAnnotation))
+      found.push(paramName);
+  }
+  return found;
+}
+var suggestedBrand = (fieldName) => fieldName === "id" ? "EntityId" : `${fieldName[0]?.toUpperCase() ?? ""}${fieldName.slice(1)}`;
+var judged6 = (sources, config) => config.brandedIds === undefined ? [] : sources.filter((file) => !isTestPath(file.path));
+var brandedIds = {
+  info: {
+    id: ID9,
+    rules: ["SCH-6", "VAL-7"],
+    summary: "id\xB7*Id \uC2A4\uD0A4\uB9C8 \uD544\uB4DC\uC5D0 Schema.brand\uAC00 \uC5C6\uAC70\uB098, \uD568\uC218\uAC00 \uC6D0\uC2DC string\xB7number id \uB9E4\uAC1C\uBCC0\uC218\uB97C \uB458 \uC774\uC0C1 \uBC1B\uC544 \uD638\uCD9C \uC21C\uC11C \uC2E4\uC218\uB97C \uCEF4\uD30C\uC77C\uB7EC\uAC00 \uB9C9\uC9C0 \uBABB\uD568"
+  },
+  run: (sources, config) => {
+    const violations = [];
+    for (const file of judged6(sources, config)) {
+      const aliases = schemaAliases(file);
+      for (const node of walk(file.program)) {
+        if (node.type === "CallExpression") {
+          for (const obj of schemaObjectLiterals(node, aliases)) {
+            const props = Reflect.get(obj, "properties");
+            if (!Array.isArray(props))
+              continue;
+            for (const p of astArray(props)) {
+              if (p.type !== "Property")
+                continue;
+              const keyNode = child(p, "key");
+              const valNode = child(p, "value");
+              const key = keyNode === undefined ? undefined : name(keyNode) ?? staticString(keyNode);
+              if (key === undefined || valNode === undefined || !ID_NAME_RE.test(key))
+                continue;
+              const raw = rawPrimitiveSchema(valNode, aliases);
+              if (raw === undefined)
+                continue;
+              const line = lineOf(file.text, p.start);
+              if (hasReason(file.text, line))
+                continue;
+              violations.push({
+                check: ID9,
+                path: file.path,
+                line,
+                message: `schema field "${key}" uses raw ${raw} without Schema.brand: define a branded ID schema (e.g. ${raw}.pipe(Schema.brand("${suggestedBrand(key)}"))) or explain with // unbranded-id: <reason>`
+              });
+            }
+          }
+        }
+        if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
+          const badParams = unbrandedIdParams(node);
+          if (badParams.length >= 2) {
+            const line = lineOf(file.text, node.start);
+            if (hasReason(file.text, line))
+              continue;
+            violations.push({
+              check: ID9,
+              path: file.path,
+              line,
+              message: `function accepts ${badParams.length} unbranded primitive ID parameters (${badParams.join(", ")}): use distinct Schema.brand ID types so callers cannot swap arguments, or explain with // unbranded-id: <reason>`
+            });
+          }
+        }
+      }
+    }
+    return violations;
+  },
+  examined: (config, _root, sources) => judged6(sources, config).length,
+  perFile: ownFile
+};
 
 // packs/effect-ts/checks/src/pack.ts
 var RULES = [
@@ -21700,6 +22731,7 @@ var RULES = [
   repeatedElement,
   testGlobalLeft,
   sensitiveLog,
+  brandedIds,
   languageServiceGate,
   packageRulesAsRoot,
   layerImports,
@@ -21748,7 +22780,13 @@ var PROBE_REQUIRED_IMPORT = {
   source: "negative control"
 };
 var probeScopes = (portImplementations) => ({
-  scopes: { entry: [], backend: ["packages/*/src/**"], portImplementations, browser: [], browserEffect: [] },
+  scopes: {
+    entry: [],
+    backend: ["packages/*/src/**"],
+    portImplementations,
+    browser: [],
+    browserEffect: []
+  },
   browserEffectDefer: [],
   layers: [],
   layerInclude: [],
@@ -21761,11 +22799,15 @@ var probeScopes = (portImplementations) => ({
   ciWorkflow: undefined,
   ...Object.fromEntries(UNTIL_NAMED.map(({ key }) => [key, undefined]))
 });
-var PROBE_ZOD_MANIFEST = JSON.stringify({ name: "probe-zod", private: true, dependencies: { zod: "^4.0.0" } });
+var PROBE_ZOD_MANIFEST = JSON.stringify({
+  name: "probe-zod",
+  private: true,
+  dependencies: { zod: "^4.0.0" }
+});
 var blockedBy = (blocker, what) => blocker === undefined ? undefined : `${what}; blocked by ${blocker.text}`;
 var folderFor = (file, config, root, fits) => {
-  const folders = config.roots.filter((one) => statSync(join34(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix16.dirname(source));
-  return [...new Set(folders)].sort().find((folder) => fits(posix16.join(folder, file)));
+  const folders = config.roots.filter((one) => statSync(join35(root, one), { throwIfNoEntry: false })?.isDirectory() === true).flatMap((one) => sourcePaths(root, one, config.exclude)).filter((source) => !isTestPath(source)).map((source) => posix18.dirname(source));
+  return [...new Set(folders)].sort().find((folder) => fits(posix18.join(folder, file)));
 };
 var uncovered = (path, config) => inScope(path, config.scopes.portImplementations) ? undefined : "config.scopes.portImplementations covers no folder the check judges yet";
 var importSeed = (specifier, scope, compiler) => ({
@@ -21783,7 +22825,7 @@ var SEED_NEEDS = {
     excuse: (path, blockers, config) => inScope(path, config.scopes.entry) ? undefined : blockedBy(blockers.find((one) => one.check.endsWith("-only-at-entry") || one.check === "no-isolated-atom-registry"), "config.scopes.entry does not cover the file")
   },
   "same-unit": {
-    excuse: (path, blockers, config) => inOneUnit(config.layers, path, posix16.join(posix16.dirname(path), "main.ts")) ? undefined : blockedBy(blockers.find((one) => one.check === "layer-imports"), "the layers do not put the file and main.ts beside it in one unit")
+    excuse: (path, blockers, config) => inOneUnit(config.layers, path, posix18.join(posix18.dirname(path), "main.ts")) ? undefined : blockedBy(blockers.find((one) => one.check === "layer-imports"), "the layers do not put the file and main.ts beside it in one unit")
   },
   "port-folder": {
     folder: (file, path, config, root) => uncovered(path, config) === undefined ? undefined : folderFor(file, config, root, (candidate) => uncovered(candidate, config) === undefined),
@@ -21850,8 +22892,10 @@ var EFFECT_NEGATIVE_CONTROLS = [
     expectedRule: "STY-8",
     kind: "must-fail",
     expectedMessage: /type assertion nothing checks/,
-    files: { "probe-cast.ts": `export const count = (value: string | number): number => value as number;
-` }
+    files: {
+      "probe-cast.ts": `export const count = (value: string | number): number => value as number;
+`
+    }
   },
   {
     id: "no-unchecked-casts-reason-must-pass",
@@ -21870,8 +22914,10 @@ export const count = (value: string | number): number => value as number;
     expectedRule: "SCH-1",
     kind: "must-fail",
     expectedMessage: /JSON\.parse is untyped/,
-    files: { "probe-json.ts": `export const read = (text: string): unknown => JSON.parse(text);
-` }
+    files: {
+      "probe-json.ts": `export const read = (text: string): unknown => JSON.parse(text);
+`
+    }
   },
   {
     id: "no-json-parse-schema-must-pass",
@@ -21917,7 +22963,11 @@ export const read = (text: string): unknown => z.unknown().parse(JSON.parse(text
     kind: "must-fail",
     expectedMessage: /Schema\.fromJsonString/,
     files: {
-      "package.json": JSON.stringify({ name: "probe-mixed", private: true, dependencies: { effect: "^4.0.0", zod: "^4.0.0" } }),
+      "package.json": JSON.stringify({
+        name: "probe-mixed",
+        private: true,
+        dependencies: { effect: "^4.0.0", zod: "^4.0.0" }
+      }),
       "probe-json.ts": `import * as z from "zod";
 export const read = (text: string) => z.string().parse(JSON.parse(text));
 `
@@ -21982,6 +23032,45 @@ export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId }
     }
   },
   {
+    id: "branded-ids-raw-schema-must-fail",
+    check: "branded-ids",
+    expectedRule: "SCH-6",
+    kind: "must-fail",
+    expectedMessage: /schema field "orderId" uses raw Schema\.String without Schema\.brand/,
+    configPatch: (config) => ({ ...config, brandedIds: {} }),
+    files: {
+      "packages/probe/src/order.ts": `import { Schema } from "effect";
+export const Order = Schema.Struct({ orderId: Schema.String });
+`
+    }
+  },
+  {
+    id: "branded-ids-multi-param-must-fail",
+    check: "branded-ids",
+    expectedRule: "VAL-7",
+    kind: "must-fail",
+    expectedMessage: /accepts 2 unbranded primitive ID parameters \(userId, orderId\)/,
+    configPatch: (config) => ({ ...config, brandedIds: {} }),
+    files: {
+      "packages/probe/src/assign.ts": "export const assign = (userId: string, orderId: string): string => `${userId}:${orderId}`;\n"
+    }
+  },
+  {
+    id: "branded-ids-branded-must-pass",
+    check: "branded-ids",
+    expectedRule: "SCH-6",
+    kind: "must-pass",
+    configPatch: (config) => ({ ...config, brandedIds: {} }),
+    files: {
+      "packages/probe/src/order.ts": `import { Schema } from "effect";
+const OrderId = Schema.NonEmptyString.pipe(Schema.brand("OrderId"));
+type OrderId = typeof OrderId.Type;
+export const Order = Schema.Struct({ orderId: OrderId });
+export const read = (orderId: OrderId): string => orderId;
+`
+    }
+  },
+  {
     id: "scope-reads-nothing-dead-pattern-must-fail",
     check: "scope-reads-nothing",
     expectedRule: "ENF-5",
@@ -22005,7 +23094,7 @@ export const seen = (sessionId: string) => Effect.logInfo("login", { sessionId }
 ];
 function loadFiles(root, config) {
   if (config.roots !== DEFAULT_ROOTS) {
-    const missing = config.roots.filter((one) => !existsSync2(join34(root, one)));
+    const missing = config.roots.filter((one) => !existsSync2(join35(root, one)));
     if (missing.length > 0) {
       throw new Unavailable("CONFIG_INVALID", `packs.effect-ts.config.roots: ${missing.map((one) => `\`${one}\``).join(", ")} is not there under ${root}: name the folders and files that hold the sources, or remove the entry`);
     }
@@ -22040,7 +23129,10 @@ async function runChecks(ids, files, root, config, context) {
   const stackIds = ids.filter(isStackPolicyCheck);
   if (stackIds.length === 0)
     return { violations, analysed: 0 };
-  const stack = runStackPolicyChecks(root, "effect-ts", config.stackPolicy, { checks: stackIds, today });
+  const stack = runStackPolicyChecks(root, "effect-ts", config.stackPolicy, {
+    checks: stackIds,
+    today
+  });
   return { ...stack, violations: [...violations, ...stack.violations] };
 }
 var offChecks = (config) => [
@@ -22048,6 +23140,7 @@ var offChecks = (config) => [
   ...(config.reach ?? []).length === 0 ? ["layer-reach"] : [],
   ...config.silentDrop === undefined ? ["silent-drop"] : [],
   ...config.sensitiveLog === undefined ? ["sensitive-log"] : [],
+  ...config.brandedIds === undefined ? ["branded-ids"] : [],
   ...stdOffChecks(config)
 ];
 function filesRead(files, root, config, measured, today) {
@@ -22064,13 +23157,27 @@ function filesRead(files, root, config, measured, today) {
 }
 var definition = {
   packageJson: package_default,
-  packageRoot: join34(import.meta.dir, ".."),
+  packageRoot: join35(import.meta.dir, ".."),
   skill: "effect-dev-guide",
   checks: CHECKS,
   configSchema: CONFIG_SCHEMA,
-  nonBaselinableChecks: ["language-service-gate", "tsconfig-base", "prepare-patch", "lint-scope", ...INTERNAL_LINT_NON_BASELINABLE, "no-unchecked-casts", "no-json-parse", "required-imports", "sensitive-log", "scope-reads-nothing"],
-  baselinableUntil: { "no-unchecked-casts": TYPE_DEBT_LAST_DAY, "no-json-parse": TYPE_DEBT_LAST_DAY },
-  optInChecks: ["sensitive-log"],
+  nonBaselinableChecks: [
+    "language-service-gate",
+    "tsconfig-base",
+    "prepare-patch",
+    "lint-scope",
+    ...INTERNAL_LINT_NON_BASELINABLE,
+    "no-unchecked-casts",
+    "no-json-parse",
+    "required-imports",
+    "sensitive-log",
+    "scope-reads-nothing"
+  ],
+  baselinableUntil: {
+    "no-unchecked-casts": TYPE_DEBT_LAST_DAY,
+    "no-json-parse": TYPE_DEBT_LAST_DAY
+  },
+  optInChecks: ["sensitive-log", "branded-ids"],
   negativeControls: EFFECT_NEGATIVE_CONTROLS,
   offChecks,
   seedsHoldTree: true,
@@ -22108,7 +23215,12 @@ var definition = {
     const { only } = ctx;
     if (only !== undefined) {
       const alone = await runChecks([only], files, root, config, ctx);
-      return { ...alone, violations: alone.violations.filter((one) => one.check === only), analysed, slack: lineSlack(config) };
+      return {
+        ...alone,
+        violations: alone.violations.filter((one) => one.check === only),
+        analysed,
+        slack: lineSlack(config)
+      };
     }
     const result = await runChecks(CHECKS.map((check) => check.id).filter((id) => id !== requiredImports.info.id), files, root, config, ctx);
     const required = judgeRequiredImports(files.sources, config, root);

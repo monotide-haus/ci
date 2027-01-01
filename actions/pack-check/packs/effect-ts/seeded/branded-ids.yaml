@@ -1,0 +1,33 @@
+{
+  "check": "branded-ids",
+  "rules": [
+    "SCH-6",
+    "VAL-7"
+  ],
+  "seeds": [
+    {
+      "scope": "backend",
+      "file": "__seeded_raw_schema_id.ts",
+      "content": "import { Schema } from \"effect\";\nexport const Order = Schema.Struct({\n  orderId: Schema.String,\n  amount: Schema.Finite,\n});\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_multi_raw_id_params.ts",
+      "content": "export function assignOrder(userId: string, orderId: string): string {\n  return `${userId}:${orderId}`;\n}\n",
+      "expect": "fail"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_branded_ids_ok.ts",
+      "content": "import { Schema } from \"effect\";\nexport const UserId = Schema.NonEmptyString.pipe(Schema.brand(\"UserId\"));\nexport type UserId = typeof UserId.Type;\nexport const OrderId = Schema.NonEmptyString.pipe(Schema.brand(\"OrderId\"));\nexport type OrderId = typeof OrderId.Type;\nexport const Order = Schema.Struct({\n  orderId: OrderId,\n  userId: UserId,\n});\nexport function assignOrder(userId: UserId, orderId: OrderId): string {\n  return `${userId}:${orderId}`;\n}\n",
+      "expect": "pass"
+    },
+    {
+      "scope": "backend",
+      "file": "__seeded_unbranded_reason_ok.ts",
+      "content": "// unbranded-id: external webhook payload carries opaque third-party string IDs\nexport function correlate(externalId: string, requestId: string): string {\n  return `${externalId}:${requestId}`;\n}\n",
+      "expect": "pass"
+    }
+  ]
+}

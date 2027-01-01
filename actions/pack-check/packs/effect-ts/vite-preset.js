@@ -858,7 +858,6 @@ var tsconfig_base_default = {
             options: {
               diagnosticSeverity: {
                 strictEffectProvide: "off",
-                preferTypedSchemaDecoder: "off",
               },
             },
           },
@@ -1599,7 +1598,13 @@ function loadEffectTsgoOxlint(tsconfigPath) {
 // packs/effect-ts/checks/src/vite-preset.ts
 var ignorePatterns = [
   "node_modules/**",
-  "**/dist/**",
+  "dist/**",
+  "packages/*/dist/**",
+  "apps/*/dist/**",
+  "modules/*/dist/**",
+  "tools/*/dist/**",
+  "plugins/*/dist/**",
+  "site/dist/**",
   "repos/**",
   ".agent-packs.seeds/**",
   ".canon/**",
@@ -1607,6 +1612,34 @@ var ignorePatterns = [
   "canon.yaml",
   "AGENTS.md",
 ];
+var LOCKED_RULE_CANONICAL = {
+  "typescript/no-explicit-any": "typescript/no-explicit-any",
+  "@typescript-eslint/no-explicit-any": "typescript/no-explicit-any",
+  "no-explicit-any": "typescript/no-explicit-any",
+  "react-hooks/exhaustive-deps": "react-hooks/exhaustive-deps",
+  "react/exhaustive-deps": "react-hooks/exhaustive-deps",
+};
+function canonicalLockedRule(key) {
+  return LOCKED_RULE_CANONICAL[key] ?? (key.startsWith("effecttsgo/") ? key : undefined);
+}
+function isLoweredRuleLevel(level) {
+  if (level === "off" || level === "allow" || level === "warn" || level === 0 || level === 1) {
+    return true;
+  }
+  if (Array.isArray(level) && level.length > 0) return isLoweredRuleLevel(level[0]);
+  return false;
+}
+function assertLockedRulesIntact(rules, where) {
+  if (typeof rules !== "object" || rules === null || Array.isArray(rules)) return;
+  for (const [key, level] of Object.entries(rules)) {
+    const canonical = canonicalLockedRule(key);
+    if (canonical !== undefined && isLoweredRuleLevel(level)) {
+      throw new Error(
+        `definePreset: ${where} lowers locked rule "${key}" (${canonical}) to ${JSON.stringify(level)}: remove the override so "${canonical}" stays "error"`,
+      );
+    }
+  }
+}
 var ALLOWED_OPTION_KEYS = {
   ignore: true,
   fmtIgnore: true,
@@ -1691,6 +1724,20 @@ function definePreset(options = {}) {
   }
   const effectTsgoEnabled = effectTsgoConfig !== undefined;
   const existingOverrides = Array.isArray(lintOverrides) ? lintOverrides : [];
+  assertLockedRulesIntact(lintRules, "lint.rules");
+  for (const ov of existingOverrides) {
+    if (typeof ov === "object" && ov !== null && "rules" in ov) {
+      assertLockedRulesIntact(Reflect.get(ov, "rules"), "lint.overrides[].rules");
+    }
+  }
+  if (Array.isArray(lintPlugins)) {
+    const pluginNames = lintPlugins.filter((p) => typeof p === "string");
+    if (!pluginNames.includes("typescript")) {
+      throw new Error(
+        `definePreset: lint.plugins omits required plugin "typescript": keep "typescript" enabled so typescript/no-explicit-any and TypeScript rules run`,
+      );
+    }
+  }
   const effectTsgoRules = effectTsgoConfig ? effectTsgoConfig.rules : {};
   const effectTsgoOverrides = effectTsgoConfig ? effectTsgoConfig.overrides : [];
   const combinedOverrides = [...scopedOverrides, ...effectTsgoOverrides, ...existingOverrides];

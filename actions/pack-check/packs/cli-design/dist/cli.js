@@ -6691,6 +6691,33 @@ var compatible = (version) => {
   const [major, minor] = version.split(".");
   return major === "0" ? `0.${minor}` : `${major}`;
 };
+var parseSemver = (version) => {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version);
+  if (match === null)
+    return;
+  return {
+    nums: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4]
+  };
+};
+var compareSemver = (left, right) => {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  if (a === undefined || b === undefined)
+    return;
+  for (let i = 0;i < 3; i += 1) {
+    const diff = (a.nums[i] ?? 0) - (b.nums[i] ?? 0);
+    if (diff !== 0)
+      return diff;
+  }
+  if (a.prerelease === b.prerelease)
+    return 0;
+  if (a.prerelease === undefined)
+    return 1;
+  if (b.prerelease === undefined)
+    return -1;
+  return a.prerelease < b.prerelease ? -1 : 1;
+};
 function holdVersion(pack, declared, version) {
   if (declared === version)
     return;
@@ -6698,6 +6725,9 @@ function holdVersion(pack, declared, version) {
     throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${JSON.stringify(declared)}, which is no x.y.z version: this is pack-${pack} ${version}`);
   if (compatible(declared) !== compatible(version))
     throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, this is pack-${pack} ${version}: another major does not run`);
+  const cmp = compareSemver(version, declared);
+  if (cmp === undefined || cmp < 0)
+    throw new Unavailable("PACK_VERSION_MISMATCH", `.agent-packs.yaml declares ${pack} ${declared}, but this is older pack-${pack} ${version}: an older pack does not run for a newer declaration`);
   console.error(`pack-${pack}: running ${version}, .agent-packs.yaml declares ${declared}`);
 }
 // tools/kit/src/output.ts

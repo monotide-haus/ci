@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.17.0 - 2027-01-01
+
+`actions/pack-check` carries `cli-design` 5.0.2, `docs` 14.5.2, `effect-ts` 39.0.0, `rust` 11.0.0, `stack-standard`
+11.0.0 and `writing` 3.2.0. `effect-ts` moves from major 38 to 39: update the declared version in `.agent-packs.yaml`
+in the pull request that moves the action to this release, or `effect-ts` stops with exit 2.
+
+### Changed
+
+- `actions/pack-check` updates all six vendored packs:
+  - `effect-ts` 38.0.1 to 39.0.0: hardens `lint-scope` against disabled/downgraded lint rules and silently ignored
+    source globs, tightens `no-silent-swallow`, adds `branded-ids`, and refreshes `tsconfig.base.json`,
+    `vite-preset.js`, and seeded checks.
+  - `writing` 3.1.5 to 3.2.0: updates bundled checks and guide within major 3.
+  - All six vendored packs (`cli-design`, `docs`, `effect-ts`, `rust`, `stack-standard`, `writing`): enforce a
+    same-major version floor in the bundled CLI so a pack older than the version declared in `.agent-packs.yaml`
+    stops with exit 2 (`PACK_VERSION_MISMATCH`) instead of silently running older rules.
+- `scripts/test-pack-check.sh`: adds a same-major newer-declaration check (`39.999.0`) verifying exit 2 on the
+  version floor.
+
 ## v1.16.0 - 2027-01-01
 
 ### Added
