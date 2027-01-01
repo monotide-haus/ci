@@ -103,7 +103,12 @@ fi
 effect_repo effect-other-version 0.0.0
 expect 2 effect-ts effect-other-version
 effect_repo effect-newer-minor "$(jq -r '.version | split(".")[0]' "$packs/effect-ts/pack.json").999.0"
-expect 2 effect-ts effect-newer-minor
+expect 2 effect-ts effect-newer-minor 2>"$tmp/newer-minor.log"
+if ! grep -q 'PACK_VERSION_MISMATCH' "$tmp/newer-minor.log"; then
+  cat "$tmp/newer-minor.log" >&2
+  echo "::error::effect-ts effect-newer-minor: expected PACK_VERSION_MISMATCH on stderr" >&2
+  fail=1
+fi
 # `seed` runs from the committed build: with no folder mapped it reads its seeds and stops at the first one
 effect_repo effect-seed
 expect_seed() {

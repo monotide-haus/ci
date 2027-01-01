@@ -12,7 +12,8 @@ in the pull request that moves the action to this release, or `effect-ts` stops 
   - `effect-ts` 38.0.1 to 39.0.0: hardens `lint-scope` against disabled/downgraded lint rules and silently ignored
     source globs, tightens `no-silent-swallow`, adds `branded-ids`, and refreshes `tsconfig.base.json`,
     `vite-preset.js`, and seeded checks.
-  - `writing` 3.1.5 to 3.2.0: updates bundled checks and guide within major 3.
+  - `writing` 3.1.5 to 3.2.0: bumps the vendored version metadata and shared runtime floor within major 3 (no bundled
+    check or `SKILL.md` changes).
   - All six vendored packs (`cli-design`, `docs`, `effect-ts`, `rust`, `stack-standard`, `writing`): enforce a
     same-major version floor in the bundled CLI so a pack older than the version declared in `.agent-packs.yaml`
     stops with exit 2 (`PACK_VERSION_MISMATCH`) instead of silently running older rules.
