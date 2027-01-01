@@ -20,6 +20,9 @@
   - Explicitly keeps `@monotide/canon` (`minor`/`patch`) on the daily off-hours schedule (`* 1-6 * * *`) inside
     `all non-major dependencies` so mixed `<0.63` and `>=0.63` references never split across schedules (`<0.63` keeps
     `automerge: false` while `>=0.63.0` automerges).
+- `renovate/default.json`, `renovate/automerge-0x-minor.json`: a version written with a leading `v` (`v0.32.0` of a Go
+  module or an action tag) now counts as `0.x`, so its minor update waits for a person. Before, it was read as `>=1.0`
+  and set to merge by itself (monotide-haus/lute#527).
 - `.github/workflows/self-test.yml`: validates `renovate/default.json`, `renovate/automerge-0x-minor.json`, and
   `renovate.json` with `renovate-config-validator --strict --no-global`.
 

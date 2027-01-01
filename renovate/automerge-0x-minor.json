@@ -4,7 +4,7 @@
   "packageRules": [
     {
       "description": "Automerge 0.x minor updates once CI passes in repositories that explicitly opt in (weekly Monday batch); major updates still wait for a person and @monotide/canon <0.63.0 remains guarded by default.json",
-      "matchCurrentVersion": "/^0\\./",
+      "matchCurrentVersion": "/^v?0\\./",
       "matchUpdateTypes": [
         "minor"
       ],
