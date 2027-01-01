@@ -150,13 +150,16 @@
       "groupSlug": "all-minor-patch"
     },
     {
-      "description": "Keep 0.x minor updates in a separate daily pull request so SemVer 0.x breaking changes wait for a person without blocking automerge of safe non-major updates",
+      "description": "Batch 0.x minor updates into one weekly Monday off-hours pull request so SemVer 0.x breaking changes wait for a person without blocking automerge of safe non-major updates or flooding weekday PR queues",
       "matchCurrentVersion": "/^0\\./",
       "matchUpdateTypes": [
         "minor"
       ],
       "groupName": "0.x minor dependencies",
       "groupSlug": "all-0x-minor",
+      "schedule": [
+        "* 1-6 * * 1"
+      ],
       "automerge": false
     },
     {
@@ -183,9 +186,12 @@
       "automerge": true
     },
     {
-      "description": "major updates are never merged by Renovate",
+      "description": "major updates run on the weekly Monday off-hours schedule and are never merged by Renovate",
       "matchUpdateTypes": [
         "major"
+      ],
+      "schedule": [
+        "* 1-6 * * 1"
       ],
       "automerge": false
     },
@@ -199,7 +205,10 @@
         "patch"
       ],
       "groupName": "all non-major dependencies",
-      "groupSlug": "all-minor-patch"
+      "groupSlug": "all-minor-patch",
+      "schedule": [
+        "* 1-6 * * *"
+      ]
     },
     {
       "description": "from 0.63 a newer canon reads the records of an older one, so its minor and patch updates merge by themselves once CI passes",
@@ -245,7 +254,7 @@
       "minimumReleaseAge": "1 day"
     },
     {
-      "description": "TypeScript toolchain stays together across all update types so 0.x @effect/tsgo and >=1.0 TypeScript/Oxlint never split across separate pull requests",
+      "description": "TypeScript toolchain stays together on the weekly Monday off-hours schedule across all update types so 0.x @effect/tsgo and >=1.0 TypeScript/Oxlint never split across separate pull requests or mixed schedules",
       "matchPackageNames": [
         "typescript",
         "@typescript/**",
@@ -259,7 +268,10 @@
         "tsrs"
       ],
       "groupName": "typescript toolchain",
-      "groupSlug": "typescript-toolchain"
+      "groupSlug": "typescript-toolchain",
+      "schedule": [
+        "* 1-6 * * 1"
+      ]
     },
     {
       "description": "Bun toolchain major upgrades move together in one pull request (non-major updates ride in the daily non-major batch)",
