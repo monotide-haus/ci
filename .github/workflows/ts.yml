@@ -146,7 +146,7 @@ jobs:
 
       - name: Set up mise
         if: steps.scope.outputs.run == 'true' && inputs.mise && steps.skip.outputs.tested != 'true'
-        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           working_directory: ${{ inputs.working-directory }}
           cache: ${{ inputs.cache == 'github' }}
