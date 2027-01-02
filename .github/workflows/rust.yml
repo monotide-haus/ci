@@ -131,7 +131,7 @@ jobs:
 
       - name: Install the mise tools
         if: inputs.mise && steps.skip.outputs.tested != 'true'
-        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           working_directory: ${{ inputs.working-directory }}
           cache: ${{ inputs.cache == 'github' }}
@@ -416,7 +416,7 @@ jobs:
 
       - name: Install cargo-nextest and cargo-deny
         if: steps.skip.outputs.tested != 'true' && steps.tools.outputs.list != ''
-        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: ${{ steps.tools.outputs.list }}
 
@@ -547,7 +547,7 @@ jobs:
 
       - name: Install the mise tools
         if: inputs.mise && steps.skip.outputs.tested != 'true'
-        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           working_directory: ${{ inputs.working-directory }}
           cache: ${{ inputs.cache == 'github' }}
@@ -825,7 +825,7 @@ jobs:
 
       - name: Install cargo-nextest
         if: steps.skip.outputs.tested != 'true' && steps.affected.outputs.mode != 'none' && steps.tools.outputs.list != ''
-        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: ${{ steps.tools.outputs.list }}
 
