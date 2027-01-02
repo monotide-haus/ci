@@ -228,6 +228,15 @@ jobs:
       affected-crates: true
       nextest-partitions: 2
 
+  rust-tests-elsewhere:
+    name: rust fixture, tests run by the caller
+    uses: ./.github/workflows/rust.yml
+    with:
+      runs-on: '["ubuntu-24.04"]'
+      cache: github
+      working-directory: fixtures/rust
+      nextest-partitions: 0
+
   ts:
     name: ts fixture
     uses: ./.github/workflows/ts.yml

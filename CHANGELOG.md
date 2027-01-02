@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.20.0 - 2027-01-03
+
+### Added
+
+- `rust.yml` `nextest-partitions: 0` runs fmt, clippy, deny and doc tests and no nextest, for a repository whose own job
+  already runs every test under stricter conditions. monotide-haus/canon ran its whole suite twice beside each other for
+  lack of it, four runners each. A tree passed with 0 has its own skip marker, so it never stands for a tested one.
+
 ## v1.19.0 - 2027-01-02
 
 ### Added

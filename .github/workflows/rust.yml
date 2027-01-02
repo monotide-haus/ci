@@ -55,7 +55,8 @@ on:
       nextest-partitions:
         description: >-
           Number of nextest hash shards (`--partition hash:i/N`). Default 1 keeps a single rust job; values > 1 run
-          fmt, clippy, deny and doctests once in the rust job and fan nextest out across N parallel matrix shards.
+          fmt, clippy, deny and doctests once in the rust job and fan nextest out across N parallel matrix shards. 0 runs
+          no nextest: the caller's own job runs every test.
         required: false
         type: number
         default: 1
@@ -107,8 +108,8 @@ jobs:
           PARTITIONS: ${{ inputs.nextest-partitions }}
         run: |
           set -euo pipefail
-          if ! [[ "$PARTITIONS" =~ ^[0-9]+$ ]] || [ "$PARTITIONS" -lt 1 ]; then
-            echo "::error::nextest-partitions must be an integer >= 1, got '$PARTITIONS'" >&2
+          if ! [[ "$PARTITIONS" =~ ^[0-9]+$ ]]; then
+            echo "::error::nextest-partitions must be an integer >= 0, got '$PARTITIONS'" >&2
             exit 1
           fi
 
@@ -126,7 +127,7 @@ jobs:
         id: skip
         uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
-          scope: rust-${{ inputs.working-directory }}${{ inputs.nextest-partitions > 1 && format('-p{0}', inputs.nextest-partitions) || '' }}
+          scope: rust-${{ inputs.working-directory }}${{ inputs.nextest-partitions != 1 && format('-p{0}', inputs.nextest-partitions) || '' }}
 
       - name: Install the mise tools
         if: inputs.mise && steps.skip.outputs.tested != 'true'
@@ -512,7 +513,7 @@ jobs:
         uses: monotide-haus/ci/actions/skip-tested-tree@74809dc825ac89ab1d5c107149fbd5145d7b0b8f
         with:
           mode: record
-          scope: rust-${{ inputs.working-directory }}${{ inputs.nextest-partitions > 1 && format('-p{0}', inputs.nextest-partitions) || '' }}
+          scope: rust-${{ inputs.working-directory }}${{ inputs.nextest-partitions != 1 && format('-p{0}', inputs.nextest-partitions) || '' }}
 
   nextest:
     name: nextest ${{ matrix.partition }}/${{ inputs.nextest-partitions }}
